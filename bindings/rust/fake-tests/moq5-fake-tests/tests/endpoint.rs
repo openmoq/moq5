@@ -6,7 +6,7 @@ use std::time::Duration;
 use moq5::{
     AuthToken, Backend, Endpoint, EndpointConfig, EndpointState, Error, Namespace, Protocol,
     Receiver, ReceiverConfig, TerminalReason, UriMode, Version, VersionOffer, WaitResult,
-    WtProfile,
+    WtProfile, TLS_GROUP_SECP256R1, TLS_GROUP_X25519,
 };
 use moq5_fake_tests as fake;
 use moq5_fake_tests::{sys, Suite};
@@ -112,6 +112,8 @@ fn connect_defaults_and_the_exact_offer() {
         ("tokens", ""),
         ("uri_mode", "0"),
         ("preferred", "0"),
+        ("has_preferred_tls_group", "0"),
+        ("preferred_tls_group", "0"),
     ] {
         assert_eq!(fake::field(&connect, key), value, "{key}");
     }
@@ -133,6 +135,51 @@ fn connect_defaults_and_the_exact_offer() {
     );
     assert_eq!(fake::field(&connect, "versions"), "16");
     drop(endpoint);
+}
+
+#[test]
+fn tls_group_preference_preserves_presence_and_all_bits() {
+    let s = fake::suite();
+    assert_eq!(TLS_GROUP_X25519, 0x001d_u16);
+    assert_eq!(TLS_GROUP_SECP256R1, 0x0017_u16);
+    assert_eq!(TLS_GROUP_X25519, sys::MOQ_TLS_GROUP_X25519);
+    assert_eq!(TLS_GROUP_SECP256R1, sys::MOQ_TLS_GROUP_SECP256R1);
+    for group in [TLS_GROUP_X25519, TLS_GROUP_SECP256R1, 0x8001, u16::MAX, 0] {
+        let endpoint = Endpoint::connect(
+            &EndpointConfig::new("https://relay:4443/moq").preferred_tls_group(group),
+        )
+        .expect("the scripted provider records every representable selection");
+        let connect = fake::line(&s.take_log(), "connect ");
+        assert_eq!(fake::field(&connect, "has_preferred_tls_group"), "1");
+        assert_eq!(
+            fake::field(&connect, "preferred_tls_group"),
+            group.to_string()
+        );
+        assert_eq!(fake::field(&connect, "backend"), "0");
+        assert_eq!(fake::field(&connect, "insecure"), "0");
+        drop(endpoint);
+        assert_eq!(s.take_log(), ["stop", "destroy"]);
+    }
+}
+
+#[test]
+fn tls_group_refusals_retain_the_native_error() {
+    let s = fake::suite();
+    for (group, error) in [(0, Error::INVAL), (0x8001, Error::UNSUPPORTED)] {
+        s.set("connect_result", i64::from(error.code()));
+        let refused =
+            Endpoint::connect(&EndpointConfig::new("moqt://relay:4433").preferred_tls_group(group));
+        assert_eq!(refused.err(), Some(error));
+        let connect = fake::line(&s.take_log(), "connect ");
+        assert_eq!(fake::field(&connect, "has_preferred_tls_group"), "1");
+        assert_eq!(
+            fake::field(&connect, "preferred_tls_group"),
+            group.to_string()
+        );
+    }
+    assert_eq!(s.get("connect"), 2);
+    assert_eq!(s.get("stop"), 0);
+    assert_eq!(s.get("destroy"), 0);
 }
 
 #[test]

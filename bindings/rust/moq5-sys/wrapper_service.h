@@ -17,6 +17,10 @@ MOQ5_SYSVAL(uint32_t, MOQ_ENDPOINT_URI_STANDARD);
 MOQ5_SYSVAL(uint64_t, MOQ_ENDPOINT_HANDSHAKE_TIMEOUT_MAX_US);
 MOQ5_SYSVAL(uint32_t, MOQ_ENDPOINT_IDLE_TIMEOUT_MIN_MS);
 
+/* TLS NamedGroup codepoints, evaluated at their native width. */
+MOQ5_SYSVAL(uint16_t, MOQ_TLS_GROUP_SECP256R1);
+MOQ5_SYSVAL(uint16_t, MOQ_TLS_GROUP_X25519);
+
 /* A track description's init source, an open set spelled with UINT32_C(). */
 MOQ5_SYSVAL(uint32_t, MOQ_MEDIA_INIT_SOURCE_NONE);
 MOQ5_SYSVAL(uint32_t, MOQ_MEDIA_INIT_SOURCE_INLINE);

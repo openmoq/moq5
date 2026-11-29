@@ -334,6 +334,17 @@ if(MOQ_BUILD_TESTS)
         ${PROJECT_SOURCE_DIR}/tests/unit)
     add_test(NAME endpoint_resolve COMMAND test_endpoint_resolve)
 
+    add_executable(test_endpoint_tls_group_cfg tests/test_endpoint_tls_group_cfg.c)
+    target_link_libraries(test_endpoint_tls_group_cfg PRIVATE moq-service-test-internals)
+    target_compile_definitions(test_endpoint_tls_group_cfg PRIVATE ${_MOQ_SERVICE_FACADE_DEFS})
+    target_include_directories(test_endpoint_tls_group_cfg PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests/unit)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(test_endpoint_tls_group_cfg PRIVATE -Wall -Wextra -Wpedantic
+            $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+    endif()
+    add_test(NAME endpoint_tls_group_cfg COMMAND test_endpoint_tls_group_cfg)
+
     add_executable(test_endpoint_uri tests/test_endpoint_uri.c)
     target_link_libraries(test_endpoint_uri PRIVATE moq-service-test-internals)
     target_compile_definitions(test_endpoint_uri PRIVATE ${_MOQ_SERVICE_FACADE_DEFS})
@@ -367,6 +378,52 @@ if(MOQ_BUILD_TESTS)
     # defines, so the seam exists only in this binary -- the shipping library
     # never sees it. Own object set for exactly that reason.
     if(MOQ_BUILD_PQ_THREADED OR MOQ_BUILD_PICO_WT_MANAGED)
+        # Typed facade recorders exercise both header capabilities without
+        # requiring the linked provider to implement preference selection.
+        foreach(_cap IN ITEMS 0 1)
+            set(_tls_test test_endpoint_tls_group_forwarding_${_cap})
+            add_executable(${_tls_test}
+                tests/test_endpoint_tls_group_forwarding.c src/endpoint_uri.c)
+            target_link_libraries(${_tls_test} PRIVATE
+                moq::core Threads::Threads ${_MOQ_SERVICE_FACADE_LIBS})
+            target_compile_definitions(${_tls_test} PRIVATE
+                ${_MOQ_SERVICE_FACADE_DEFS} MOQ_TEST_TLS_PREFERENCE_AVAILABLE=${_cap})
+            target_include_directories(${_tls_test} PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
+            target_compile_features(${_tls_test} PRIVATE c_std_11)
+            if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+                target_compile_options(${_tls_test} PRIVATE -Wall -Wextra -Wpedantic
+                    $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+            endif()
+            add_test(NAME endpoint_tls_group_forwarding_${_cap} COMMAND ${_tls_test})
+        endforeach()
+
+        # Real factories clean up before connect translates a synchronous
+        # provider refusal back to the exact service result. No network starts.
+        add_library(moq-service-tls-test-internals OBJECT src/endpoint.c src/endpoint_uri.c)
+        target_include_directories(moq-service-tls-test-internals
+            PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_link_libraries(moq-service-tls-test-internals PUBLIC
+            moq::core Threads::Threads ${_MOQ_SERVICE_FACADE_LIBS})
+        target_compile_definitions(moq-service-tls-test-internals PRIVATE
+            ${_MOQ_SERVICE_FACADE_DEFS}
+            picoquic_set_key_exchange_preference=moq_test_refuse_group_preference)
+        target_compile_features(moq-service-tls-test-internals PUBLIC c_std_11)
+        add_executable(test_endpoint_tls_group_refusal tests/test_endpoint_tls_group_refusal.c)
+        target_link_libraries(test_endpoint_tls_group_refusal PRIVATE
+            moq-service-tls-test-internals)
+        target_compile_definitions(test_endpoint_tls_group_refusal PRIVATE
+            ${_MOQ_SERVICE_FACADE_DEFS})
+        target_include_directories(test_endpoint_tls_group_refusal PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests/unit)
+        if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+            foreach(_target IN ITEMS moq-service-tls-test-internals test_endpoint_tls_group_refusal)
+                target_compile_options(${_target} PRIVATE -Wall -Wextra -Wpedantic
+                    $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+            endforeach()
+        endif()
+        add_test(NAME endpoint_tls_group_refusal COMMAND test_endpoint_tls_group_refusal)
+
         add_library(moq-service-hs-test-internals OBJECT src/endpoint.c src/endpoint_uri.c)
         target_include_directories(moq-service-hs-test-internals
             PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include

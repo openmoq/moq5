@@ -315,12 +315,14 @@ moq_result_t moq_endpoint_connect(const moq_endpoint_cfg_t *cfg, moq_endpoint_t 
     logf_("connect url=%.*s protocol=%d backend=%d policy=%d versions=%s sni=%.*s "
           "ca_file=%.*s insecure=%d wt_path=%.*s perspective=%d alloc=%d wt_profile=%u "
           "handshake_us=%" PRIu64 " tokens=%s verify_cb=%d uri_mode=%u preferred=%u "
-          "accept_uri=%d struct_size=%u",
+          "accept_uri=%d has_preferred_tls_group=%d preferred_tls_group=%u struct_size=%u",
           SPAN(cfg->url), (int)cfg->protocol, (int)cfg->backend, (int)cfg->versions.policy,
           versions, SPAN(cfg->sni), SPAN(cfg->ca_file), cfg->insecure_skip_verify ? 1 : 0,
           SPAN(cfg->wt_path), (int)cfg->perspective, cfg->alloc ? 1 : 0, cfg->wt_profile,
           cfg->handshake_timeout_us, tokens, cfg->verify_certificate ? 1 : 0, cfg->uri_mode,
-          (unsigned)cfg->preferred_version, cfg->accept_uri ? 1 : 0, cfg->struct_size);
+          (unsigned)cfg->preferred_version, cfg->accept_uri ? 1 : 0,
+          cfg->has_preferred_tls_group ? 1 : 0, (unsigned)cfg->preferred_tls_group,
+          cfg->struct_size);
     moq_result_t rc = (moq_result_t)get("connect_result");
     if (rc != MOQ_OK) return rc;
     g_alloc = cfg->alloc;

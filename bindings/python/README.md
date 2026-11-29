@@ -132,8 +132,9 @@ is refused. Applications import only `moq5`; native handles stay private.
 `EndpointConfig` is a frozen, keyword-only dataclass. `url` is required; the
 defaults are `Protocol.AUTO`, `Backend.AUTO`, an empty version offer,
 `WtProfile.BACKEND_DEFAULT`, `handshake_timeout_us=0`, `UriMode.LEGACY`,
-and `preferred_version=None`. Optional `sni`, `ca_file`, and `wt_path` default
-to `None`; `None` and empty strings both select the native default. Text must
+`preferred_version=None`, and `preferred_tls_group=None`. Optional `sni`,
+`ca_file`, and `wt_path` default to `None`; `None` and empty strings both select
+the native default. Text must
 be a built-in `str`, must encode as UTF-8, and must not contain NUL. URL syntax
 remains the C service's authority.
 
@@ -171,6 +172,16 @@ Native offer-count and support limits still govern validation: the Python
 layer checks each offer's range and type, and the native service refuses an
 offer list it cannot carry (`INVAL`) or a version it does not support, before
 any transport is selected.
+
+`preferred_tls_group` accepts `None` or an integer in `0..65535`, including
+unknown nonzero IDs. `TLS_GROUP_X25519` and `TLS_GROUP_SECP256R1` name the RFC
+8446 codepoints. `None` leaves the provider's policy unchanged; a selected
+value moves that group first while retaining every fallback group. Selected
+zero reaches the service as `INVAL`; an unavailable group, provider capability
+or backend is `UNSUPPORTED`, with no backend switching. This guarantees
+neither the negotiated group nor avoidance of HelloRetryRequest. Certificate
+trust is independent. Booleans, nonintegers and out-of-range values are refused
+before native activation; no value is clamped.
 
 `handshake_timeout_us` accepts `0..2**63-1`, where zero leaves the backend's
 default. A nonzero value bounds only the QUIC/TLS handshake, not WebTransport

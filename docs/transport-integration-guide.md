@@ -432,6 +432,33 @@ For raw picoquic, pass `ca_file` to pin a private CA, or call
 default with a custom verifier. mbedTLS-only raw embedded builds must use
 `ca_file` so the automatic verifier can be installed.
 
+For a service endpoint, an optional TLS group preference applies to both raw
+QUIC and WebTransport over picoquic:
+
+```c
+moq_endpoint_cfg_t cfg;
+moq_endpoint_cfg_init_sized(&cfg, sizeof cfg);
+cfg.url = url; /* application's moq_bytes_t connection URL */
+cfg.has_preferred_tls_group = true;
+cfg.preferred_tls_group = MOQ_TLS_GROUP_X25519;
+```
+
+`MOQ_TLS_GROUP_X25519` (`0x001d`) and `MOQ_TLS_GROUP_SECP256R1` (`0x0017`)
+are provider-neutral [TLS NamedGroup codepoints (RFC 8446 section 4.2.7)](https://www.rfc-editor.org/rfc/rfc8446#section-4.2.7).
+Other nonzero IDs are passed to the provider's availability check. The selected
+group moves first while every fallback group stays enabled. This does not
+override resumption, guarantee the negotiated group or prevent a
+HelloRetryRequest. Certificate trust, ALPN and MoQ version selection are
+independent, and the preference also applies in insecure mode.
+
+Absent or false leaves the provider policy unchanged; a partial config pair
+is absent too. Selected zero returns `MOQ_ERR_INVAL`. An unavailable group,
+another backend, or a picoquic without the public preference operation returns
+`MOQ_ERR_UNSUPPORTED` from `moq_endpoint_connect`, with no endpoint returned
+and no backend switching. Older unmodified providers remain usable with the
+default configuration. The pointer-only initializer covers only the frozen
+v0 prefix; use the sized initializer to select a preference.
+
 ---
 
 ## 6. URL and backend selection for player-style apps

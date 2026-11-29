@@ -125,8 +125,7 @@ func serviceError(fromCreate rc: moq_result_t, what: String) -> MoQServiceError 
 /// Build the C endpoint cfg from the model configuration and run `body`
 /// with it; every borrowed buffer stays alive for the call (the C side
 /// copies what it retains before `moq_endpoint_connect` returns). The cfg
-/// is initialized at its full size so the appended `uri_mode` and
-/// `preferred_version` fields are read.
+/// is initialized at its full size so every appended configuration field is read.
 @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
 func withEndpointCFG<T>(
     _ configuration: MoQEndpoint.Configuration,
@@ -184,6 +183,10 @@ func withEndpointCFG<T>(
     }
     if let preferred = configuration.preferredWireVersion {
         cfg.preferred_version = moq_version_t(rawValue: preferred.rawValue)
+    }
+    if let group = configuration.preferredTLSGroup {
+        cfg.has_preferred_tls_group = true
+        cfg.preferred_tls_group = group
     }
     let (tokens, tokenCount) = arena.authTokens(configuration.setupAuthorizationTokens)
     cfg.setup_auth_tokens = tokens

@@ -73,6 +73,11 @@ public final class MoQEndpoint: @unchecked Sendable {
         case standard, legacy
     }
 
+    /// RFC 8446 X25519 TLS NamedGroup. Availability depends on the provider.
+    public static let tlsGroupX25519: UInt16 = 0x001d
+    /// RFC 8446 secp256r1 TLS NamedGroup. Availability depends on the provider.
+    public static let tlsGroupSECP256R1: UInt16 = 0x0017
+
     public struct Configuration: Sendable {
         /// Relay URL: `moqt://host:port[/path]` or `https://host:port[/path]`.
         public var url: URL
@@ -100,6 +105,15 @@ public final class MoQEndpoint: @unchecked Sendable {
         /// before connecting.
         public var preferredVersion: MoQVersion?
         public var preferredWireVersion: WireVersion?
+        /// TLS NamedGroup to move first while retaining every fallback group.
+        /// `nil` leaves the provider's policy unchanged. Named values include
+        /// ``MoQEndpoint/tlsGroupX25519`` and ``MoQEndpoint/tlsGroupSECP256R1``;
+        /// other UInt16 IDs pass through unchanged. Selected zero reaches the
+        /// service as an invalid argument; an unavailable group, provider
+        /// capability or backend is unsupported, with no backend switching.
+        /// This guarantees neither the negotiated group nor avoidance of
+        /// HelloRetryRequest. Certificate trust remains independent.
+        public var preferredTLSGroup: UInt16?
         /// AUTHORIZATION TOKEN parameters carried in this endpoint's SETUP
         /// message, in order. Empty by default. Only the picoquic-based
         /// backends forward them; another backend refuses a non-empty list
@@ -119,6 +133,7 @@ public final class MoQEndpoint: @unchecked Sendable {
             self.uriMode = .legacy
             self.preferredVersion = nil
             self.preferredWireVersion = nil
+            self.preferredTLSGroup = nil
             self.setupAuthorizationTokens = []
         }
 

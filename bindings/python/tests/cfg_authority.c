@@ -6,13 +6,28 @@
  * about the layout is assumed by the reader. */
 
 #include <moq/media_sender.h>
+#include <moq/endpoint.h>
 
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "endpoint") == 0) {
+        moq_endpoint_cfg_t endpoint;
+        memset(&endpoint, 0xA5, sizeof(endpoint));
+        moq_endpoint_cfg_init_sized(&endpoint, sizeof(endpoint));
+        printf("struct_size %lu\n", (unsigned long)endpoint.struct_size);
+        printf("cfg_size %zu\n", sizeof(endpoint));
+        printf("has_preferred_tls_group %d\n", endpoint.has_preferred_tls_group ? 1 : 0);
+        printf("preferred_tls_group %u\n", (unsigned)endpoint.preferred_tls_group);
+        printf("tls_group_x25519 %u\n", (unsigned)MOQ_TLS_GROUP_X25519);
+        printf("tls_group_secp256r1 %u\n", (unsigned)MOQ_TLS_GROUP_SECP256R1);
+        return 0;
+    }
+    if (argc != 1) return 2;
+
     moq_media_sender_cfg_t cfg;
     memset(&cfg, 0xA5, sizeof(cfg));
     moq_media_sender_cfg_init_sized(&cfg, sizeof(cfg));

@@ -41,6 +41,15 @@ sender.write(video, obj)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+`EndpointConfig::preferred_tls_group(u16)` selects a TLS NamedGroup preference;
+leaving it unset preserves the provider's policy. `TLS_GROUP_X25519` and
+`TLS_GROUP_SECP256R1` name the RFC 8446 codepoints, and unknown IDs retain all
+16 bits. A selected group moves first while every fallback group remains.
+Selected zero reaches the service as `Error::INVAL`; an unavailable group,
+provider capability or backend is `Error::UNSUPPORTED`, with no backend
+switching. This guarantees neither the negotiated group nor avoidance of
+HelloRetryRequest. Certificate trust is independent.
+
 ## What the types enforce
 
 - **Teardown order.** Senders and receivers hold their endpoint; the endpoint

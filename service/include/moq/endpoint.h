@@ -483,10 +483,35 @@ typedef struct moq_endpoint_cfg {
      * Read only when struct_size covers it -- set it via
      * moq_endpoint_cfg_init_sized(&cfg, sizeof cfg). */
     bool done_wait_exact;
+    /* Appended after done_wait_exact: covers the old tail padding after it
+     * (seven bytes where uint64_t is 8-aligned, three on i386), so the pair
+     * below starts past the old sizeof on every target; never a readable
+     * config field. */
+    uint8_t _reserved_tls_group[7];
+    /* Appended after _reserved_tls_group. Read ONLY when struct_size covers
+     * the complete pair through preferred_tls_group; a partial pair is absent.
+     * false/absent leaves the provider's TLS group policy unchanged and ignores
+     * preferred_tls_group. true selects a nonzero TLS NamedGroup (0 is
+     * MOQ_ERR_INVAL), moving it first while retaining every fallback group.
+     * Available for picoquic raw QUIC and WebTransport when the provider
+     * supports preference selection; an unavailable group, older provider or
+     * other backend is MOQ_ERR_UNSUPPORTED, with no backend switching.
+     * Nonzero IDs are checked by the provider, including IDs not named below.
+     * This is a preference, not an allowlist or a resumption override; it
+     * guarantees neither the negotiated group nor avoidance of HelloRetryRequest.
+     * Applied even with insecure_skip_verify; certificate trust is independent.
+     * Set via moq_endpoint_cfg_init_sized(&cfg, sizeof cfg). */
+    bool has_preferred_tls_group;
+    uint16_t preferred_tls_group;
 } moq_endpoint_cfg_t;
 
 /* Smallest non-zero moq_endpoint_cfg_t.idle_timeout_ms (see its doc above). */
 #define MOQ_ENDPOINT_IDLE_TIMEOUT_MIN_MS UINT32_C(1000)
+
+/* TLS NamedGroup codepoints, independent of the transport provider.
+ * RFC 8446 section 4.2.7. Availability depends on the provider's enabled groups. */
+#define MOQ_TLS_GROUP_SECP256R1 UINT16_C(0x0017)
+#define MOQ_TLS_GROUP_X25519    UINT16_C(0x001d)
 
 #define MOQ_ENDPOINT_URI_LEGACY   UINT32_C(0)
 #define MOQ_ENDPOINT_URI_STANDARD UINT32_C(1)
@@ -514,10 +539,11 @@ typedef struct moq_endpoint_cfg {
  * MOQ_WT_PROFILE_BACKEND_DEFAULT for wt_profile (no explicit selection), to 0
  * (the backend default) for handshake_timeout_us, to no setup tokens, to no
  * application certificate callback, LEGACY for uri_mode, the library default
- * for preferred_version, no URI policy, the adapter's default queue bound and
- * the backend's idle timeout. Because it never writes past the v0
- * floor, it can NEVER overflow the buffer of an old caller that predates a
- * later tail field. To SET any tail field, use moq_endpoint_cfg_init_sized(). */
+ * for preferred_version, no URI policy, the adapter's default queue bound,
+ * the backend's idle timeout and no TLS group preference. Because it never
+ * writes past the v0 floor, it can NEVER overflow the buffer of an old caller
+ * that predates a later tail field. To SET any tail field, use
+ * moq_endpoint_cfg_init_sized(). */
 MOQ_API void moq_endpoint_cfg_init(moq_endpoint_cfg_t *cfg);
 
 /* Sized initializer: clears and stamps min(cfg_size, current sizeof) -- the
@@ -525,7 +551,8 @@ MOQ_API void moq_endpoint_cfg_init(moq_endpoint_cfg_t *cfg);
  * handshake_timeout_us, setup_auth_tokens + setup_auth_token_count,
  * verify_certificate + verify_certificate_ctx, uri_mode, preferred_version,
  * accept_uri, send_queue_cap_bytes, idle_timeout_ms, done_wait_timeout_us,
- * done_wait_exact). Pass sizeof(moq_endpoint_cfg_t).
+ * done_wait_exact, has_preferred_tls_group + preferred_tls_group). Pass
+ * sizeof(moq_endpoint_cfg_t).
  * Never writes past cfg_size, so it is safe for a caller compiled against an older, smaller
  * header too. */
 MOQ_API void moq_endpoint_cfg_init_sized(moq_endpoint_cfg_t *cfg,

@@ -180,6 +180,7 @@ class Endpoint:
             config.handshake_timeout_us,
             int(config.uri_mode),
             0 if config.preferred_version is None else config.preferred_version,
+            config.preferred_tls_group,
         )
         return endpoint
 

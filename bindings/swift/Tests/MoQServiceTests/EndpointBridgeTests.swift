@@ -61,6 +61,8 @@ struct EndpointConfigurationMappingTests {
             #expect(Int(cfg.struct_size) == MemoryLayout<moq_endpoint_cfg_t>.size)
             #expect(cfg.uri_mode == uriLegacy)
             #expect(cfg.preferred_version == moq_version_t(rawValue: 0))
+            #expect(!cfg.has_preferred_tls_group)
+            #expect(cfg.preferred_tls_group == 0)
             #expect(cfg.wt_path.len == 0)
             #expect(cfg.versions.policy == MOQ_VERSION_POLICY_AUTO)
         }
@@ -86,6 +88,31 @@ struct EndpointConfigurationMappingTests {
                 #expect(cfg.preferred_version == cVersion(version))
                 #expect(cfg.versions.policy == MOQ_VERSION_POLICY_AUTO)
             }
+        }
+    }
+
+    @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+    @Test("TLS group preference maps its complete presence and UInt16 value")
+    func tlsGroupMapping() {
+        #expect(MoQEndpoint.tlsGroupX25519 == moq_swift_tls_group_x25519())
+        #expect(MoQEndpoint.tlsGroupSECP256R1 == moq_swift_tls_group_secp256r1())
+        var configuration = MoQEndpoint.Configuration(
+            url: URL(string: "https://relay.example.com/moq")!)
+        for group in [MoQEndpoint.tlsGroupX25519, MoQEndpoint.tlsGroupSECP256R1,
+                      0x8001, UInt16.max, 0] {
+            configuration.preferredTLSGroup = group
+            withEndpointCFG(configuration) { cfg in
+                #expect(Int(cfg.struct_size) == MemoryLayout<moq_endpoint_cfg_t>.size)
+                #expect(cfg.has_preferred_tls_group)
+                #expect(cfg.preferred_tls_group == group)
+                #expect(cfg.backend == MOQ_TRANSPORT_BACKEND_AUTO)
+                #expect(!cfg.insecure_skip_verify)
+            }
+        }
+        configuration.preferredTLSGroup = nil
+        withEndpointCFG(configuration) { cfg in
+            #expect(!cfg.has_preferred_tls_group)
+            #expect(cfg.preferred_tls_group == 0)
         }
     }
 
@@ -180,6 +207,34 @@ struct EndpointConfigurationMappingTests {
 
 @Suite("Endpoint bridge preflight")
 struct EndpointBridgePreflightTests {
+
+    @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+    @Test("Selected TLS group zero reaches the SDK INVAL before capability checks")
+    func tlsGroupResolverContract() {
+        // This backend/protocol pair is always unsupported, so omission of the
+        // TLS preference also fails before networking on every installed SDK.
+        var configuration = MoQEndpoint.Configuration(
+            url: URL(string: "https://127.0.0.1:9/moq")!)
+        configuration.transportProtocol = .webTransport
+        configuration.backend = .mvfst
+        let groups: [UInt16?] = [nil, MoQEndpoint.tlsGroupX25519,
+                                MoQEndpoint.tlsGroupSECP256R1, 0x8001, UInt16.max, 0]
+        for group in groups {
+            configuration.preferredTLSGroup = group
+            var endpoint: OpaquePointer?
+            let rc = withEndpointCFG(configuration) { cfg in
+                withUnsafePointer(to: cfg) { moq_endpoint_connect($0, &endpoint) }
+            }
+            let expected = group == 0 ? MOQ_ERR_INVAL : MOQ_ERR_UNSUPPORTED
+            #expect(rc == moq_result_t(expected))
+            #expect(endpoint == nil)
+            let error: MoQServiceError = group == 0
+                ? .invalidArgument("connect: the configuration was refused") : .unsupported
+            #expect(throws: error) {
+                _ = try MoQEndpoint.connect(configuration: configuration)
+            }
+        }
+    }
 
     @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
     @Test("connect() rejects malformed configurations before any I/O")

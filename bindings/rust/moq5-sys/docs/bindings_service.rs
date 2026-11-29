@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: 99cb4529ad5b (native headers modified in the worktree)
+// libmoq commit: b95fa98231e5 (native headers modified in the worktree)
 // SDK: libmoq-service.pc Requires: libmoq
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -205,10 +205,15 @@ pub struct moq_endpoint_cfg {
     pub done_wait_timeout_us: u64,
     #[doc = " appended (enabled by struct_size): use done_wait_timeout_us as given.\n By default the session floors that wait by the negotiated delivery\n timeouts, as draft 22 Section 9.9 recommends (SHOULD wait at least the\n larger of them). When this is true and done_wait_timeout_us is\n non-zero, the session waits exactly done_wait_timeout_us, which may be\n shorter than those timeouts: the same section lets a subscriber discard\n subscription state earlier (MAY), at the cost of the tail of data\n streams still in flight when the done arrives. It lets a live receiver\n subscribe again sooner after its publisher restarts, whatever delivery\n timeout it negotiated. Ignored when done_wait_timeout_us is 0; false\n (the default) keeps the floor. Honored where done_wait_timeout_us is.\n Read only when struct_size covers it -- set it via\n moq_endpoint_cfg_init_sized(&cfg, sizeof cfg)."]
     pub done_wait_exact: bool,
+    #[doc = " Appended after done_wait_exact: covers the old tail padding after it\n (seven bytes where uint64_t is 8-aligned, three on i386), so the pair\n below starts past the old sizeof on every target; never a readable\n config field."]
+    pub _reserved_tls_group: [u8; 7usize],
+    #[doc = " Appended after _reserved_tls_group. Read ONLY when struct_size covers\n the complete pair through preferred_tls_group; a partial pair is absent.\n false/absent leaves the provider's TLS group policy unchanged and ignores\n preferred_tls_group. true selects a nonzero TLS NamedGroup (0 is\n MOQ_ERR_INVAL), moving it first while retaining every fallback group.\n Available for picoquic raw QUIC and WebTransport when the provider\n supports preference selection; an unavailable group, older provider or\n other backend is MOQ_ERR_UNSUPPORTED, with no backend switching.\n Nonzero IDs are checked by the provider, including IDs not named below.\n This is a preference, not an allowlist or a resumption override; it\n guarantees neither the negotiated group nor avoidance of HelloRetryRequest.\n Applied even with insecure_skip_verify; certificate trust is independent.\n Set via moq_endpoint_cfg_init_sized(&cfg, sizeof cfg)."]
+    pub has_preferred_tls_group: bool,
+    pub preferred_tls_group: u16,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of moq_endpoint_cfg"][::std::mem::size_of::<moq_endpoint_cfg>() - 232usize];
+    ["Size of moq_endpoint_cfg"][::std::mem::size_of::<moq_endpoint_cfg>() - 240usize];
     ["Alignment of moq_endpoint_cfg"][::std::mem::align_of::<moq_endpoint_cfg>() - 8usize];
     ["Offset of field: moq_endpoint_cfg::struct_size"]
         [::std::mem::offset_of!(moq_endpoint_cfg, struct_size) - 0usize];
@@ -260,6 +265,12 @@ const _: () = {
         [::std::mem::offset_of!(moq_endpoint_cfg, done_wait_timeout_us) - 216usize];
     ["Offset of field: moq_endpoint_cfg::done_wait_exact"]
         [::std::mem::offset_of!(moq_endpoint_cfg, done_wait_exact) - 224usize];
+    ["Offset of field: moq_endpoint_cfg::_reserved_tls_group"]
+        [::std::mem::offset_of!(moq_endpoint_cfg, _reserved_tls_group) - 225usize];
+    ["Offset of field: moq_endpoint_cfg::has_preferred_tls_group"]
+        [::std::mem::offset_of!(moq_endpoint_cfg, has_preferred_tls_group) - 232usize];
+    ["Offset of field: moq_endpoint_cfg::preferred_tls_group"]
+        [::std::mem::offset_of!(moq_endpoint_cfg, preferred_tls_group) - 234usize];
 };
 impl Default for moq_endpoint_cfg {
     fn default() -> Self {
@@ -272,11 +283,11 @@ impl Default for moq_endpoint_cfg {
 }
 pub type moq_endpoint_cfg_t = moq_endpoint_cfg;
 unsafe extern "C" {
-    #[doc = " Pointer-only initializer: it cannot know the caller's struct size, so it\n clears and stamps ONLY the frozen v0 prefix (MOQ_ENDPOINT_CFG_V0_SIZE) and\n leaves every appended tail field untouched. A config produced this way runs\n with the tail ABSENT (struct_size stops at the v0 floor), which resolves to\n MOQ_WT_PROFILE_BACKEND_DEFAULT for wt_profile (no explicit selection), to 0\n (the backend default) for handshake_timeout_us, to no setup tokens, to no\n application certificate callback, LEGACY for uri_mode, the library default\n for preferred_version, no URI policy, the adapter's default queue bound and\n the backend's idle timeout. Because it never writes past the v0\n floor, it can NEVER overflow the buffer of an old caller that predates a\n later tail field. To SET any tail field, use moq_endpoint_cfg_init_sized()."]
+    #[doc = " Pointer-only initializer: it cannot know the caller's struct size, so it\n clears and stamps ONLY the frozen v0 prefix (MOQ_ENDPOINT_CFG_V0_SIZE) and\n leaves every appended tail field untouched. A config produced this way runs\n with the tail ABSENT (struct_size stops at the v0 floor), which resolves to\n MOQ_WT_PROFILE_BACKEND_DEFAULT for wt_profile (no explicit selection), to 0\n (the backend default) for handshake_timeout_us, to no setup tokens, to no\n application certificate callback, LEGACY for uri_mode, the library default\n for preferred_version, no URI policy, the adapter's default queue bound,\n the backend's idle timeout and no TLS group preference. Because it never\n writes past the v0 floor, it can NEVER overflow the buffer of an old caller\n that predates a later tail field. To SET any tail field, use\n moq_endpoint_cfg_init_sized()."]
     pub fn moq_endpoint_cfg_init(cfg: *mut moq_endpoint_cfg_t);
 }
 unsafe extern "C" {
-    #[doc = " Sized initializer: clears and stamps min(cfg_size, current sizeof) -- the\n initializer to use whenever you set anything beyond the v0 floor (wt_profile,\n handshake_timeout_us, setup_auth_tokens + setup_auth_token_count,\n verify_certificate + verify_certificate_ctx, uri_mode, preferred_version,\n accept_uri, send_queue_cap_bytes, idle_timeout_ms, done_wait_timeout_us,\n done_wait_exact). Pass sizeof(moq_endpoint_cfg_t).\n Never writes past cfg_size, so it is safe for a caller compiled against an older, smaller\n header too."]
+    #[doc = " Sized initializer: clears and stamps min(cfg_size, current sizeof) -- the\n initializer to use whenever you set anything beyond the v0 floor (wt_profile,\n handshake_timeout_us, setup_auth_tokens + setup_auth_token_count,\n verify_certificate + verify_certificate_ctx, uri_mode, preferred_version,\n accept_uri, send_queue_cap_bytes, idle_timeout_ms, done_wait_timeout_us,\n done_wait_exact, has_preferred_tls_group + preferred_tls_group). Pass\n sizeof(moq_endpoint_cfg_t).\n Never writes past cfg_size, so it is safe for a caller compiled against an older, smaller\n header too."]
     pub fn moq_endpoint_cfg_init_sized(cfg: *mut moq_endpoint_cfg_t, cfg_size: usize);
 }
 unsafe extern "C" {
@@ -2902,6 +2913,9 @@ pub const MOQ_ENDPOINT_URI_LEGACY: u32 = 0;
 pub const MOQ_ENDPOINT_URI_STANDARD: u32 = 1;
 pub const MOQ_ENDPOINT_HANDSHAKE_TIMEOUT_MAX_US: u64 = 9223372036854775807;
 pub const MOQ_ENDPOINT_IDLE_TIMEOUT_MIN_MS: u32 = 1000;
+#[doc = " TLS NamedGroup codepoints, evaluated at their native width."]
+pub const MOQ_TLS_GROUP_SECP256R1: u16 = 23;
+pub const MOQ_TLS_GROUP_X25519: u16 = 29;
 #[doc = " A track description's init source, an open set spelled with UINT32_C()."]
 pub const MOQ_MEDIA_INIT_SOURCE_NONE: u32 = 0;
 pub const MOQ_MEDIA_INIT_SOURCE_INLINE: u32 = 1;

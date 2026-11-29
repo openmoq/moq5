@@ -347,6 +347,9 @@ static bool full_size, insecure;
 static int protocol, backend, profile, version_policy;
 static uint32_t uri_mode;
 static moq_version_t preferred_version;
+static bool has_preferred_tls_group;
+static uint16_t preferred_tls_group;
+static uint32_t endpoint_struct_size;
 
 static struct timespec watchdog(void)
 {
@@ -430,6 +433,9 @@ moq_result_t moq_endpoint_connect(const moq_endpoint_cfg_t *cfg, moq_endpoint_t 
     handshake_timeout = cfg->handshake_timeout_us;
     uri_mode = cfg->uri_mode;
     preferred_version = cfg->preferred_version;
+    has_preferred_tls_group = cfg->has_preferred_tls_group;
+    preferred_tls_group = cfg->preferred_tls_group;
+    endpoint_struct_size = cfg->struct_size;
     copy_text(url, cfg->url);
     copy_text(sni, cfg->sni);
     copy_text(ca_file, cfg->ca_file);
@@ -679,7 +685,7 @@ PyObject *test_config(PyObject *module, PyObject *args)
             return NULL;
         }
     }
-    PyObject *result = Py_BuildValue("{s:y,s:y,s:y,s:y,s:O,s:K,s:O,s:O,s:i,s:i,s:i,s:i,s:k,s:k}",
+    PyObject *result = Py_BuildValue("{s:y,s:y,s:y,s:y,s:O,s:K,s:O,s:O,s:i,s:i,s:i,s:i,s:k,s:k,s:O,s:I,s:k}",
         "url", url, "sni", sni, "ca_file", ca_file, "wt_path", wt_path,
         "versions", offers, "handshake_timeout_us", (unsigned long long)handshake_timeout,
         "insecure_skip_verify", insecure ? Py_True : Py_False,
@@ -687,7 +693,10 @@ PyObject *test_config(PyObject *module, PyObject *args)
         "protocol", protocol, "backend", backend, "wt_profile", profile,
         "version_policy", version_policy,
         "uri_mode", (unsigned long)uri_mode,
-        "preferred_version", (unsigned long)preferred_version);
+        "preferred_version", (unsigned long)preferred_version,
+        "has_preferred_tls_group", has_preferred_tls_group ? Py_True : Py_False,
+        "preferred_tls_group", (unsigned)preferred_tls_group,
+        "struct_size", (unsigned long)endpoint_struct_size);
     Py_DECREF(offers);
     return result;
 }

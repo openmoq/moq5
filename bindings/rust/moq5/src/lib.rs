@@ -121,7 +121,7 @@ mod types;
 
 pub use endpoint::{
     AuthToken, Backend, Endpoint, EndpointConfig, EndpointState, Protocol, Terminal,
-    TerminalReason, UriMode, VersionOffer, WtProfile,
+    TerminalReason, UriMode, VersionOffer, WtProfile, TLS_GROUP_SECP256R1, TLS_GROUP_X25519,
 };
 pub use mpeg2ts::{Mpeg2tsInput, Mpeg2tsTrackStats, Mpeg2tsWriteError};
 pub use receiver::{

@@ -5,6 +5,11 @@ use std::{mem, ptr};
 
 use crate::{ffi, sys, Error, Result, Version, WaitResult};
 
+/// The RFC 8446 X25519 TLS NamedGroup; availability depends on the provider.
+pub const TLS_GROUP_X25519: u16 = sys::MOQ_TLS_GROUP_X25519;
+/// The RFC 8446 secp256r1 TLS NamedGroup; availability depends on the provider.
+pub const TLS_GROUP_SECP256R1: u16 = sys::MOQ_TLS_GROUP_SECP256R1;
+
 /// How the endpoint reaches the relay (`moq_transport_protocol_t`).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,6 +166,7 @@ pub struct EndpointConfig {
     setup_auth_tokens: Vec<AuthToken>,
     uri_mode: UriMode,
     preferred_version: Option<Version>,
+    preferred_tls_group: Option<u16>,
 }
 
 impl EndpointConfig {
@@ -181,6 +187,7 @@ impl EndpointConfig {
             setup_auth_tokens: Vec::new(),
             uri_mode: UriMode::Legacy,
             preferred_version: None,
+            preferred_tls_group: None,
         }
     }
 
@@ -274,6 +281,20 @@ impl EndpointConfig {
     #[must_use]
     pub fn preferred_version(mut self, version: Version) -> Self {
         self.preferred_version = Some(version);
+        self
+    }
+
+    /// Prefer a TLS NamedGroup while retaining every fallback group. Unset
+    /// leaves the provider's policy unchanged. See [`TLS_GROUP_X25519`] and
+    /// [`TLS_GROUP_SECP256R1`] for named values; unknown IDs pass through.
+    ///
+    /// Selected zero reaches the service as [`Error::INVAL`]. An unavailable
+    /// group, provider capability or backend is [`Error::UNSUPPORTED`], with
+    /// no backend switching. This neither guarantees the negotiated group nor
+    /// avoids HelloRetryRequest, and certificate trust remains independent.
+    #[must_use]
+    pub fn preferred_tls_group(mut self, group: u16) -> Self {
+        self.preferred_tls_group = Some(group);
         self
     }
 }
@@ -464,6 +485,10 @@ impl Endpoint {
         }
         raw_config.uri_mode = config.uri_mode.code();
         raw_config.preferred_version = config.preferred_version.map_or(0, Version::as_raw);
+        if let Some(group) = config.preferred_tls_group {
+            raw_config.has_preferred_tls_group = true;
+            raw_config.preferred_tls_group = group;
+        }
 
         let mut raw = ptr::null_mut();
         // SAFETY: every pointer in raw_config points into config, versions or

@@ -1,0 +1,1534 @@
+Allow a preferred TLS key-exchange group
+
+Applies to picoquic 36f49b73d532369882d97474ac018655b6739a58, after 0001 to
+0012.
+
+picoquic_set_key_exchange_preference(quic, named_group) moves one available
+TLS NamedGroup (RFC 8446 section 4.2.7) to the front of the context's
+key-exchange list, so the client's first key share (section 4.2.8) is in
+that group, without disabling the others: a server that does not support it
+can still select another through HelloRetryRequest (section 4.1.4), and the
+remaining groups keep their order. Zero restores the order captured by the
+first successful call. It is called on the context's thread before its first
+TLS connection; an unavailable group, a context that has created a TLS
+connection, or a context using the test-only single-group selector is
+refused with -1 and leaves the ordering unchanged. The context owns the
+ordering, including across certificate refreshes.
+PICOQUIC_KEY_EXCHANGE_PREFERENCE_VERSION is 1. It does not force the
+negotiated group or override session resumption.
+
+Upstream: not in picoquic, as of upstream master ed3e25d9.
+
+Test: key_exchange_preference_test.c registers five tests.
+tls_key_exchange_preference checks per-context ordering, fallback, reset and
+refusals, with a second context and the provider registry independent;
+tls_key_exchange_preference_lifetime that each certificate refresh owns its
+order, with old and new readers destroyed in either order;
+tls_key_exchange_preference_availability that every enabled classical and
+post-quantum group serializes its real first share and the full fallback
+list; tls_key_exchange_preference_handshake a handshake with each enabled
+group; and tls_key_exchange_preference_resumption a resumption with a real
+ticket.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4971158..a5b0a33 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -264,6 +264,7 @@ set(PICOQUIC_TEST_LIBRARY_FILES
+     picoquictest/stream0_frame_test.c
+     picoquictest/stresstest.c
+     picoquictest/ticket_store_test.c
++    picoquictest/key_exchange_preference_test.c
+     picoquictest/tls_api_test.c
+     picoquictest/transport_param_test.c
+     picoquictest/util_test.c
+diff --git a/UnitTest1/unittest1.cpp b/UnitTest1/unittest1.cpp
+index 8e7050e..ce3d9bd 100644
+--- a/UnitTest1/unittest1.cpp
++++ b/UnitTest1/unittest1.cpp
+@@ -1343,6 +1343,41 @@ namespace UnitTest1
+             Assert::AreEqual(ret, 0);
+         }
+ 
++        TEST_METHOD(tls_key_exchange_preference)
++        {
++            int ret = tls_key_exchange_preference_test();
++
++            Assert::AreEqual(ret, 0);
++        }
++
++        TEST_METHOD(tls_key_exchange_preference_lifetime)
++        {
++            int ret = tls_key_exchange_preference_lifetime_test();
++
++            Assert::AreEqual(ret, 0);
++        }
++
++        TEST_METHOD(tls_key_exchange_preference_availability)
++        {
++            int ret = tls_key_exchange_preference_availability_test();
++
++            Assert::AreEqual(ret, 0);
++        }
++
++        TEST_METHOD(tls_key_exchange_preference_handshake)
++        {
++            int ret = tls_key_exchange_preference_handshake_test();
++
++            Assert::AreEqual(ret, 0);
++        }
++
++        TEST_METHOD(tls_key_exchange_preference_resumption)
++        {
++            int ret = tls_key_exchange_preference_resumption_test();
++
++            Assert::AreEqual(ret, 0);
++        }
++
+         TEST_METHOD(tls_api_dispose_certificate_verifier)
+         {
+             int ret = tls_api_dispose_certificate_verifier_test();
+diff --git a/picoquic/picoquic.h b/picoquic/picoquic.h
+index 06a4ff7..c65fb57 100644
+--- a/picoquic/picoquic.h
++++ b/picoquic/picoquic.h
+@@ -774,6 +774,20 @@ int picoquic_set_cipher_suite(picoquic_quic_t* quic, int cipher_suite_id);
+  */
+ int picoquic_set_key_exchange(picoquic_quic_t* quic, int key_exchange_id);
+ 
++/* Prefer a TLS NamedGroup without disabling the other available groups.
++ * Call on the QUIC context's owning thread, before its first TLS connection
++ * is created. A nonzero named_group moves that available group to the front;
++ * zero restores the order captured by the first successful nonzero call.
++ * The context owns the ordering, including across certificate refreshes.
++ * This does not force the negotiated group, override session resumption, or
++ * prevent a HelloRetryRequest. Do not combine it with the test-only
++ * picoquic_set_key_exchange selector on the same context.
++ * Returns 0 on success, -1 for an unavailable group, invalid context/state,
++ * or a conflicting test selector. Failure leaves the ordering unchanged.
++ */
++#define PICOQUIC_KEY_EXCHANGE_PREFERENCE_VERSION 1
++int picoquic_set_key_exchange_preference(picoquic_quic_t* quic, uint16_t named_group);
++
+ /* Init of transport parameters per quic context */
+ int picoquic_set_default_tp(picoquic_quic_t* quic, picoquic_tp_t* tp);
+ /* Read default parameters per quic context */
+diff --git a/picoquic/picoquic_internal.h b/picoquic/picoquic_internal.h
+index a161da6..ada5cb6 100644
+--- a/picoquic/picoquic_internal.h
++++ b/picoquic/picoquic_internal.h
+@@ -576,6 +576,7 @@ typedef struct st_picoquic_quic_t {
+     unsigned int provide_token : 1;
+     unsigned int unconditional_cnx_id : 1;
+     unsigned int client_zero_share : 1;
++    unsigned int tls_connection_created : 1; /* Sticky: preference ordering can no longer change. */
+     unsigned int server_busy : 1;
+     unsigned int is_cert_store_not_empty : 1;
+     unsigned int is_cert_verification_strict : 1; /* refuse client cnx instead of fail-open if no root cert store is configured */
+diff --git a/picoquic/tls_api.c b/picoquic/tls_api.c
+index cde23c4..204dd08 100644
+--- a/picoquic/tls_api.c
++++ b/picoquic/tls_api.c
+@@ -88,6 +88,9 @@ typedef struct st_picoquic_tls_master_ref_t {
+     ptls_context_t* ctx;
+     picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn;
+     uint32_t ref_count;
++    size_t key_exchange_count;
++    ptls_key_exchange_algorithm_t* key_exchange_base[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++    ptls_key_exchange_algorithm_t* key_exchange_preferred[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
+ } picoquic_tls_master_ref_t;
+ 
+ static void picoquic_tls_master_ref_release(picoquic_tls_master_ref_t* ref);
+@@ -770,9 +773,15 @@ int picoquic_set_key_exchange(picoquic_quic_t* quic, int key_exchange_id)
+ {
+     int ret = 0;
+     ptls_context_t* ctx;
++    picoquic_tls_master_ref_t* ref;
++
++    if (quic == NULL) {
++        return -1;
++    }
+     PICOQUIC_THREAD_CHECK(quic);
+     ctx = (ptls_context_t*)quic->tls_master_ctx;
+-    if (ctx == NULL) {
++    ref = picoquic_tls_master_ref_from_ctx(ctx);
++    if (ctx == NULL || (ref != NULL && ref->key_exchange_count != 0)) {
+         ret = -1;
+     }
+     else {
+@@ -781,6 +790,74 @@ int picoquic_set_key_exchange(picoquic_quic_t* quic, int key_exchange_id)
+     return ret;
+ }
+ 
++int picoquic_set_key_exchange_preference(picoquic_quic_t* quic, uint16_t named_group)
++{
++    picoquic_tls_master_ref_t* ref;
++    ptls_context_t* ctx;
++    ptls_key_exchange_algorithm_t** base;
++    size_t count = 0;
++    size_t selected = PICOQUIC_KEY_EXCHANGES_NB_MAX;
++    size_t next = 0;
++
++    if (quic == NULL) {
++        return -1;
++    }
++    PICOQUIC_THREAD_CHECK(quic);
++    ctx = (ptls_context_t*)quic->tls_master_ctx;
++    ref = picoquic_tls_master_ref_from_ctx(ctx);
++    if (ref == NULL || quic->tls_connection_created) {
++        return -1;
++    }
++
++    if (ref->key_exchange_count != 0) {
++        base = ref->key_exchange_base;
++        count = ref->key_exchange_count;
++    }
++    else {
++        /* A single-group test selector is a different policy. */
++        if (ctx->key_exchanges != picoquic_key_exchanges) {
++            return -1;
++        }
++        base = picoquic_key_exchanges;
++        while (count < PICOQUIC_KEY_EXCHANGES_NB_MAX && base[count] != NULL) {
++            count++;
++        }
++        if (count == 0 || base[count] != NULL) {
++            return -1;
++        }
++    }
++
++    for (size_t i = 0; i < count; i++) {
++        if (base[i]->id == named_group) {
++            selected = i;
++            break;
++        }
++    }
++    if (named_group != 0 && selected == PICOQUIC_KEY_EXCHANGES_NB_MAX) {
++        return -1;
++    }
++    if (ref->key_exchange_count == 0) {
++        if (named_group == 0) {
++            return 0;
++        }
++        memcpy(ref->key_exchange_base, base, (count + 1) * sizeof(*base));
++        ref->key_exchange_count = count;
++        base = ref->key_exchange_base;
++    }
++
++    if (named_group != 0) {
++        ref->key_exchange_preferred[next++] = base[selected];
++    }
++    for (size_t i = 0; i < count; i++) {
++        if (named_group == 0 || i != selected) {
++            ref->key_exchange_preferred[next++] = base[i];
++        }
++    }
++    ref->key_exchange_preferred[next] = NULL;
++    ctx->key_exchanges = ref->key_exchange_preferred;
++    return 0;
++}
++
+ #endif /* CRYPTO_PROVIDERS_REGION */
+ 
+ #define CRYPTO_PROVIDERS_API_REGION 1
+@@ -2164,6 +2241,7 @@ static void picoquic_tls_master_open_count_cb(ptls_update_open_count_t* self, ss
+     picoquic_tls_master_ref_t* ref = (picoquic_tls_master_ref_t*)self;
+ 
+     if (delta > 0) {
++        ref->quic->tls_connection_created = 1;
+         ref->ref_count++;
+     }
+     else if (delta < 0) {
+@@ -2172,7 +2250,8 @@ static void picoquic_tls_master_open_count_cb(ptls_update_open_count_t* self, ss
+ }
+ 
+ static picoquic_tls_master_ref_t* picoquic_tls_master_ref_create(picoquic_quic_t* quic,
+-    ptls_context_t* ctx, picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn)
++    ptls_context_t* ctx, picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn,
++    const picoquic_tls_master_ref_t* old_ref)
+ {
+     picoquic_tls_master_ref_t* ref = (picoquic_tls_master_ref_t*)calloc(1, sizeof(picoquic_tls_master_ref_t));
+ 
+@@ -2182,6 +2261,12 @@ static picoquic_tls_master_ref_t* picoquic_tls_master_ref_create(picoquic_quic_t
+         ref->ctx = ctx;
+         ref->free_verify_certificate_callback_fn = free_verify_certificate_callback_fn;
+         ref->ref_count = 1;
++        if (old_ref != NULL && old_ref->key_exchange_count != 0) {
++            ref->key_exchange_count = old_ref->key_exchange_count;
++            memcpy(ref->key_exchange_base, old_ref->key_exchange_base, sizeof(ref->key_exchange_base));
++            memcpy(ref->key_exchange_preferred, old_ref->key_exchange_preferred, sizeof(ref->key_exchange_preferred));
++            ctx->key_exchanges = ref->key_exchange_preferred;
++        }
+         ctx->update_open_count = &ref->open_count;
+     }
+ 
+@@ -2359,7 +2444,7 @@ int picoquic_master_tlscontext(picoquic_quic_t* quic,
+ 
+     if (ret == 0) {
+         picoquic_tls_master_ref_t* ref = picoquic_tls_master_ref_create(quic, ctx,
+-            free_verify_certificate_callback_fn);
++            free_verify_certificate_callback_fn, NULL);
+         if (ref == NULL) {
+             picoquic_ptls_context_free(quic, ctx, &free_verify_certificate_callback_fn);
+             free(ctx);
+@@ -2399,7 +2484,7 @@ int picoquic_refresh_tls_certificate(picoquic_quic_t* quic,
+         return ret;
+     }
+ 
+-    if (picoquic_tls_master_ref_create(quic, new_ctx, free_verify_certificate_callback_fn) == NULL) {
++    if (picoquic_tls_master_ref_create(quic, new_ctx, free_verify_certificate_callback_fn, old_ref) == NULL) {
+         picoquic_ptls_context_free(quic, new_ctx, &free_verify_certificate_callback_fn);
+         free(new_ctx);
+         return PICOQUIC_ERROR_MEMORY;
+diff --git a/picoquic_t/picoquic_t.c b/picoquic_t/picoquic_t.c
+index 53f3afa..0ff1590 100644
+--- a/picoquic_t/picoquic_t.c
++++ b/picoquic_t/picoquic_t.c
+@@ -312,6 +312,11 @@ static const picoquic_test_def_t test_table[] = {
+     { "tls_api_alpn", tls_api_alpn_test },
+     { "tls_x25519", tls_x25519_test },
+     { "tls_x25519mlkem", tls_x25519mlkem_test },
++    { "tls_key_exchange_preference", tls_key_exchange_preference_test },
++    { "tls_key_exchange_preference_lifetime", tls_key_exchange_preference_lifetime_test },
++    { "tls_key_exchange_preference_availability", tls_key_exchange_preference_availability_test },
++    { "tls_key_exchange_preference_handshake", tls_key_exchange_preference_handshake_test },
++    { "tls_key_exchange_preference_resumption", tls_key_exchange_preference_resumption_test },
+     { "tls_api_dispose_certificate_verifier", tls_api_dispose_certificate_verifier_test },
+     { "tls_api_concurrent_init", tls_api_concurrent_init_test },
+     { "tls_api_remove_ticket", tls_api_remove_ticket_test },
+diff --git a/picoquictest/key_exchange_preference_test.c b/picoquictest/key_exchange_preference_test.c
+new file mode 100644
+index 0000000..aa80472
+--- /dev/null
++++ b/picoquictest/key_exchange_preference_test.c
+@@ -0,0 +1,1188 @@
++/*
++* Copyright (c) 2017, Private Octopus, Inc.
++* All rights reserved.
++*
++* Permission to use, copy, modify, and distribute this software for any
++* purpose with or without fee is hereby granted, provided that the above
++* copyright notice and this permission notice appear in all copies.
++*
++* THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
++* ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++* WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++* DISCLAIMED. IN NO EVENT SHALL Private Octopus, Inc. BE LIABLE FOR ANY
++* DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++* (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++* LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++* ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++* (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++* SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++*/
++
++/* TLS NamedGroup preference ordering, ownership and wire behavior. */
++#include "picoquic_internal.h"
++#include "picoquic_utils.h"
++#include "tls_api.h"
++#include "picoquictest_internal.h"
++#include "picoquictest.h"
++#ifdef _WINDOWS
++#include "wincompat.h"
++#endif
++#include <picotls.h>
++#include "picoquic_crypto_provider_api.h"
++#include <stdlib.h>
++#include <string.h>
++
++static int tls_preference_check_order(ptls_context_t* ctx,
++    ptls_key_exchange_algorithm_t* const* base, size_t count, uint16_t preferred)
++{
++    size_t next = 0;
++
++    if (ctx == NULL || ctx->key_exchanges == NULL) {
++        return -1;
++    }
++    if (preferred != 0) {
++        if (ctx->key_exchanges[next] == NULL || ctx->key_exchanges[next]->id != preferred) {
++            return -1;
++        }
++        next++;
++    }
++    for (size_t i = 0; i < count; i++) {
++        if (preferred == 0 || base[i]->id != preferred) {
++            if (ctx->key_exchanges[next++] != base[i]) {
++                return -1;
++            }
++        }
++    }
++    return next == count && ctx->key_exchanges[next] == NULL ? 0 : -1;
++}
++
++/* Per-context ordering, stable fallback, reset and transactional refusals.
++ * A second context and the provider registry must remain independent. */
++int tls_key_exchange_preference_test(void)
++{
++    int ret = 0;
++    uint64_t simulated_time = 0;
++    picoquic_quic_t* quic[3] = { NULL, NULL, NULL };
++    ptls_key_exchange_algorithm_t* base[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++    size_t count = 0;
++    uint16_t unavailable = UINT16_MAX;
++
++    for (size_t i = 0; i < 3; i++) {
++        quic[i] = picoquic_create(8, NULL, NULL, NULL, NULL, NULL, NULL,
++            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
++        if (quic[i] == NULL) {
++            ret = -1;
++        }
++    }
++    memcpy(base, picoquic_key_exchanges, sizeof(base));
++    while (count < PICOQUIC_KEY_EXCHANGES_NB_MAX && base[count] != NULL) {
++        count++;
++    }
++    if (count == 0 || base[count] != NULL) {
++        ret = -1;
++    }
++    for (size_t tries = 0; tries <= count; tries++) {
++        int found = 0;
++        for (size_t i = 0; i < count; i++) {
++            if (base[i]->id == unavailable) {
++                found = 1;
++                break;
++            }
++        }
++        if (!found) {
++            break;
++        }
++        unavailable--;
++    }
++    if (picoquic_set_key_exchange_preference(NULL, unavailable) != -1) {
++        ret = -1;
++    }
++    if (ret == 0) {
++        ptls_context_t* a = (ptls_context_t*)quic[0]->tls_master_ctx;
++        ptls_context_t* b = (ptls_context_t*)quic[1]->tls_master_ctx;
++        ptls_context_t* c = (ptls_context_t*)quic[2]->tls_master_ctx;
++        uint16_t last = base[count - 1]->id;
++
++        if (picoquic_set_key_exchange_preference(quic[0], 0) != 0 ||
++            a->key_exchanges != picoquic_key_exchanges ||
++            picoquic_set_key_exchange_preference(quic[0], last) != 0 ||
++            tls_preference_check_order(a, base, count, last) != 0 ||
++            picoquic_set_key_exchange_preference(quic[1], base[0]->id) != 0 ||
++            tls_preference_check_order(b, base, count, base[0]->id) != 0 ||
++            a->key_exchanges == b->key_exchanges ||
++            a->key_exchanges == picoquic_key_exchanges) {
++            ret = -1;
++        }
++        if (ret == 0) {
++            ptls_key_exchange_algorithm_t** old_list = a->key_exchanges;
++            if (picoquic_set_key_exchange_preference(quic[0], unavailable) != -1 ||
++                a->key_exchanges != old_list ||
++                tls_preference_check_order(a, base, count, last) != 0 ||
++                picoquic_set_key_exchange_preference(quic[0], last) != 0 ||
++                a->key_exchanges != old_list ||
++                picoquic_set_key_exchange(quic[0], base[0]->id) != -1 ||
++                tls_preference_check_order(a, base, count, last) != 0 ||
++                picoquic_set_key_exchange_preference(quic[0], 0) != 0 ||
++                tls_preference_check_order(a, base, count, 0) != 0 ||
++                picoquic_set_key_exchange(quic[0], 0) != -1 ||
++                picoquic_set_key_exchange(quic[0], base[0]->id) != -1 ||
++                tls_preference_check_order(a, base, count, 0) != 0 ||
++                tls_preference_check_order(b, base, count, base[0]->id) != 0 ||
++                picoquic_set_key_exchange_preference(quic[0], base[0]->id) != 0 ||
++                tls_preference_check_order(a, base, count, base[0]->id) != 0) {
++                ret = -1;
++            }
++        }
++        if (ret == 0) {
++            if (picoquic_set_key_exchange(quic[2], base[0]->id) != 0 ||
++                picoquic_set_key_exchange_preference(quic[2], last) != -1 ||
++                picoquic_set_key_exchange_preference(quic[2], 0) != -1 ||
++                c->key_exchanges[0] != base[0] || c->key_exchanges[1] != NULL ||
++                picoquic_set_key_exchange(quic[2], 0) != 0 ||
++                picoquic_set_key_exchange_preference(quic[2], unavailable) != -1 ||
++                c->key_exchanges != picoquic_key_exchanges ||
++                memcmp(base, picoquic_key_exchanges, sizeof(base)) != 0) {
++                ret = -1;
++            }
++        }
++        if (ret == 0) {
++            void* saved = quic[2]->tls_master_ctx;
++            quic[2]->tls_master_ctx = NULL;
++            ret = picoquic_set_key_exchange_preference(quic[2], last) == -1 ? 0 : -1;
++            quic[2]->tls_master_ctx = saved;
++        }
++        if (ret == 0) {
++            /* First-reader exclusion also applies when no preference had
++             * ever been selected, and remains after that reader disappears. */
++            ptls_t* reader = ptls_new(c, 0);
++            if (reader == NULL) {
++                ret = -1;
++            }
++            else {
++                if (picoquic_set_key_exchange_preference(quic[2], last) != -1 ||
++                    picoquic_set_key_exchange_preference(quic[2], 0) != -1 ||
++                    c->key_exchanges != picoquic_key_exchanges) {
++                    ret = -1;
++                }
++                ptls_free(reader);
++                if (!quic[2]->tls_connection_created ||
++                    picoquic_set_key_exchange_preference(quic[2], last) != -1 ||
++                    picoquic_set_key_exchange_preference(quic[2], 0) != -1 ||
++                    c->key_exchanges != picoquic_key_exchanges) {
++                    ret = -1;
++                }
++            }
++        }
++    }
++    for (size_t i = 0; i < 3; i++) {
++        if (quic[i] != NULL) {
++            picoquic_free(quic[i]);
++        }
++    }
++    return ret;
++}
++
++/* Certificate refresh owns a separate order for each master generation.
++ * Reuse ECDSA credentials supported by minicrypto as well as the other
++ * providers: fresh master generations do not require a certificate-family
++ * change to prove their independent array ownership.
++ * Old/new TLS readers can be destroyed in either order. The pre-first-TLS
++ * restriction remains sticky after refresh and after all readers disappear. */
++static int tls_preference_lifetime_one(int old_first)
++{
++    int ret;
++    char cert_file[512], key_file[512], next_cert_file[512], next_key_file[512];
++    uint64_t simulated_time = 0;
++    picoquic_quic_t* quic = NULL;
++    ptls_t* readers[2] = { NULL, NULL };
++    ptls_key_exchange_algorithm_t* base[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++    size_t count = 0;
++
++    ret = picoquic_get_input_path(cert_file, sizeof(cert_file), picoquic_solution_dir,
++        PICOQUIC_TEST_FILE_SERVER_CERT_ECDSA);
++    if (ret == 0) {
++        ret = picoquic_get_input_path(key_file, sizeof(key_file), picoquic_solution_dir,
++            PICOQUIC_TEST_FILE_SERVER_KEY_ECDSA);
++    }
++    if (ret == 0) {
++        ret = picoquic_get_input_path(next_cert_file, sizeof(next_cert_file), picoquic_solution_dir,
++            PICOQUIC_TEST_FILE_SERVER_CERT_ECDSA);
++    }
++    if (ret == 0) {
++        ret = picoquic_get_input_path(next_key_file, sizeof(next_key_file), picoquic_solution_dir,
++            PICOQUIC_TEST_FILE_SERVER_KEY_ECDSA);
++    }
++    if (ret == 0) {
++        quic = picoquic_create(8, cert_file, key_file, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
++            NULL, NULL, NULL, 0, &simulated_time, NULL, NULL, 0);
++        if (quic == NULL) {
++            ret = -1;
++        }
++    }
++    memcpy(base, picoquic_key_exchanges, sizeof(base));
++    while (count < PICOQUIC_KEY_EXCHANGES_NB_MAX && base[count] != NULL) {
++        count++;
++    }
++    if (count == 0 || base[count] != NULL) {
++        ret = -1;
++    }
++    if (ret == 0) {
++        uint16_t preferred = base[count - 1]->id;
++        ret = picoquic_set_key_exchange_preference(quic, preferred);
++        if (ret == 0) {
++            ret = picoquic_refresh_tls_certificate(quic, next_cert_file, next_key_file);
++        }
++        if (ret == 0 && (quic->tls_connection_created ||
++            tls_preference_check_order((ptls_context_t*)quic->tls_master_ctx,
++                base, count, preferred) != 0 ||
++            picoquic_set_key_exchange_preference(quic, 0) != 0 ||
++            tls_preference_check_order((ptls_context_t*)quic->tls_master_ctx,
++                base, count, 0) != 0 ||
++            picoquic_set_key_exchange_preference(quic, preferred) != 0)) {
++            ret = -1;
++        }
++        if (ret == 0) {
++            readers[0] = ptls_new((ptls_context_t*)quic->tls_master_ctx, 1);
++            if (readers[0] == NULL || !quic->tls_connection_created) {
++                ret = -1;
++            }
++        }
++        if (ret == 0) {
++            ptls_context_t* before = (ptls_context_t*)quic->tls_master_ctx;
++            ptls_key_exchange_algorithm_t** before_order = before->key_exchanges;
++            if (picoquic_refresh_tls_certificate(quic, cert_file,
++                    "nonexistent-preference-test-key.pem") == 0 ||
++                quic->tls_master_ctx != before || before->key_exchanges != before_order ||
++                tls_preference_check_order(before, base, count, preferred) != 0) {
++                ret = -1;
++            }
++        }
++        if (ret == 0) {
++            ret = picoquic_refresh_tls_certificate(quic, cert_file, key_file);
++        }
++        if (ret == 0) {
++            ptls_context_t* current = (ptls_context_t*)quic->tls_master_ctx;
++            ptls_context_t* old = ptls_get_context(readers[0]);
++            readers[1] = ptls_new(current, 1);
++            if (readers[1] == NULL || current == old ||
++                current->key_exchanges == old->key_exchanges ||
++                tls_preference_check_order(current, base, count, preferred) != 0 ||
++                tls_preference_check_order(old, base, count, preferred) != 0 ||
++                picoquic_set_key_exchange_preference(quic, 0) != -1) {
++                ret = -1;
++            }
++        }
++        if (ret == 0) {
++            size_t first = old_first ? 0 : 1;
++            size_t last = 1 - first;
++            ptls_free(readers[first]);
++            readers[first] = NULL;
++            if (tls_preference_check_order(ptls_get_context(readers[last]),
++                    base, count, preferred) != 0) {
++                ret = -1;
++            }
++            ptls_free(readers[last]);
++            readers[last] = NULL;
++            if (!quic->tls_connection_created ||
++                picoquic_set_key_exchange_preference(quic, preferred) != -1 ||
++                picoquic_set_key_exchange_preference(quic, 0) != -1 ||
++                tls_preference_check_order((ptls_context_t*)quic->tls_master_ctx,
++                    base, count, preferred) != 0 ||
++                memcmp(base, picoquic_key_exchanges, sizeof(base)) != 0) {
++                ret = -1;
++            }
++        }
++    }
++    for (size_t i = 0; i < 2; i++) {
++        if (readers[i] != NULL) {
++            ptls_free(readers[i]);
++        }
++    }
++    if (quic != NULL) {
++        picoquic_free(quic);
++    }
++    return ret;
++}
++
++int tls_key_exchange_preference_lifetime_test(void)
++{
++    int ret = tls_preference_lifetime_one(0);
++    return ret == 0 ? tls_preference_lifetime_one(1) : ret;
++}
++
++#define PREF_HELLO_CAP 65536
++#define PREF_CHECK(condition) do { if (!(condition)) { \
++    DBG_PRINTF("%s line %d: %s", __func__, __LINE__, #condition); \
++    ret = -1; goto Exit; \
++} } while (0)
++
++typedef struct st_preference_bytes_t {
++    const uint8_t* bytes;
++    size_t length;
++} preference_bytes_t;
++
++typedef struct st_preference_client_hello_t {
++    uint16_t groups[PICOQUIC_KEY_EXCHANGES_NB_MAX];
++    uint16_t shares[PICOQUIC_KEY_EXCHANGES_NB_MAX];
++    size_t group_count;
++    size_t share_count;
++    size_t groups_length_offset;
++    size_t share_key_length_offset;
++    int has_psk;
++} preference_client_hello_t;
++
++typedef struct st_preference_server_hello_t {
++    uint16_t group;
++    int is_retry;
++    int has_psk;
++} preference_server_hello_t;
++
++static int preference_take(preference_bytes_t* input, size_t length,
++    preference_bytes_t* output)
++{
++    if (length > input->length) {
++        return -1;
++    }
++    output->bytes = input->bytes;
++    output->length = length;
++    input->bytes += length;
++    input->length -= length;
++    return 0;
++}
++
++static int preference_u16(preference_bytes_t* input, uint16_t* value)
++{
++    preference_bytes_t bytes;
++    if (preference_take(input, 2, &bytes) != 0) {
++        return -1;
++    }
++    *value = (uint16_t)(((uint16_t)bytes.bytes[0] << 8) | bytes.bytes[1]);
++    return 0;
++}
++
++static int preference_vector(preference_bytes_t* input, int width,
++    preference_bytes_t* output)
++{
++    preference_bytes_t prefix;
++    size_t length;
++    if ((width != 1 && width != 2) ||
++        preference_take(input, (size_t)width, &prefix) != 0) {
++        return -1;
++    }
++    length = prefix.bytes[0];
++    if (width == 2) {
++        length = (length << 8) | prefix.bytes[1];
++    }
++    return preference_take(input, length, output);
++}
++
++/* Parse TLS handshake messages, not TLS records: QUIC queues the former in
++ * Initial CRYPTO. RFC 8446 sections 4.1.2, 4.1.3, 4.2.7 and 4.2.8. */
++static int preference_hello_extensions(const uint8_t* bytes, size_t length,
++    int is_client, preference_bytes_t* random, preference_bytes_t* extensions)
++{
++    preference_bytes_t body, field;
++    uint16_t version;
++    size_t body_length;
++    if (length < 4 || bytes[0] != (is_client ? 1 : 2)) {
++        return -1;
++    }
++    body_length = ((size_t)bytes[1] << 16) | ((size_t)bytes[2] << 8) | bytes[3];
++    if (body_length != length - 4) {
++        return -1;
++    }
++    body.bytes = bytes + 4;
++    body.length = body_length;
++    if (preference_u16(&body, &version) != 0 || version != 0x0303 ||
++        preference_take(&body, 32, random) != 0 ||
++        preference_vector(&body, 1, &field) != 0 || field.length > 32) {
++        return -1;
++    }
++    if (is_client) {
++        if (preference_vector(&body, 2, &field) != 0 ||
++            field.length < 2 || (field.length & 1) != 0 ||
++            preference_vector(&body, 1, &field) != 0 ||
++            field.length != 1 || field.bytes[0] != 0) {
++            return -1;
++        }
++    }
++    else if (preference_take(&body, 3, &field) != 0 || field.bytes[2] != 0) {
++        return -1;
++    }
++    return preference_vector(&body, 2, extensions) == 0 && body.length == 0 ? 0 : -1;
++}
++
++static int preference_parse_client_hello(const uint8_t* bytes, size_t length,
++    preference_client_hello_t* hello)
++{
++    preference_bytes_t random, extensions;
++    int have_groups = 0, have_shares = 0;
++    memset(hello, 0, sizeof(*hello));
++    if (preference_hello_extensions(bytes, length, 1, &random, &extensions) != 0) {
++        return -1;
++    }
++    while (extensions.length != 0) {
++        uint16_t type;
++        preference_bytes_t data, vector;
++        if (preference_u16(&extensions, &type) != 0 ||
++            preference_vector(&extensions, 2, &data) != 0) {
++            return -1;
++        }
++        if (type == 10) { /* supported_groups */
++            if (have_groups++) {
++                return -1;
++            }
++            hello->groups_length_offset = (size_t)(data.bytes - bytes);
++            if (preference_vector(&data, 2, &vector) != 0 || data.length != 0 ||
++                vector.length == 0 || (vector.length & 1) != 0) {
++                return -1;
++            }
++            while (vector.length != 0) {
++                if (hello->group_count == PICOQUIC_KEY_EXCHANGES_NB_MAX ||
++                    preference_u16(&vector, &hello->groups[hello->group_count]) != 0) {
++                    return -1;
++                }
++                for (size_t i = 0; i < hello->group_count; i++) {
++                    if (hello->groups[i] == hello->groups[hello->group_count]) {
++                        return -1;
++                    }
++                }
++                hello->group_count++;
++            }
++        }
++        else if (type == 51) { /* key_share */
++            if (have_shares++ || preference_vector(&data, 2, &vector) != 0 || data.length != 0) {
++                return -1;
++            }
++            while (vector.length != 0) {
++                preference_bytes_t key;
++                if (hello->share_count == PICOQUIC_KEY_EXCHANGES_NB_MAX ||
++                    preference_u16(&vector, &hello->shares[hello->share_count]) != 0) {
++                    return -1;
++                }
++                if (hello->share_count == 0) {
++                    hello->share_key_length_offset = (size_t)(vector.bytes - bytes);
++                }
++                if (preference_vector(&vector, 2, &key) != 0 || key.length == 0) {
++                    return -1;
++                }
++                hello->share_count++;
++            }
++        }
++        else if (type == 41) { /* pre_shared_key must be last, RFC 8446 4.2.11 */
++            preference_bytes_t identities, binders;
++            size_t identity_count = 0, binder_count = 0;
++            if (hello->has_psk || extensions.length != 0 ||
++                preference_vector(&data, 2, &identities) != 0 ||
++                preference_vector(&data, 2, &binders) != 0 || data.length != 0) {
++                return -1;
++            }
++            while (identities.length != 0) {
++                if (preference_vector(&identities, 2, &vector) != 0 || vector.length == 0 ||
++                    preference_take(&identities, 4, &vector) != 0) {
++                    return -1;
++                }
++                identity_count++;
++            }
++            while (binders.length != 0) {
++                if (preference_vector(&binders, 1, &vector) != 0 || vector.length < 32) {
++                    return -1;
++                }
++                binder_count++;
++            }
++            if (identity_count == 0 || identity_count != binder_count) {
++                return -1;
++            }
++            hello->has_psk = 1;
++        }
++    }
++    return have_groups && have_shares ? 0 : -1;
++}
++
++static int preference_parse_server_hello(const uint8_t* bytes, size_t length,
++    preference_server_hello_t* hello)
++{
++    /* RFC 8446 section 4.1.3: the distinguished HelloRetryRequest Random. */
++    static const uint8_t retry_random[32] = {
++        0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11,
++        0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
++        0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e,
++        0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c
++    };
++    preference_bytes_t random, extensions;
++    int have_share = 0, have_version = 0;
++    memset(hello, 0, sizeof(*hello));
++    if (preference_hello_extensions(bytes, length, 0, &random, &extensions) != 0) {
++        return -1;
++    }
++    hello->is_retry = memcmp(random.bytes, retry_random, sizeof(retry_random)) == 0;
++    while (extensions.length != 0) {
++        uint16_t type, version;
++        preference_bytes_t data, key;
++        if (preference_u16(&extensions, &type) != 0 ||
++            preference_vector(&extensions, 2, &data) != 0) {
++            return -1;
++        }
++        if (type == 51) {
++            if (have_share++ || preference_u16(&data, &hello->group) != 0 ||
++                (!hello->is_retry && (preference_vector(&data, 2, &key) != 0 || key.length == 0)) ||
++                data.length != 0) {
++                return -1;
++            }
++        }
++        else if (type == 43) {
++            if (have_version++ || preference_u16(&data, &version) != 0 ||
++                version != 0x0304 || data.length != 0) {
++                return -1;
++            }
++        }
++        else if (type == 41) {
++            uint16_t identity;
++            if (hello->has_psk || hello->is_retry ||
++                preference_u16(&data, &identity) != 0 || identity != 0 || data.length != 0) {
++                return -1;
++            }
++            hello->has_psk = 1;
++        }
++    }
++    return have_share && have_version ? 0 : -1;
++}
++
++static int preference_copy_initial(picoquic_cnx_t* cnx, uint8_t* bytes,
++    size_t capacity, size_t* length)
++{
++    picoquic_stream_queue_node_t* node = cnx->tls_stream[picoquic_epoch_initial].send_queue;
++    *length = 0;
++    for (; node != NULL; node = node->next_stream_data) {
++        if (node->offset != 0 || node->length > capacity - *length || node->bytes == NULL) {
++            return -1;
++        }
++        memcpy(bytes + *length, node->bytes, node->length);
++        *length += node->length;
++    }
++    return *length != 0 ? 0 : -1;
++}
++
++/* The original provider registry, captured before any preference call, is the
++ * oracle. Never obtain expected order from the configured TLS context. */
++static size_t preference_base(ptls_key_exchange_algorithm_t** base)
++{
++    size_t count = 0;
++    picoquic_tls_api_init();
++    memcpy(base, picoquic_key_exchanges, sizeof(*base) * (PICOQUIC_KEY_EXCHANGES_NB_MAX + 1));
++    while (count < PICOQUIC_KEY_EXCHANGES_NB_MAX && base[count] != NULL) {
++        count++;
++    }
++    return base[count] == NULL ? count : 0;
++}
++
++static int preference_has_group(ptls_key_exchange_algorithm_t* const* base,
++    size_t count, uint16_t group)
++{
++    for (size_t i = 0; i < count; i++) {
++        if (base[i]->id == group) {
++            return 1;
++        }
++    }
++    return 0;
++}
++
++static uint16_t preference_unavailable(ptls_key_exchange_algorithm_t* const* base, size_t count)
++{
++    uint16_t group = UINT16_MAX;
++    while (preference_has_group(base, count, group)) {
++        group--;
++    }
++    return group;
++}
++
++static int preference_expect_client(const preference_client_hello_t* hello,
++    ptls_key_exchange_algorithm_t* const* base, size_t count,
++    uint16_t preference, uint16_t share, int has_psk)
++{
++    size_t next = 1;
++    if (count == 0 || hello->group_count != count || hello->groups[0] != preference ||
++        hello->share_count != 1 || hello->shares[0] != share || hello->has_psk != has_psk) {
++        return -1;
++    }
++    for (size_t i = 0; i < count; i++) {
++        if (base[i]->id != preference) {
++            if (next >= hello->group_count || hello->groups[next++] != base[i]->id) {
++                return -1;
++            }
++        }
++    }
++    return next == count ? 0 : -1;
++}
++
++static int preference_client_controls(uint8_t* bytes, size_t length,
++    const preference_client_hello_t* original)
++{
++    preference_client_hello_t parsed;
++    for (size_t n = 0; n < length; n++) {
++        if (preference_parse_client_hello(bytes, n, &parsed) == 0) {
++            return -1;
++        }
++    }
++    /* Nested vector bounds must be checked even with a complete outer body. */
++    const size_t offsets[] = { original->groups_length_offset, original->share_key_length_offset };
++    for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
++        size_t offset = offsets[i];
++        uint8_t saved[2];
++        if (offset > length || length - offset < 2) {
++            return -1;
++        }
++        memcpy(saved, bytes + offset, 2);
++        bytes[offset] = bytes[offset + 1] = 0xff;
++        int result = preference_parse_client_hello(bytes, length, &parsed);
++        memcpy(bytes + offset, saved, 2);
++        if (result == 0) {
++            return -1;
++        }
++    }
++    return preference_parse_client_hello(bytes, length, &parsed);
++}
++
++typedef struct st_preference_verifier_t {
++    ptls_verify_certificate_t super;
++    ptls_verify_certificate_t* delegate;
++    picoquic_dispose_certificate_verifier_t dispose;
++    unsigned int calls;
++    int result;
++} preference_verifier_t;
++
++typedef struct st_preference_fixture_t {
++    picoquic_test_tls_api_ctx_t* ctx;
++    uint64_t time;
++    preference_verifier_t verifier;
++    ptls_key_exchange_algorithm_t* base[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++    size_t count;
++    uint16_t preferred;
++    int expected_psk; /* Scenario's PSK offer, independent of parsed hellos. */
++} preference_fixture_t;
++
++typedef struct st_preference_observation_t {
++    int saw_retry;
++    int saw_second_client;
++    int saw_server_hello;
++    uint16_t retry_group;
++    uint16_t negotiated_group;
++    int server_psk;
++} preference_observation_t;
++
++/* Observe the real chain/name verifier without replacing its trust or its
++ * CertificateVerify signature callback. Both remain the crypto provider's. */
++static int preference_verify(ptls_verify_certificate_t* self, ptls_t* tls,
++    const char* server_name,
++    int (**verify_sign)(void*, uint16_t, ptls_iovec_t, ptls_iovec_t), void** verify_data,
++    ptls_iovec_t* certs, size_t count)
++{
++    preference_verifier_t* verifier = (preference_verifier_t*)self;
++    verifier->calls++;
++    verifier->result = verifier->delegate->cb(verifier->delegate, tls, server_name,
++        verify_sign, verify_data, certs, count);
++    return verifier->result;
++}
++
++static void preference_verifier_dispose(ptls_verify_certificate_t* self)
++{
++    preference_verifier_t* verifier = (preference_verifier_t*)self;
++    if (verifier->delegate != NULL && verifier->dispose != NULL) {
++        verifier->dispose(verifier->delegate);
++    }
++    verifier->delegate = NULL;
++}
++
++static void preference_fixture_delete(preference_fixture_t* fixture)
++{
++    if (fixture->ctx != NULL) {
++        tls_api_delete_ctx(fixture->ctx);
++        fixture->ctx = NULL;
++    }
++    /* Also handles a setup failure before callback ownership was installed. */
++    preference_verifier_dispose(&fixture->verifier.super);
++}
++
++/* Unlike tls_api_init_ctx, this constructs no connection and does not sort
++ * the process-wide registry. The client is fresh when preference is applied.
++ * All links, callbacks and cleanup use the existing deterministic harness. */
++static int preference_fixture_create(preference_fixture_t* fixture,
++    uint64_t time, const char* ticket_file)
++{
++    static const uint8_t ticket_key[32] = {
++        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
++        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
++    };
++    int ret = 0;
++    unsigned int have_roots = 0;
++    char cert_file[512], key_file[512], roots_file[512];
++    picoquic_test_tls_api_ctx_t* ctx;
++
++    memset(fixture, 0, sizeof(*fixture));
++    fixture->time = time;
++    fixture->count = preference_base(fixture->base);
++    PREF_CHECK(fixture->count != 0);
++    PREF_CHECK(picoquic_get_input_path(cert_file, sizeof(cert_file), picoquic_solution_dir,
++        PICOQUIC_TEST_FILE_SERVER_CERT_ECDSA) == 0);
++    PREF_CHECK(picoquic_get_input_path(key_file, sizeof(key_file), picoquic_solution_dir,
++        PICOQUIC_TEST_FILE_SERVER_KEY_ECDSA) == 0);
++    PREF_CHECK(picoquic_get_input_path(roots_file, sizeof(roots_file), picoquic_solution_dir,
++        PICOQUIC_TEST_FILE_CERT_STORE) == 0);
++
++    fixture->ctx = ctx = (picoquic_test_tls_api_ctx_t*)calloc(1, sizeof(*ctx));
++    PREF_CHECK(ctx != NULL);
++    ctx->client_callback.client_mode = 1;
++    picoquic_set_test_address(&ctx->client_addr, htonl(0x0a000002), 1234);
++    picoquic_set_test_address(&ctx->server_addr, htonl(0x0a000001), 4321);
++    ctx->qclient = picoquic_create(8, NULL, NULL, roots_file, NULL, test_api_callback,
++        &ctx->client_callback, NULL, NULL, NULL, time, &fixture->time, ticket_file, NULL, 0);
++    ctx->qserver = picoquic_create(8, cert_file, key_file, roots_file, PICOQUIC_TEST_ALPN,
++        test_api_callback, &ctx->server_callback, NULL, NULL, NULL, time, &fixture->time,
++        NULL, ticket_key, sizeof(ticket_key));
++    PREF_CHECK(ctx->qclient != NULL && ctx->qserver != NULL);
++    PREF_CHECK(!ctx->qclient->tls_connection_created && !ctx->qserver->tls_connection_created);
++    PREF_CHECK(ctx->qclient->is_cert_store_not_empty);
++    picoquic_set_client_cert_verification_policy(ctx->qclient, 1);
++    PREF_CHECK(picoquic_get_certificate_verifier_fn != NULL);
++    fixture->verifier.delegate = picoquic_get_certificate_verifier_fn(roots_file,
++        &have_roots, &fixture->verifier.dispose);
++    PREF_CHECK(have_roots && fixture->verifier.delegate != NULL &&
++        fixture->verifier.delegate->cb != NULL);
++    fixture->verifier.super.cb = preference_verify;
++    fixture->verifier.super.algos = fixture->verifier.delegate->algos;
++    picoquic_set_verify_certificate_callback(ctx->qclient, &fixture->verifier.super,
++        preference_verifier_dispose);
++
++    picoquic_set_random_initial(ctx->qclient, 0);
++    picoquic_set_random_initial(ctx->qserver, 0);
++    picoquic_set_optimistic_ack_policy(ctx->qclient, 0);
++    picoquic_set_optimistic_ack_policy(ctx->qserver, 0);
++    ctx->c_to_s_link = picoquictest_sim_link_create(0.01, 10000, NULL, 0, 0);
++    ctx->s_to_c_link = picoquictest_sim_link_create(0.01, 10000, NULL, 0, 0);
++    ctx->send_buffer_size = PICOQUIC_MAX_PACKET_SIZE;
++    ctx->send_buffer = (uint8_t*)malloc(ctx->send_buffer_size);
++    PREF_CHECK(ctx->c_to_s_link != NULL && ctx->s_to_c_link != NULL && ctx->send_buffer != NULL);
++Exit:
++    return ret;
++}
++
++static int preference_start(preference_fixture_t* fixture, uint16_t preferred,
++    uint16_t peer_group, const char* sni, uint16_t expected_share, int expected_psk)
++{
++    int ret = 0;
++    uint8_t bytes[PREF_HELLO_CAP];
++    size_t length;
++    preference_client_hello_t hello;
++    picoquic_test_tls_api_ctx_t* ctx = fixture->ctx;
++    PREF_CHECK(!ctx->qclient->tls_connection_created);
++    PREF_CHECK(picoquic_set_key_exchange_preference(ctx->qclient, preferred) == 0);
++    fixture->preferred = preferred;
++    fixture->expected_psk = expected_psk;
++    PREF_CHECK(!ctx->qclient->tls_connection_created);
++    /* Only the peer uses the legacy singleton selector. Zero retains its
++     * full provider set; no assumption about a PQ peer avoiding HRR. */
++    PREF_CHECK(picoquic_set_key_exchange(ctx->qserver, peer_group) == 0);
++    ctx->cnx_client = picoquic_create_cnx(ctx->qclient, picoquic_null_connection_id,
++        picoquic_null_connection_id, (struct sockaddr*)&ctx->server_addr, fixture->time,
++        PICOQUIC_INTERNAL_TEST_VERSION_1, sni, PICOQUIC_TEST_ALPN, 1);
++    PREF_CHECK(ctx->cnx_client != NULL && ctx->qclient->tls_connection_created);
++    PREF_CHECK(picoquic_start_client_cnx(ctx->cnx_client) == 0);
++    ctx->cnx_client->max_early_data_size = 0;
++    PREF_CHECK(preference_copy_initial(ctx->cnx_client, bytes, sizeof(bytes), &length) == 0);
++    PREF_CHECK(preference_parse_client_hello(bytes, length, &hello) == 0);
++    PREF_CHECK(preference_expect_client(&hello, fixture->base, fixture->count,
++        preferred, expected_share, fixture->expected_psk) == 0);
++    PREF_CHECK(preference_client_controls(bytes, length, &hello) == 0);
++    PREF_CHECK(picoquic_set_key_exchange_preference(ctx->qclient, 0) == -1);
++    PREF_CHECK(tls_preference_check_order((ptls_context_t*)ctx->qclient->tls_master_ctx,
++        fixture->base, fixture->count, preferred) == 0);
++Exit:
++    return ret;
++}
++
++static int preference_observe(preference_fixture_t* fixture, preference_observation_t* observed)
++{
++    int ret = 0;
++    uint8_t bytes[PREF_HELLO_CAP];
++    size_t length;
++    picoquic_test_tls_api_ctx_t* ctx = fixture->ctx;
++    picoquic_stream_queue_node_t* queued;
++    if (ctx->cnx_server != NULL &&
++        (queued = ctx->cnx_server->tls_stream[picoquic_epoch_initial].send_queue) != NULL &&
++        queued->offset == 0) {
++        size_t offset = 0;
++        PREF_CHECK(preference_copy_initial(ctx->cnx_server, bytes, sizeof(bytes), &length) == 0);
++        while (offset < length) {
++            preference_server_hello_t hello;
++            size_t message_length;
++            PREF_CHECK(length - offset >= 4);
++            message_length = 4 + ((size_t)bytes[offset + 1] << 16) +
++                ((size_t)bytes[offset + 2] << 8) + bytes[offset + 3];
++            PREF_CHECK(message_length <= length - offset);
++            PREF_CHECK(preference_parse_server_hello(bytes + offset, message_length, &hello) == 0);
++            if (hello.is_retry) {
++                PREF_CHECK(!observed->saw_server_hello);
++                PREF_CHECK(!observed->saw_retry || observed->retry_group == hello.group);
++                observed->saw_retry = 1;
++                observed->retry_group = hello.group;
++            }
++            else {
++                PREF_CHECK(!observed->saw_server_hello ||
++                    (observed->negotiated_group == hello.group && observed->server_psk == hello.has_psk));
++                observed->saw_server_hello = 1;
++                observed->negotiated_group = hello.group;
++                observed->server_psk = hello.has_psk;
++            }
++            offset += message_length;
++        }
++    }
++    /* Inspect the second ClientHello before the simulator sends it. */
++    if (observed->saw_retry && !observed->saw_second_client &&
++        (queued = ctx->cnx_client->tls_stream[picoquic_epoch_initial].send_queue) != NULL &&
++        queued->offset == 0) {
++        preference_client_hello_t hello;
++        PREF_CHECK(preference_copy_initial(ctx->cnx_client, bytes, sizeof(bytes), &length) == 0);
++        PREF_CHECK(preference_parse_client_hello(bytes, length, &hello) == 0);
++        PREF_CHECK(preference_expect_client(&hello, fixture->base, fixture->count,
++            fixture->preferred, observed->retry_group, fixture->expected_psk) == 0);
++        observed->saw_second_client = 1;
++    }
++Exit:
++    return ret;
++}
++
++static int preference_drive(preference_fixture_t* fixture, preference_observation_t* observed)
++{
++    int ret = 0;
++    uint64_t deadline = fixture->time + 10000000;
++    picoquic_test_tls_api_ctx_t* ctx = fixture->ctx;
++    memset(observed, 0, sizeof(*observed));
++    for (size_t round = 0; round < 4096 && fixture->time < deadline; round++) {
++        int was_active = 0;
++        PREF_CHECK(tls_api_one_sim_round(ctx, &fixture->time, deadline, &was_active) == 0);
++        PREF_CHECK(preference_observe(fixture, observed) == 0);
++        if (ctx->cnx_client->local_error != 0 ||
++            (ctx->cnx_server != NULL && ctx->cnx_server->local_error != 0) ||
++            (ctx->cnx_client->cnx_state == picoquic_state_ready &&
++             ctx->cnx_server != NULL && ctx->cnx_server->cnx_state == picoquic_state_ready)) {
++            goto Exit;
++        }
++    }
++    PREF_CHECK(0); /* no success on an inactive or exhausted simulation */
++Exit:
++    return ret;
++}
++
++static int preference_check_ready(preference_fixture_t* fixture,
++    const preference_observation_t* observed, int resumed)
++{
++    int ret = 0;
++    picoquic_test_tls_api_ctx_t* ctx = fixture->ctx;
++    const char* client_alpn;
++    const char* server_alpn;
++    const char* client_sni;
++    const char* server_sni;
++    PREF_CHECK(ctx->cnx_server != NULL && ctx->cnx_client->cnx_state == picoquic_state_ready &&
++        ctx->cnx_server->cnx_state == picoquic_state_ready);
++    PREF_CHECK(ctx->cnx_client->local_error == 0 && ctx->cnx_server->local_error == 0);
++    PREF_CHECK(observed->saw_server_hello && observed->server_psk == resumed);
++    PREF_CHECK(preference_has_group(fixture->base, fixture->count, observed->negotiated_group));
++    PREF_CHECK(!observed->saw_retry || (observed->saw_second_client &&
++        observed->retry_group == observed->negotiated_group));
++    PREF_CHECK(picoquic_tls_is_psk_handshake(ctx->cnx_client) == resumed &&
++        picoquic_tls_is_psk_handshake(ctx->cnx_server) == resumed);
++    client_alpn = picoquic_tls_get_negotiated_alpn(ctx->cnx_client);
++    server_alpn = picoquic_tls_get_negotiated_alpn(ctx->cnx_server);
++    client_sni = picoquic_tls_get_sni(ctx->cnx_client);
++    server_sni = picoquic_tls_get_sni(ctx->cnx_server);
++    PREF_CHECK(client_alpn != NULL && server_alpn != NULL &&
++        strcmp(client_alpn, PICOQUIC_TEST_ALPN) == 0 && strcmp(server_alpn, PICOQUIC_TEST_ALPN) == 0);
++    PREF_CHECK(client_sni != NULL && server_sni != NULL &&
++        strcmp(client_sni, PICOQUIC_TEST_SNI) == 0 && strcmp(server_sni, PICOQUIC_TEST_SNI) == 0);
++    PREF_CHECK(ctx->client_callback.error_detected == 0 && ctx->server_callback.error_detected == 0);
++    PREF_CHECK(((ptls_context_t*)ctx->qclient->tls_master_ctx)->verify_certificate == &fixture->verifier.super);
++    PREF_CHECK(resumed ? fixture->verifier.calls == 0 :
++        (fixture->verifier.calls > 0 && fixture->verifier.result == 0));
++    PREF_CHECK(tls_preference_check_order((ptls_context_t*)ctx->qclient->tls_master_ctx,
++        fixture->base, fixture->count, fixture->preferred) == 0);
++    PREF_CHECK(memcmp(fixture->base, picoquic_key_exchanges, sizeof(fixture->base)) == 0);
++Exit:
++    return ret;
++}
++
++static int preference_availability(void)
++{
++    int ret = 0;
++    uint64_t time = 0;
++    picoquic_quic_t* quic = NULL;
++    ptls_key_exchange_algorithm_t* base[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++    size_t count = preference_base(base);
++    const uint16_t candidates[] = {
++        PTLS_GROUP_X25519, PTLS_GROUP_SECP256R1,
++#ifdef PTLS_GROUP_X25519MLKEM768
++        PTLS_GROUP_X25519MLKEM768,
++#endif
++#ifdef PTLS_GROUP_SECP256R1MLKEM768
++        PTLS_GROUP_SECP256R1MLKEM768,
++#endif
++#ifdef PTLS_GROUP_MLKEM1024
++        PTLS_GROUP_MLKEM1024,
++#endif
++        UINT16_MAX
++    };
++    PREF_CHECK(count != 0);
++    quic = picoquic_create(8, NULL, NULL, NULL, NULL, NULL, NULL,
++        NULL, NULL, NULL, time, &time, NULL, NULL, 0);
++    PREF_CHECK(quic != NULL);
++    for (size_t i = 0; i <= sizeof(candidates) / sizeof(candidates[0]); i++) {
++        uint16_t group = i == sizeof(candidates) / sizeof(candidates[0]) ?
++            preference_unavailable(base, count) : candidates[i];
++        int available = preference_has_group(base, count, group);
++        ptls_context_t* tls = (ptls_context_t*)quic->tls_master_ctx;
++        ptls_key_exchange_algorithm_t** old_pointer = tls->key_exchanges;
++        ptls_key_exchange_algorithm_t* old_order[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++        memcpy(old_order, old_pointer, (count + 1) * sizeof(old_order[0]));
++        PREF_CHECK(picoquic_set_key_exchange_preference(quic, group) == (available ? 0 : -1));
++        if (available) {
++            PREF_CHECK(tls_preference_check_order(tls, base, count, group) == 0);
++            PREF_CHECK(picoquic_set_key_exchange_preference(quic, 0) == 0);
++            PREF_CHECK(tls_preference_check_order(tls, base, count, 0) == 0);
++        }
++        else {
++            /* Missing algorithms are an asserted refusal, not a skipped test. */
++            PREF_CHECK(tls->key_exchanges == old_pointer &&
++                memcmp(old_order, old_pointer, (count + 1) * sizeof(old_order[0])) == 0);
++        }
++        PREF_CHECK(!quic->tls_connection_created);
++        PREF_CHECK(memcmp(base, picoquic_key_exchanges, sizeof(base)) == 0);
++    }
++Exit:
++    if (quic != NULL) {
++        picoquic_free(quic);
++    }
++    return ret;
++}
++
++typedef struct st_preference_serialization_verifier_t {
++    ptls_verify_certificate_t super;
++    unsigned int calls;
++} preference_serialization_verifier_t;
++
++static int preference_reject_certificate(ptls_verify_certificate_t* self, ptls_t* tls,
++    const char* server_name,
++    int (**verify_sign)(void*, uint16_t, ptls_iovec_t, ptls_iovec_t), void** verify_data,
++    ptls_iovec_t* certs, size_t count)
++{
++    preference_serialization_verifier_t* verifier = (preference_serialization_verifier_t*)self;
++    (void)tls;
++    (void)server_name;
++    (void)certs;
++    (void)count;
++    verifier->calls++;
++    *verify_sign = NULL;
++    *verify_data = NULL;
++    return PTLS_ALERT_BAD_CERTIFICATE;
++}
++
++/* Serialization only: no peer, packet delivery or verified handshake. Use
++ * the public client start path with strict policy and a reject-all verifier,
++ * so no crypto backend's certificate verifier is needed or disabled. */
++static int preference_client_hello_one(uint16_t preferred,
++    ptls_key_exchange_algorithm_t* const* base, size_t count)
++{
++    static const uint16_t algorithms[] = {
++        PTLS_SIGNATURE_ECDSA_SECP256R1_SHA256, UINT16_MAX
++    };
++    preference_serialization_verifier_t verifier = {
++        .super = { .cb = preference_reject_certificate, .algos = algorithms },
++        .calls = 0
++    };
++    int ret = 0;
++    uint64_t time = 1000000;
++    picoquic_quic_t* quic = NULL;
++    picoquic_cnx_t* client;
++    struct sockaddr_in address;
++    uint8_t bytes[PREF_HELLO_CAP];
++    size_t length;
++    preference_client_hello_t hello;
++
++    quic = picoquic_create(8, NULL, NULL, NULL, PICOQUIC_TEST_ALPN, NULL, NULL,
++        NULL, NULL, NULL, time, &time, NULL, NULL, 0);
++    PREF_CHECK(quic != NULL && !quic->tls_connection_created);
++    picoquic_set_client_cert_verification_policy(quic, 1);
++    picoquic_set_verify_certificate_callback(quic, &verifier.super, NULL);
++    PREF_CHECK(picoquic_set_key_exchange_preference(quic, preferred) == 0);
++    PREF_CHECK(!quic->tls_connection_created);
++    picoquic_set_test_address(&address, htonl(0x0a000001), 4321);
++    client = picoquic_create_cnx(quic, picoquic_null_connection_id,
++        picoquic_null_connection_id, (struct sockaddr*)&address, time,
++        PICOQUIC_INTERNAL_TEST_VERSION_1, PICOQUIC_TEST_SNI, PICOQUIC_TEST_ALPN, 1);
++    PREF_CHECK(client != NULL && quic->tls_connection_created);
++    PREF_CHECK(picoquic_start_client_cnx(client) == 0);
++    PREF_CHECK(preference_copy_initial(client, bytes, sizeof(bytes), &length) == 0);
++    PREF_CHECK(preference_parse_client_hello(bytes, length, &hello) == 0);
++    PREF_CHECK(preference_expect_client(&hello, base, count, preferred, preferred, 0) == 0);
++    PREF_CHECK(preference_client_controls(bytes, length, &hello) == 0);
++    PREF_CHECK(client->cnx_state == picoquic_state_client_init && client->local_error == 0);
++    PREF_CHECK(client->tls_stream[picoquic_epoch_initial].sent_offset == 0);
++    PREF_CHECK(verifier.calls == 0 && quic->is_cert_verification_strict);
++    PREF_CHECK(((ptls_context_t*)quic->tls_master_ctx)->verify_certificate == &verifier.super);
++    PREF_CHECK(tls_preference_check_order((ptls_context_t*)quic->tls_master_ctx,
++        base, count, preferred) == 0);
++    PREF_CHECK(memcmp(base, picoquic_key_exchanges,
++        (count + 1) * sizeof(base[0])) == 0);
++Exit:
++    if (quic != NULL) {
++        picoquic_free(quic);
++    }
++    return ret;
++}
++
++int tls_key_exchange_preference_availability_test(void)
++{
++    int ret = 0;
++    ptls_key_exchange_algorithm_t* base[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++    size_t count = preference_base(base);
++    PREF_CHECK(count != 0);
++    PREF_CHECK(preference_availability() == 0);
++    /* Every enabled classical/PQ group must serialize its real first share
++     * and the entire stable fallback list, including in pure minicrypto. */
++    for (size_t i = 0; i < count; i++) {
++        PREF_CHECK(preference_client_hello_one(base[i]->id, base, count) == 0);
++    }
++Exit:
++    return ret;
++}
++
++static int preference_handshake_one(uint16_t preferred, uint16_t peer_group, int retry)
++{
++    int ret = 0;
++    preference_fixture_t fixture;
++    preference_observation_t observed;
++    memset(&fixture, 0, sizeof(fixture));
++    PREF_CHECK(preference_fixture_create(&fixture, 1000000, NULL) == 0);
++    PREF_CHECK(preference_start(&fixture, preferred, peer_group,
++        PICOQUIC_TEST_SNI, preferred, 0) == 0);
++    PREF_CHECK(preference_drive(&fixture, &observed) == 0);
++    PREF_CHECK(preference_check_ready(&fixture, &observed, 0) == 0);
++    if (peer_group != 0) {
++        PREF_CHECK(observed.negotiated_group == peer_group && observed.saw_retry == retry);
++        PREF_CHECK(!retry || (observed.retry_group == peer_group && observed.saw_second_client));
++    }
++    /* An unrestricted peer may choose a different fallback and send HRR,
++     * particularly for hybrid groups. check_ready verifies that path too. */
++Exit:
++    preference_fixture_delete(&fixture);
++    return ret;
++}
++
++static int preference_trust_failure(uint16_t preferred)
++{
++    int ret = 0;
++    preference_fixture_t fixture;
++    preference_observation_t observed;
++    memset(&fixture, 0, sizeof(fixture));
++    PREF_CHECK(preference_fixture_create(&fixture, 1000000, NULL) == 0);
++    PREF_CHECK(preference_start(&fixture, preferred, preferred,
++        "wrong-name.invalid", preferred, 0) == 0);
++    PREF_CHECK(preference_drive(&fixture, &observed) == 0);
++    PREF_CHECK(observed.saw_server_hello && observed.negotiated_group == preferred);
++    PREF_CHECK(fixture.verifier.calls > 0 && fixture.verifier.result != 0);
++    PREF_CHECK(PTLS_ERROR_GET_CLASS(fixture.verifier.result) == PTLS_ERROR_CLASS_SELF_ALERT);
++    PREF_CHECK(fixture.ctx->cnx_client->local_error ==
++        PICOQUIC_TRANSPORT_CRYPTO_ERROR(fixture.verifier.result));
++    PREF_CHECK(fixture.ctx->cnx_client->cnx_state != picoquic_state_ready);
++Exit:
++    preference_fixture_delete(&fixture);
++    return ret;
++}
++
++int tls_key_exchange_preference_handshake_test(void)
++{
++    int ret = 0;
++    ptls_key_exchange_algorithm_t* base[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++    size_t count = preference_base(base);
++    PREF_CHECK(count != 0);
++    /* Exercise every enabled group, classical or PQ, rather than returning
++     * success when a particular build lacks a named algorithm. */
++    for (size_t i = 0; i < count; i++) {
++        PREF_CHECK(preference_handshake_one(base[i]->id, base[i]->id, 0) == 0);
++        PREF_CHECK(preference_handshake_one(base[i]->id, 0, 0) == 0);
++        /* A one-group provider has no different enabled fallback to select. */
++        if (count > 1) {
++            PREF_CHECK(preference_handshake_one(base[i]->id, base[(i + 1) % count]->id, 1) == 0);
++        }
++    }
++    PREF_CHECK(preference_trust_failure(base[0]->id) == 0);
++Exit:
++    return ret;
++}
++
++int tls_key_exchange_preference_resumption_test(void)
++{
++    static const char* ticket_file = "tls_key_exchange_preference_tickets.bin";
++    static const uint8_t other_ticket_key[32] = { 0, 0x91, 0x37, 0x52 };
++    int ret = 0;
++    uint64_t time = 1000000;
++    uint16_t ticket_group, preferred, unavailable;
++    preference_fixture_t fixture;
++    preference_observation_t observed;
++    ptls_key_exchange_algorithm_t* base[PICOQUIC_KEY_EXCHANGES_NB_MAX + 1];
++    size_t count = preference_base(base);
++    memset(&fixture, 0, sizeof(fixture));
++    PREF_CHECK(count != 0);
++    ticket_group = base[0]->id;
++    preferred = base[count - 1]->id;
++    unavailable = preference_unavailable(base, count);
++    PREF_CHECK(picoquic_save_tickets(NULL, time, ticket_file) == 0);
++
++    /* Obtain a real ticket from a verified fresh connection. */
++    PREF_CHECK(preference_fixture_create(&fixture, time, ticket_file) == 0);
++    PREF_CHECK(preference_start(&fixture, ticket_group, ticket_group,
++        PICOQUIC_TEST_SNI, ticket_group, 0) == 0);
++    PREF_CHECK(preference_drive(&fixture, &observed) == 0);
++    PREF_CHECK(preference_check_ready(&fixture, &observed, 0) == 0);
++    PREF_CHECK(session_resume_wait_for_ticket(fixture.ctx, &fixture.time) == 0);
++    PREF_CHECK(fixture.ctx->qclient->p_first_ticket != NULL);
++    PREF_CHECK(picoquic_save_tickets(fixture.ctx->qclient->p_first_ticket, fixture.time, ticket_file) == 0);
++    time = fixture.time + 1000;
++    preference_fixture_delete(&fixture);
++
++    /* Each context reloads the same untouched ticket. When multiple groups
++     * exist, preference deliberately differs from the ticket's key exchange. */
++    for (int scenario = 0; scenario < 3; scenario++) {
++        picoquic_stored_ticket_t* ticket;
++        PREF_CHECK(preference_fixture_create(&fixture, time, ticket_file) == 0);
++        ticket = picoquic_get_stored_ticket(fixture.ctx->qclient,
++            PICOQUIC_TEST_SNI, (uint16_t)strlen(PICOQUIC_TEST_SNI),
++            PICOQUIC_TEST_ALPN, (uint16_t)strlen(PICOQUIC_TEST_ALPN),
++            PICOQUIC_INTERNAL_TEST_VERSION_1, 1, 0);
++        PREF_CHECK(ticket != NULL && ticket->ticket_length >= 12);
++        PREF_CHECK((((uint16_t)ticket->ticket[8] << 8) | ticket->ticket[9]) == ticket_group);
++        if (scenario == 1) {
++            /* Usable client state, but this server cannot decrypt its PSK. */
++            PREF_CHECK(picoquic_set_ticket_key(fixture.ctx->qserver,
++                other_ticket_key, sizeof(other_ticket_key)) == 0);
++        }
++        else if (scenario == 2) {
++            /* The stored picotls ticket prefix is obtained-at (8 bytes),
++             * NamedGroup (2), cipher suite (2). An unavailable remembered
++             * group makes it unusable without restricting fresh fallback. */
++            ticket->ticket[8] = (uint8_t)(unavailable >> 8);
++            ticket->ticket[9] = (uint8_t)unavailable;
++        }
++        PREF_CHECK(preference_start(&fixture, preferred,
++            scenario == 2 ? preferred : ticket_group, PICOQUIC_TEST_SNI,
++            scenario == 2 ? preferred : ticket_group, scenario != 2) == 0);
++        PREF_CHECK(fixture.ctx->cnx_client->resumed_ticket_id != 0);
++        PREF_CHECK(preference_drive(&fixture, &observed) == 0);
++        PREF_CHECK(preference_check_ready(&fixture, &observed, scenario == 0) == 0);
++        PREF_CHECK(!observed.saw_retry && observed.negotiated_group ==
++            (scenario == 2 ? preferred : ticket_group));
++        time = fixture.time + 1000;
++        preference_fixture_delete(&fixture);
++    }
++Exit:
++    preference_fixture_delete(&fixture);
++    return ret;
++}
+diff --git a/picoquictest/picoquictest.h b/picoquictest/picoquictest.h
+index 67882af..1e99888 100644
+--- a/picoquictest/picoquictest.h
++++ b/picoquictest/picoquictest.h
+@@ -104,6 +104,11 @@ int tls_api_sni_test(void);
+ int tls_api_alpn_test(void);
+ int tls_x25519_test(void);
+ int tls_x25519mlkem_test(void);
++int tls_key_exchange_preference_test(void);
++int tls_key_exchange_preference_lifetime_test(void);
++int tls_key_exchange_preference_availability_test(void);
++int tls_key_exchange_preference_handshake_test(void);
++int tls_key_exchange_preference_resumption_test(void);
+ int tls_api_dispose_certificate_verifier_test(void);
+ int tls_api_concurrent_init_test(void);
+ int tls_api_remove_ticket_test(void);
+diff --git a/picoquictest/picoquictest.vcxproj b/picoquictest/picoquictest.vcxproj
+index 6da25c7..7557a10 100644
+--- a/picoquictest/picoquictest.vcxproj
++++ b/picoquictest/picoquictest.vcxproj
+@@ -211,6 +211,7 @@
+     <ClCompile Include="stream0_frame_test.c" />
+     <ClCompile Include="stresstest.c" />
+     <ClCompile Include="ticket_store_test.c" />
++    <ClCompile Include="key_exchange_preference_test.c" />
+     <ClCompile Include="tls_api_test.c" />
+     <ClCompile Include="transport_param_test.c" />
+     <ClCompile Include="util_test.c" />
+diff --git a/picoquictest/picoquictest.vcxproj.filters b/picoquictest/picoquictest.vcxproj.filters
+index ab58434..59bc0c5 100644
+--- a/picoquictest/picoquictest.vcxproj.filters
++++ b/picoquictest/picoquictest.vcxproj.filters
+@@ -33,6 +33,9 @@
+     <ClCompile Include="sacktest.c">
+       <Filter>Source Files</Filter>
+     </ClCompile>
++    <ClCompile Include="key_exchange_preference_test.c">
++      <Filter>Source Files</Filter>
++    </ClCompile>
+     <ClCompile Include="tls_api_test.c">
+       <Filter>Source Files</Filter>
+     </ClCompile>

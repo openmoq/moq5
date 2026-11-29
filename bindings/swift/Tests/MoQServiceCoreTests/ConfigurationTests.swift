@@ -42,6 +42,25 @@ struct EndpointConfigurationTests {
         #expect(cfg.webTransportPath == nil)
         #expect(cfg.uriMode == .legacy)
         #expect(cfg.preferredVersion == nil)
+        #expect(cfg.preferredTLSGroup == nil)
+    }
+
+    @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+    @Test("TLS group configuration preserves every UInt16 selection")
+    func tlsGroupValues() throws {
+        #expect(MoQEndpoint.tlsGroupX25519 == UInt16(0x001d))
+        #expect(MoQEndpoint.tlsGroupSECP256R1 == UInt16(0x0017))
+        var cfg = MoQEndpoint.Configuration(url: URL(string: "https://h:9/moq")!)
+        for group in [MoQEndpoint.tlsGroupX25519, MoQEndpoint.tlsGroupSECP256R1,
+                      0x8001, UInt16.max, 0] {
+            cfg.preferredTLSGroup = group
+            try cfg.validate()
+            #expect(cfg.preferredTLSGroup == group)
+            #expect(cfg.backend == .automatic)
+            #expect(!cfg.insecureSkipVerify)
+        }
+        cfg.preferredTLSGroup = nil
+        #expect(cfg.preferredTLSGroup == nil)
     }
 }
 

@@ -56,6 +56,7 @@ PUBLIC_NAMES = frozenset({
     "SendObject", "SendTrack", "SendTrackConfig", "Sender", "SenderConfig",
     "SenderTerminal", "StartMode",
     "Terminal", "TerminalReason", "TimeMode", "Track", "TrackDescription",
+    "TLS_GROUP_SECP256R1", "TLS_GROUP_X25519",
     "TrackEvent", "TrackEventKind", "TrackNameBusy", "TrackState", "UriMode", "Version",
     "VodState", "WaitResult", "WriteOutcome", "WtProfile", "build_info",
 })
@@ -65,6 +66,8 @@ PUBLIC_NAMES = frozenset({
 # of relaxing the origin rule for anything without a __module__.
 PUBLIC_SCALARS = {
     "CATALOG_REFRESH_DISABLED": (int, 2 ** 64 - 1, "moq5._values"),
+    "TLS_GROUP_SECP256R1": (int, 0x0017, "moq5._values"),
+    "TLS_GROUP_X25519": (int, 0x001d, "moq5._values"),
 }
 
 
@@ -450,11 +453,12 @@ def check_loader_paths(native_file: Path) -> None:
     )
 
 
-def expect_native_error(url: str, expected_code: int, versions: tuple[int, ...] = ()) -> None:
+def expect_native_error(url: str, expected_code: int, versions: tuple[int, ...] = (),
+                        **config_fields: object) -> None:
     from moq5 import Endpoint, EndpointConfig, MoqError, _native
 
     try:
-        with Endpoint.connect(EndpointConfig(url=url, versions=versions)):
+        with Endpoint.connect(EndpointConfig(url=url, versions=versions, **config_fields)):
             pass
     except MoqError as error:
         require(type(error.code) is int, "native result lost its integer type")
@@ -480,6 +484,31 @@ def expect_native_connect_error(expected_code: int, *args: object) -> None:
     else:
         _native.close(handle)
         raise AssertionError(f"expected native connect refusal for {args!r}")
+
+
+def check_tls_group_preference() -> None:
+    import moq5
+    from moq5 import _native
+
+    require(moq5.TLS_GROUP_X25519 == _native.constants["TLS_GROUP_X25519"],
+            "X25519 differs from the SDK constant")
+    require(moq5.TLS_GROUP_SECP256R1 == _native.constants["TLS_GROUP_SECP256R1"],
+            "secp256r1 differs from the SDK constant")
+    config = moq5.EndpointConfig(url="https://127.0.0.1:9/moq")
+    require(config.preferred_tls_group is None, "a TLS group is selected by default")
+    # mvfst cannot serve WebTransport. A missing preference is therefore also
+    # refused before networking, independently of the installed providers.
+    args = (b"https://127.0.0.1:9/moq", int(moq5.Protocol.WEBTRANSPORT),
+            int(moq5.Backend.MVFST), (), b"", b"", b"", 0, 0, 0, 0)
+    for group in (None, moq5.TLS_GROUP_X25519, moq5.TLS_GROUP_SECP256R1,
+                  0x8001, 65535, 0):
+        config = moq5.EndpointConfig(url="https://127.0.0.1:9/moq",
+                                     preferred_tls_group=group)
+        require(config.preferred_tls_group == group, "TLS group bits were changed")
+        code = _native.constants["ERR_INVAL"] if group == 0 else _native.constants["ERR_UNSUPPORTED"]
+        expect_native_error(config.url, code, protocol=moq5.Protocol.WEBTRANSPORT,
+                            backend=moq5.Backend.MVFST, preferred_tls_group=group)
+        expect_native_connect_error(code, *args, group)
 
 
 def check_endpoint_values() -> None:
@@ -536,6 +565,7 @@ def main() -> None:
     check_receiver_values()
     check_sender_values()
     check_endpoint_values()
+    check_tls_group_preference()
     check_loader_paths(native_file)
     info = moq5.build_info()
     require(

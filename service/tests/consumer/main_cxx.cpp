@@ -69,6 +69,13 @@ int main()
     moq_endpoint_cfg_init_sized(&ec, sizeof(ec));
     if (ec.struct_size != sizeof(moq_endpoint_cfg_t))
         return 1;
+    if (ec.has_preferred_tls_group || ec.preferred_tls_group != 0)
+        return 1;
+    ec.has_preferred_tls_group = true;
+    ec.preferred_tls_group = MOQ_TLS_GROUP_SECP256R1;
+    if (!ec.has_preferred_tls_group || ec.preferred_tls_group != UINT16_C(0x0017) ||
+        MOQ_TLS_GROUP_X25519 != UINT16_C(0x001d))
+        return 1;
     /* The appended tail fields are reachable from C++ through the same public
      * headers: defaults are zero/no pointers, and assignable fields remain
      * assignable after the SETUP-token tail was inserted before trust. */

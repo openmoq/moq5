@@ -61,6 +61,13 @@ int main(void)
     moq_endpoint_cfg_init_sized(&ecs, sizeof(ecs));
     if (ecs.struct_size != sizeof(moq_endpoint_cfg_t))
         return 1;
+    if (ecs.has_preferred_tls_group || ecs.preferred_tls_group != 0)
+        return 1;
+    ecs.has_preferred_tls_group = true;
+    ecs.preferred_tls_group = MOQ_TLS_GROUP_X25519;
+    if (!ecs.has_preferred_tls_group || ecs.preferred_tls_group != UINT16_C(0x001d) ||
+        MOQ_TLS_GROUP_SECP256R1 != UINT16_C(0x0017))
+        return 1;
     if (ecs.wt_profile != (uint32_t)MOQ_WT_PROFILE_BACKEND_DEFAULT)
         return 1;
     ecs.wt_profile = (uint32_t)MOQ_WT_PROFILE_D13_14_COMPAT;

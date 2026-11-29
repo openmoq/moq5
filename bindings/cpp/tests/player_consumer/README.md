@@ -13,6 +13,17 @@ revision the SDK was built against:
     cmake --build build/player-consumer
     build/player-consumer/moq_player_consumer_test
 
+Endpoint inputs use the public C `moq_endpoint_cfg_t` inside the receiver
+configuration. To select a TLS group preference, initialize the full struct
+with `moq_endpoint_cfg_init_sized(&cfg, sizeof cfg)`, then set
+`has_preferred_tls_group = true` and `preferred_tls_group` to a uint16 value
+such as `MOQ_TLS_GROUP_X25519` or `MOQ_TLS_GROUP_SECP256R1`. Absence leaves the
+provider's policy unchanged. Unknown nonzero IDs pass through; selected zero
+is `MOQ_ERR_INVAL`, and an unavailable group, provider capability or backend
+is `MOQ_ERR_UNSUPPORTED`. The preference retains fallback groups and does not
+switch backends, guarantee the negotiated group or prevent HelloRetryRequest.
+Certificate trust remains independent.
+
 CTest runs it as `cpp_player_install_consumer`
 (`run_player_install_consumer.sh`): it installs a BUILD_HTTP picoquic and
 libmoq into a test-owned prefix, in the parent tree's library type, and

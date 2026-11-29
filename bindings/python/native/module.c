@@ -196,10 +196,10 @@ static void handle_destroy(PyObject *capsule)
 static PyObject *connect_endpoint(PyObject *module, PyObject *args)
 {
     PyObject *url, *protocol, *backend, *versions, *sni, *ca, *path, *profile, *timeout;
-    PyObject *mode, *preferred;
-    if (!PyArg_ParseTuple(args, "OOOOOOOOOOO:connect", &url, &protocol, &backend,
+    PyObject *mode, *preferred, *tls_group = Py_None;
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOO|O:connect", &url, &protocol, &backend,
                           &versions, &sni, &ca, &path, &profile, &timeout,
-                          &mode, &preferred)) return NULL;
+                          &mode, &preferred, &tls_group)) return NULL;
     moq_endpoint_cfg_t cfg;
     moq_endpoint_cfg_init_sized(&cfg, sizeof(cfg));
     uint64_t p, b, w, t, m, v;
@@ -222,6 +222,13 @@ static PyObject *connect_endpoint(PyObject *module, PyObject *args)
      * STANDARD wt_path) and the preference rules (AUTO only, supported). */
     cfg.uri_mode = (uint32_t)m;
     cfg.preferred_version = (moq_version_t)v;
+    if (tls_group != Py_None) {
+        uint64_t group;
+        if (uint_value(tls_group, UINT16_MAX, "preferred_tls_group", &group) < 0)
+            return NULL;
+        cfg.has_preferred_tls_group = true;
+        cfg.preferred_tls_group = (uint16_t)group;
+    }
     cfg.insecure_skip_verify = false;
     if (!PyTuple_Check(versions)) {
         PyErr_SetString(PyExc_TypeError, "versions must be a tuple");
@@ -2934,6 +2941,7 @@ PyMODINIT_FUNC PyInit__native(void)
     ADD(TRANSPORT_BACKEND_PROXYGEN); ADD(TRANSPORT_BACKEND_MSQUIC);
     ADD(TRANSPORT_BACKEND_WTQUIC_NETWORK); ADD(TRANSPORT_BACKEND_WTQUIC_MSQUIC);
     ADD(VERSION_DRAFT_16); ADD(VERSION_DRAFT_18); ADD(VERSION_DRAFT_22);
+    ADD(TLS_GROUP_SECP256R1); ADD(TLS_GROUP_X25519);
     ADD(ENDPOINT_URI_STANDARD); ADD(ENDPOINT_URI_LEGACY);
     ADD(WT_PROFILE_BACKEND_DEFAULT); ADD(WT_PROFILE_CURRENT); ADD(WT_PROFILE_D13_14_COMPAT);
     ADD(ENDPOINT_CONNECTING); ADD(ENDPOINT_ESTABLISHED); ADD(ENDPOINT_RECONNECTING);

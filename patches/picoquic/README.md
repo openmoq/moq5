@@ -57,6 +57,8 @@ after rebasing; no new test result is asserted by this inventory.
 | 0010 | STOP refuses a direct-receive stream whose receive half has completed, without changing its context. |
 | 0011 | Loading, unloading and resetting the crypto providers are serialized, so contexts created concurrently on different threads each see the providers completely loaded. |
 | 0012 | STOP_SENDING for a local stream above the peer's stream limit waits for credit, as STREAM and RESET_STREAM do, instead of closing the connection with STREAM_LIMIT_ERROR. |
+| 0013 | The pin provides a per-context TLS key-exchange group preference with the same semantics as `picoquic_set_key_exchange_preference()` (`PICOQUIC_KEY_EXCHANGE_PREFERENCE_VERSION` 1): one available NamedGroup moved first, every other group kept as a fallback, refused after the first TLS connection, owned across certificate refreshes. |
 
-No new provider API is introduced by this rebase. External provider headers and
+Patches 0001 to 0012 introduce no new provider API; 0013 adds the opt-in
+key-exchange preference setter described above. External provider headers and
 binaries must still implement the existing declared semantic contracts together.

@@ -62,6 +62,8 @@ static const moq5_layout_entry_t entries[] = {
     F(moq_endpoint_cfg_t, uri_mode), F(moq_endpoint_cfg_t, preferred_version),
     F(moq_endpoint_cfg_t, accept_uri), F(moq_endpoint_cfg_t, accept_uri_ctx),
     F(moq_endpoint_cfg_t, send_queue_cap_bytes),
+    F(moq_endpoint_cfg_t, has_preferred_tls_group),
+    F(moq_endpoint_cfg_t, preferred_tls_group),
     S(moq_endpoint_terminal_t), F(moq_endpoint_terminal_t, struct_size),
     F(moq_endpoint_terminal_t, reason), F(moq_endpoint_terminal_t, detail_code),
 

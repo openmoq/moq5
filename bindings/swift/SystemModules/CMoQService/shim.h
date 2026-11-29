@@ -11,6 +11,17 @@
 #include <moq/media_player.h>
 #include <moq/rcbuf.h>
 
+/* Typed accessors also work when Swift cannot import a UINT16_C macro. */
+static inline uint16_t moq_swift_tls_group_x25519(void)
+{
+    return MOQ_TLS_GROUP_X25519;
+}
+
+static inline uint16_t moq_swift_tls_group_secp256r1(void)
+{
+    return MOQ_TLS_GROUP_SECP256R1;
+}
+
 /* Swift does not import these UINT32_C macros. Keep their mapping in C so the
  * binding follows the SDK constants without publishing any library symbols. */
 static inline moq_media_companion_profile_t moq_swift_media_companion_auto(void)

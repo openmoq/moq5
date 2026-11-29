@@ -53,6 +53,7 @@ fn rust_side() -> BTreeMap<String, Entry> {
             wt_path, perspective, alloc, wt_profile, handshake_timeout_us, setup_auth_tokens,
             setup_auth_token_count, verify_certificate, verify_certificate_ctx, uri_mode,
             preferred_version, accept_uri, accept_uri_ctx, send_queue_cap_bytes,
+            has_preferred_tls_group, preferred_tls_group,
         }
         moq_endpoint_terminal_t { struct_size, reason, detail_code }
         moq_media_sender_callbacks_t { struct_size, ctx, on_ready }

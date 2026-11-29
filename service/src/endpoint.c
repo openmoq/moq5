@@ -76,6 +76,13 @@
 #define EP_PICOQUIC_HOSTS_DRAFT_22 false
 #endif
 
+#if defined(PICOQUIC_KEY_EXCHANGE_PREFERENCE_VERSION) && \
+    PICOQUIC_KEY_EXCHANGE_PREFERENCE_VERSION >= 1
+#define EP_PICOQUIC_HAS_GROUP_PREFERENCE true
+#else
+#define EP_PICOQUIC_HAS_GROUP_PREFERENCE false
+#endif
+
 #if defined(MOQ_MEDIA_SENDER_TESTING) || defined(MOQ_MEDIA_RECEIVER_TESTING)
 /* Test seam: -1 keeps the build's own picoquic capability; 0 or 1 replaces it
  * so offer filtering is testable against a picoquic without the contract. */
@@ -227,8 +234,27 @@ moq_result_t moq_endpoint_resolve_cfg(const moq_endpoint_cfg_t *cfg,
     /* Forward-compatible floor: accept any caller at or above the frozen v0
      * layout. Appended tail fields (wt_profile) are read below only when
      * struct_size covers them, so a v0-sized caller is served, not rejected. */
-    if (cfg->struct_size < MOQ_ENDPOINT_CFG_V0_SIZE) return MOQ_ERR_INVAL;
+    uint32_t cfg_size;
+    memcpy(&cfg_size, cfg, sizeof(cfg_size));
+    if (cfg_size < MOQ_ENDPOINT_CFG_V0_SIZE) return MOQ_ERR_INVAL;
     memset(out, 0, sizeof(*out));
+
+    /* A smaller historical object need not have storage for either field.
+     * Gate the whole pair before reading even its presence flag, and copy by
+     * byte offset rather than accessing the tail through the current type. */
+    if ((size_t)cfg_size >= offsetof(moq_endpoint_cfg_t, preferred_tls_group) +
+                            sizeof(uint16_t)) {
+        bool selected;
+        memcpy(&selected, (const uint8_t *)cfg +
+               offsetof(moq_endpoint_cfg_t, has_preferred_tls_group),
+               sizeof(selected));
+        if (selected) {
+            memcpy(&out->preferred_tls_group, (const uint8_t *)cfg +
+                   offsetof(moq_endpoint_cfg_t, preferred_tls_group),
+                   sizeof(out->preferred_tls_group));
+            if (out->preferred_tls_group == 0) return MOQ_ERR_INVAL;
+        }
+    }
 
     /* Optional byte spans must be coherent: a non-zero length with a NULL
      * data pointer is malformed, and rejecting it here (validation is live)
@@ -550,6 +576,11 @@ moq_result_t moq_endpoint_resolve_cfg(const moq_endpoint_cfg_t *cfg,
         out->done_wait_exact = exact != 0 && done_wait_us != 0;
     }
 
+    if (out->preferred_tls_group != 0 &&
+        (out->backend != MOQ_TRANSPORT_BACKEND_PICOQUIC ||
+         !EP_PICOQUIC_HAS_GROUP_PREFERENCE))
+        return MOQ_ERR_UNSUPPORTED;
+
     /* SETUP authorization tokens: the session's own limits, and that the
      * SETUP carrying them fits the default session send arena the backends
      * use (and so a default peer's receive buffer), counting the URL as the
@@ -739,6 +770,10 @@ struct moq_endpoint {
     moq_connection_target_t  target;
     bool  insecure;
     uint64_t handshake_timeout_us;     /* 0 = backend default; picoquic only */
+    uint16_t preferred_tls_group;      /* 0 = no preference; picoquic only */
+    /* Synchronous pre-connection hook refusal, read after facade create has
+     * cleaned up. Facades otherwise flatten hook failures to INTERNAL. */
+    moq_result_t configure_quic_error;
     moq_setup_tokens_t setup_tokens;   /* presented in SETUP; picoquic only */
     /* The application certificate callback pair, copied from the resolved
      * cfg; NULL callback = the ca_file / default-roots verifier. Valid for
@@ -1108,6 +1143,19 @@ static moq_picoquic_cert_verdict_t ep_verify_certificate(
 static int ep_configure_quic(picoquic_quic_t *quic, void *ctx)
 {
     moq_endpoint_t *ep = (moq_endpoint_t *)ctx;
+    if (ep->preferred_tls_group != 0) {
+#if defined(PICOQUIC_KEY_EXCHANGE_PREFERENCE_VERSION) && \
+    PICOQUIC_KEY_EXCHANGE_PREFERENCE_VERSION >= 1
+        if (picoquic_set_key_exchange_preference(quic,
+                                                ep->preferred_tls_group) != 0) {
+            ep->configure_quic_error = MOQ_ERR_UNSUPPORTED;
+            return -1;
+        }
+#else
+        ep->configure_quic_error = MOQ_ERR_UNSUPPORTED;
+        return -1;
+#endif
+    }
     if (ep->handshake_timeout_us > 0)
         picoquic_set_default_handshake_timeout(quic, ep->handshake_timeout_us);
     if (ep->insecure) return 0;
@@ -1658,7 +1706,8 @@ static moq_result_t ep_create_pq(moq_endpoint_t *ep,
 #endif
     moq_pq_threaded_t *fac = NULL;
     moq_result_t crc = moq_pq_threaded_create(&fc, &fac);
-    if (crc < 0) return crc;
+    if (crc < 0)
+        return ep->configure_quic_error != MOQ_OK ? ep->configure_quic_error : crc;
     ep->facade = fac;
     ep->vt = &PQ_VT;
     return MOQ_OK;
@@ -1700,7 +1749,8 @@ static moq_result_t ep_create_wt(moq_endpoint_t *ep,
     fc.done_wait_exact = r->done_wait_exact;
     moq_pico_wt_managed_t *fac = NULL;
     moq_result_t crc = moq_pico_wt_managed_create(&fc, &fac);
-    if (crc < 0) return crc;
+    if (crc < 0)
+        return ep->configure_quic_error != MOQ_OK ? ep->configure_quic_error : crc;
     ep->facade = fac;
     ep->vt = &WT_VT;
     return MOQ_OK;
@@ -2116,6 +2166,27 @@ _Static_assert(offsetof(moq_endpoint_cfg_t, verify_certificate_ctx) >=
                        sizeof(((moq_endpoint_cfg_t *)0)->verify_certificate),
                "verify_certificate_ctx must follow verify_certificate");
 
+/* The layout before the TLS group pair ends with done_wait_exact, a bool the
+ * struct's alignment pads at the tail. That padding is _reserved_tls_group,
+ * never read; both fields start past the old rounded extent, so neither can
+ * consume an older caller's padding. */
+#define EP_CFG_THROUGH_DONE_WAIT_SIZE \
+    ((offsetof(moq_endpoint_cfg_t, done_wait_exact) + \
+      sizeof(((moq_endpoint_cfg_t *)0)->done_wait_exact) + \
+      _Alignof(moq_endpoint_cfg_t) - 1) / _Alignof(moq_endpoint_cfg_t) * \
+     _Alignof(moq_endpoint_cfg_t))
+_Static_assert(offsetof(moq_endpoint_cfg_t, _reserved_tls_group) ==
+                   offsetof(moq_endpoint_cfg_t, done_wait_exact) +
+                       sizeof(((moq_endpoint_cfg_t *)0)->done_wait_exact),
+               "_reserved_tls_group must follow done_wait_exact");
+_Static_assert(offsetof(moq_endpoint_cfg_t, has_preferred_tls_group) >=
+                   EP_CFG_THROUGH_DONE_WAIT_SIZE,
+               "has_preferred_tls_group must start past the old sizeof");
+_Static_assert(offsetof(moq_endpoint_cfg_t, preferred_tls_group) >=
+                   EP_CFG_THROUGH_DONE_WAIT_SIZE,
+               "preferred_tls_group must start past the old sizeof");
+#undef EP_CFG_THROUGH_DONE_WAIT_SIZE
+
 void moq_endpoint_cfg_init_sized(moq_endpoint_cfg_t *cfg, size_t cfg_size)
 {
     if (!cfg) return;
@@ -2183,6 +2254,7 @@ moq_result_t moq_endpoint_connect(const moq_endpoint_cfg_t *cfg,
     ep->protocol = r.protocol;
     ep->insecure = cfg->insecure_skip_verify;
     ep->handshake_timeout_us = r.handshake_timeout_us;
+    ep->preferred_tls_group = r.preferred_tls_group;
     ep->verify_certificate = r.verify_certificate;
     ep->verify_certificate_ctx = r.verify_certificate_ctx;
     atomic_init(&ep->interrupted, false);

@@ -464,6 +464,10 @@ PIN_AFTER(moq_endpoint_cfg_t, idle_timeout_ms, done_wait_timeout_us);
 PIN_THROUGH(moq_endpoint_cfg_t, done_wait_timeout_us, 224,
             136 - ABI_ENDPOINT_ENUM_SHIFT, 144 - 2 * ABI_ENDPOINT_ENUM_SHIFT, 8, 4, 8);
 PIN_AFTER(moq_endpoint_cfg_t, done_wait_timeout_us, done_wait_exact);
+PIN_THROUGH(moq_endpoint_cfg_t, done_wait_exact, 232,
+            140 - ABI_ENDPOINT_ENUM_SHIFT, 152 - 2 * ABI_ENDPOINT_ENUM_SHIFT, 8, 4, 8);
+PIN_AFTER(moq_endpoint_cfg_t, done_wait_exact, has_preferred_tls_group);
+PIN_AFTER(moq_endpoint_cfg_t, done_wait_exact, preferred_tls_group);
 #endif
 
 /* -- Simulator ------------------------------------------------------------- */
@@ -911,8 +915,17 @@ PIN_AT(moq_endpoint_cfg_t, done_wait_timeout_us, 216,
 /* done_wait_exact starts at the sizeof through done_wait_timeout_us. */
 PIN_AT(moq_endpoint_cfg_t, done_wait_exact, 224,
        136 - ABI_ENDPOINT_ENUM_SHIFT, 144 - 2 * ABI_ENDPOINT_ENUM_SHIFT);
-PIN_SIZE(moq_endpoint_cfg_t, 232,
-         140 - ABI_ENDPOINT_ENUM_SHIFT, 152 - 2 * ABI_ENDPOINT_ENUM_SHIFT);
+/* The reserved slot covers the tail padding after done_wait_exact, so the TLS
+ * group pair starts at the sizeof through done_wait_exact on LP64 and 32-bit
+ * ARM, and four bytes past it on i386. */
+PIN_AT(moq_endpoint_cfg_t, _reserved_tls_group, 225,
+       137 - ABI_ENDPOINT_ENUM_SHIFT, 145 - 2 * ABI_ENDPOINT_ENUM_SHIFT);
+PIN_AT(moq_endpoint_cfg_t, has_preferred_tls_group, 232,
+       144 - ABI_ENDPOINT_ENUM_SHIFT, 152 - 2 * ABI_ENDPOINT_ENUM_SHIFT);
+PIN_AT(moq_endpoint_cfg_t, preferred_tls_group, 234,
+       146 - ABI_ENDPOINT_ENUM_SHIFT, 154 - 2 * ABI_ENDPOINT_ENUM_SHIFT);
+PIN_SIZE(moq_endpoint_cfg_t, 240,
+         148 - ABI_ENDPOINT_ENUM_SHIFT, 160 - 2 * ABI_ENDPOINT_ENUM_SHIFT);
 #endif
 
 #ifdef ABI_HAVE_MEDIA_RECEIVER

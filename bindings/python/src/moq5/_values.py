@@ -17,6 +17,10 @@ _INT64_MAX = (1 << 63) - 1
 _Enum = TypeVar("_Enum", bound=IntEnum)
 _constants = _native.constants
 
+# TLS NamedGroup codepoints. The native provider decides availability.
+TLS_GROUP_X25519 = _constants["TLS_GROUP_X25519"]
+TLS_GROUP_SECP256R1 = _constants["TLS_GROUP_SECP256R1"]
+
 
 class Protocol(IntEnum):
     """Transport protocol; AUTO derives it from the URL scheme."""
@@ -149,6 +153,9 @@ class EndpointConfig:
     and refuses a non-empty wt_path here before any native effect.
     preferred_version (None for the library default) names the version an
     AUTO offer places first, so it is refused beside an explicit versions list.
+    preferred_tls_group is an optional TLS NamedGroup in 0..65535. None leaves
+    the provider policy unchanged; selected zero reaches native INVAL. Unknown
+    nonzero IDs pass through, with availability decided by the native service.
     """
 
     url: str
@@ -162,6 +169,7 @@ class EndpointConfig:
     handshake_timeout_us: int = 0
     uri_mode: UriMode = UriMode.LEGACY
     preferred_version: int | None = None
+    preferred_tls_group: int | None = None
 
     def __post_init__(self) -> None:
         _text(self.url, "url")
@@ -210,6 +218,11 @@ class EndpointConfig:
                     "explicit versions list already states its order"
                 )
             object.__setattr__(self, "preferred_version", preferred)
+        if self.preferred_tls_group is not None:
+            object.__setattr__(
+                self, "preferred_tls_group",
+                _bounded_integer(self.preferred_tls_group, "preferred_tls_group", 65535),
+            )
 
 
 @dataclass(frozen=True, slots=True)
