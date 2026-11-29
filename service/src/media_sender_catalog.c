@@ -1007,14 +1007,19 @@ void sender_republish_catalog(moq_media_sender_t *s, uint64_t now_us)
             s->catalog_had_demand = cat_demand;
             if (cat_demand) sender_arm_refresh(s, now_us);
         }
+        /* A generation staged above is written live below, so it delivers the
+         * current catalog in place of an owed resend. */
+        if (cat_demand && s->pending_obj_count > 0) s->catalog_resend_owed = false;
         /* No mutation generation this cycle (dedup, or nothing was dirty): if a
-         * periodic refresh is due AND the catalog has demand, stage exactly one
+         * periodic refresh is due, or the initial live emission was superseded
+         * (catalog_resend_owed), AND the catalog has demand, stage exactly one
          * independent refresh. No demand -> no refresh / no group advance. Never
          * a redundant second generation in one cycle (a mutation above leaves
          * pending_obj_count > 0, skipping this). */
         if (s->pending_obj_count == 0 &&
-            sender_refresh_due(s, now_us) &&
+            (sender_refresh_due(s, now_us) || s->catalog_resend_owed) &&
             cat_demand) {
+            s->catalog_resend_owed = false;
             (void)sender_stage_refresh(s);
             if (s->fatal) { pthread_mutex_unlock(&s->mu); return; }
         }

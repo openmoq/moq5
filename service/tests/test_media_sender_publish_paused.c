@@ -36,18 +36,53 @@ typedef struct {
     int  objects;
 } peer_track_t;
 
+/* A catalog Object as the peer received it. */
+typedef struct {
+    uint64_t group, object;
+    uint32_t hash;          /* FNV-1a of the payload */
+    bool     lists_added;   /* the document names track "a" */
+} seen_object_t;
+
+#define SEEN_MAX 8
+
 typedef struct {
     moq_media_sender_t *s;
     moq_simpair_t      *sp;
     peer_track_t        video;
+    peer_track_t        added;              /* "a", added after ready */
     peer_track_t        catalog;
     bool                accept_forwarding;  /* PUBLISH_OK asks for Forward 1 */
+    bool                pause_catalog_ok;   /* the catalog's PUBLISH_OK pauses it */
     moq_version_t       version;
+    seen_object_t       live[SEEN_MAX];     /* catalog Objects received live */
+    int                 live_n;
+    seen_object_t       fetched[SEEN_MAX];  /* catalog Objects received by FETCH */
+    int                 fetched_n;
 } fix_t;
 
 static bool name_is(moq_bytes_t name, const char *want)
 {
     return name.len == strlen(want) && memcmp(name.data, want, name.len) == 0;
+}
+
+static void note_catalog(seen_object_t *rec, int *n, uint64_t group,
+                         uint64_t object, const moq_rcbuf_t *payload)
+{
+    if (*n >= SEEN_MAX) { (*n)++; return; }
+    seen_object_t *o = &rec[(*n)++];
+    o->group = group;
+    o->object = object;
+    o->hash = 2166136261u;
+    o->lists_added = false;
+    const uint8_t *d = payload ? moq_rcbuf_data(payload) : NULL;
+    size_t len = payload ? moq_rcbuf_len(payload) : 0;
+    static const char added[] = "\"name\":\"a\"";
+    for (size_t i = 0; i < len; i++) {
+        o->hash = (o->hash ^ d[i]) * 16777619u;
+        if (i + sizeof(added) - 1 <= len &&
+            memcmp(d + i, added, sizeof(added) - 1) == 0)
+            o->lists_added = true;
+    }
 }
 
 static void peer_drain(fix_t *f)
@@ -62,8 +97,9 @@ static void peer_drain(fix_t *f)
             (void)moq_session_accept_namespace(srv,
                 ev.u.namespace_published.ann, &ac, now);
         } else if (ev.kind == MOQ_EVENT_PUBLISH_REQUEST) {
-            peer_track_t *t = name_is(ev.u.publish_request.track_name, "v")
-                ? &f->video : &f->catalog;
+            moq_bytes_t name = ev.u.publish_request.track_name;
+            peer_track_t *t = name_is(name, "v") ? &f->video
+                            : name_is(name, "a") ? &f->added : &f->catalog;
             t->pub = ev.u.publish_request.pub;
             t->seen = true;
             t->forward = ev.u.publish_request.forward;
@@ -74,6 +110,7 @@ static void peer_drain(fix_t *f)
              * PUBLISH_OK carries no Forward State. */
             ac.has_forward = f->version != MOQ_VERSION_DRAFT_22;
             ac.forward = t->forward || f->accept_forwarding;
+            if (t == &f->catalog && f->pause_catalog_ok) ac.forward = false;
             MOQ_TEST_CHECK(moq_session_accept_publish(srv, t->pub, &ac, now)
                            == MOQ_OK);
         } else if (ev.kind == MOQ_EVENT_OBJECT_RECEIVED) {
@@ -81,8 +118,15 @@ static void peer_drain(fix_t *f)
                                      f->video.pub._opaque)
                 f->video.objects++;
             else if (f->catalog.seen && ev.u.object_received.pub._opaque ==
-                                            f->catalog.pub._opaque)
+                                            f->catalog.pub._opaque) {
                 f->catalog.objects++;
+                note_catalog(f->live, &f->live_n, ev.u.object_received.group_id,
+                             ev.u.object_received.object_id,
+                             ev.u.object_received.payload);
+            }
+        } else if (ev.kind == MOQ_EVENT_FETCH_OBJECT) {
+            note_catalog(f->fetched, &f->fetched_n, ev.u.fetch_object.group_id,
+                         ev.u.fetch_object.object_id, ev.u.fetch_object.payload);
         }
         moq_event_cleanup(&ev);
     }
@@ -275,6 +319,104 @@ static void run_peer_asks_for_forwarding(moq_version_t ver)
     MOQ_TEST_CHECK(as.balance == 0);
 }
 
+static void add_video(moq_media_sender_t *s, const char *name)
+{
+    moq_media_track_cfg_t tc;
+    moq_media_track_cfg_init(&tc);
+    tc.name = (moq_bytes_t){ (const uint8_t *)name, strlen(name) };
+    tc.media_type = MOQ_MEDIA_TYPE_VIDEO;
+    tc.packaging = MOQ_MEDIA_PACKAGING_RAW;
+    tc.codec = (moq_bytes_t){ (const uint8_t *)"av01", 4 };
+    tc.bitrate = 1500000;
+    tc.is_live = true;
+    moq_media_track_t *t = NULL;
+    MOQ_TEST_CHECK(moq_media_sender_add_track(s, &tc, &t) == MOQ_OK);
+}
+
+/* The catalog publication is paused, by publish_paused or (drafts 16 and 18)
+ * by the peer's PUBLISH_OK, and a relay FETCHes the initial generation
+ * (base, 0) meanwhile. When a track is added before the peer resumes the
+ * catalog, the resumed delivery is the current document under a later Group
+ * ID: (base, 0) keeps the bytes the FETCH returned, since an Object never
+ * changes. Without a change the resumed delivery is (base, 0) itself.
+ * explicit_base false: the companion's own base, 0 on drafts 16 and 18. */
+static void run_catalog_changed_while_paused(moq_version_t ver, bool by_peer,
+                                             bool change, bool explicit_base)
+{
+    test_alloc_state_t as = {0};
+    moq_alloc_t alloc = test_allocator(&as);
+    fix_t f;
+    memset(&f, 0, sizeof(f));
+    f.sp = pair(&alloc, ver);
+    f.version = ver;
+    f.pause_catalog_ok = by_peer;
+    const uint64_t base = explicit_base ? 100 : 0;
+
+    moq_bytes_t ns_parts[2] = {
+        MOQ_BYTES_LITERAL("svc"), MOQ_BYTES_LITERAL("demo") };
+    moq_media_sender_cfg_t cfg;
+    moq_media_sender_cfg_init_live_sized(&cfg, sizeof(cfg));
+    cfg.namespace_ = (moq_namespace_t){ ns_parts, 2 };
+    cfg.publish_tracks = true;
+    cfg.publish_paused = !by_peer;
+    cfg.has_initial_group_id = explicit_base;
+    cfg.initial_group_id = base;
+    f.s = moq_media_sender_test_new_cfg(&cfg);
+    MOQ_TEST_CHECK(f.s != NULL);
+    add_video(f.s, "v");
+    pump(&f);
+    MOQ_TEST_CHECK(moq_media_sender_is_ready(f.s));
+    MOQ_TEST_CHECK(f.catalog.seen && f.live_n == 0);
+
+    moq_fetch_cfg_t fc;
+    moq_fetch_cfg_init_sized(&fc, sizeof(fc));
+    fc.track_namespace = (moq_namespace_t){ ns_parts, 2 };
+    fc.track_name = MOQ_BYTES_LITERAL("catalog");
+    fc.start_group = base;
+    fc.start_object = 0;
+    fc.end_group = base;
+    fc.end_object = 1;
+    moq_fetch_t fetch;
+    MOQ_TEST_CHECK(moq_session_fetch(moq_simpair_server(f.sp), &fc,
+                                     moq_simpair_now_us(f.sp), &fetch) == MOQ_OK);
+    pump(&f);
+    MOQ_TEST_CHECK(f.fetched_n == 1 && f.fetched[0].group == base &&
+                   f.fetched[0].object == 0 && !f.fetched[0].lists_added);
+
+    if (change) {
+        add_video(f.s, "a");
+        pump(&f);
+        MOQ_TEST_CHECK(f.added.seen);
+        MOQ_TEST_CHECK_EQ_INT(f.live_n, 0);
+    }
+
+    set_forward(&f, &f.catalog, true);
+    pump(&f);
+    MOQ_TEST_CHECK(f.live_n >= 1 && f.live_n <= SEEN_MAX);
+    if (f.live_n >= 1 && f.live_n <= SEEN_MAX) {
+        const seen_object_t *last = &f.live[f.live_n - 1];
+        MOQ_TEST_CHECK(last->lists_added == change);
+        MOQ_TEST_CHECK(change ? last->group > base : last->group == base);
+        for (int i = 0; i < f.live_n; i++)
+            if (f.live[i].group == f.fetched[0].group &&
+                f.live[i].object == f.fetched[0].object)
+                MOQ_TEST_CHECK(f.live[i].hash == f.fetched[0].hash);
+    }
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(f.s));
+
+    moq_media_sender_test_free(f.s);
+    moq_event_t ev;
+    while (moq_session_poll_events(moq_simpair_client(f.sp), &ev, 1) == 1)
+        moq_event_cleanup(&ev);
+    while (moq_session_poll_events(moq_simpair_server(f.sp), &ev, 1) == 1)
+        moq_event_cleanup(&ev);
+    moq_simpair_destroy(f.sp);
+    MOQ_TEST_CHECK(as.balance == 0);
+    printf("ran catalog change while paused: version=0x%llx by_peer=%d "
+           "change=%d base=%llu live=%d\n", (unsigned long long)ver, by_peer,
+           change, (unsigned long long)base, f.live_n);
+}
+
 int main(void)
 {
     const moq_version_t versions[3] = {
@@ -286,6 +428,16 @@ int main(void)
     }
     run_peer_asks_for_forwarding(MOQ_VERSION_DRAFT_16);
     run_peer_asks_for_forwarding(MOQ_VERSION_DRAFT_18);
+    for (int i = 0; i < 3; i++) {
+        run_catalog_changed_while_paused(versions[i], false, false, true);
+        run_catalog_changed_while_paused(versions[i], false, true, true);
+    }
+    for (int i = 0; i < 2; i++) {
+        run_catalog_changed_while_paused(versions[i], true, false, true);
+        run_catalog_changed_while_paused(versions[i], true, true, true);
+        run_catalog_changed_while_paused(versions[i], false, false, false);
+        run_catalog_changed_while_paused(versions[i], false, true, false);
+    }
     printf("%s: %d failures\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

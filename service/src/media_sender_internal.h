@@ -648,6 +648,11 @@ struct moq_media_sender {
     moq_media_track_t *catalog_track;
     bool              catalog_published;     /* initial retained catalog installed */
     bool              live_catalog_sent;     /* initial catalog emitted live (publish) */
+    bool              catalog_resend_owed;   /* (mu) a forwarding publication's
+                                                initial live emission was
+                                                superseded by a later generation:
+                                                the next demand stages one
+                                                independent generation */
     uint64_t          catalog_group;        /* last published generation (the
                                                group base = initial) */
     uint64_t          group_base;           /* first Group ID of every track:

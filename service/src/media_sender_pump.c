@@ -866,21 +866,37 @@ void sender_hook(moq_endpoint_t *ep, moq_session_t *session,
 
         /* Same (first group, object 0) as the retained group: it is the same
          * catalog object, so a live subscriber and a FETCH joiner see one
-         * identity. */
+         * identity. A later generation committed while the catalog had no
+         * demand (a paused publication) supersedes it: that object keeps the
+         * initial document, and an Object never changes, so it is not sent.
+         * A forwarding publication is owed the current document instead, as
+         * the next independent generation, which sender_republish_catalog
+         * stages while the catalog has demand. A subscriber is not: it takes
+         * the current generation by Joining FETCH. Nor is a finished
+         * catalog, which sends nothing after its terminal generation. */
+        bool pub_forwards = moq_pub_track_forward(s->pub,
+                                                  s->catalog_track->pub_track);
         pthread_mutex_lock(&s->mu);
         ocfg.group_id = sender_group_base(s);
+        bool superseded = s->catalog_group != ocfg.group_id;
+        if (superseded && pub_forwards && !s->complete_finalized)
+            s->catalog_resend_owed = true;
         pthread_mutex_unlock(&s->mu);
-        ocfg.object_id = 0;
-        ocfg.payload = s->published_catalog;
-        ocfg.end_of_group = true;
-        moq_result_t wrc = moq_pub_write_object_ex(
-            s->pub, s->catalog_track->pub_track, &ocfg, now_us);
-        /* The entry gate above already required demand, and nothing between it
-         * and here can withdraw it: moq_pub_write_object_ex() never touches
-         * publish_ok / publish_forward and drains no events, so a second
-         * sender_track_demand() read could not differ. */
-        if (wrc == MOQ_OK)
+        if (superseded) {
             s->live_catalog_sent = true;
+        } else {
+            ocfg.object_id = 0;
+            ocfg.payload = s->published_catalog;
+            ocfg.end_of_group = true;
+            moq_result_t wrc = moq_pub_write_object_ex(
+                s->pub, s->catalog_track->pub_track, &ocfg, now_us);
+            /* The entry gate above already required demand, and nothing
+             * between it and here can withdraw it: moq_pub_write_object_ex()
+             * never touches publish_ok / publish_forward and drains no events,
+             * so a second sender_track_demand() read could not differ. */
+            if (wrc == MOQ_OK)
+                s->live_catalog_sent = true;
+        }
     }
 
     /* Ready: catalog published AND accepted by the peer - via the namespace
