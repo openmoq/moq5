@@ -917,6 +917,51 @@ static int fetch_slot(moq_session_t *s, moq_fetch_t h)
     return -1;
 }
 
+/* FETCH_OK: the receiver closes only when End Location is smaller than Start
+ * Location. A wire End equal to Start stays open on every draft (an empty
+ * range on 16 and 18, where End is exclusive; the Start Object alone on 22,
+ * where it is inclusive); a wire End one before Start closes. The publisher's
+ * end is given in the core's exclusive form and encoded per draft. */
+static int test_fetch_ok_end_at_start(moq_version_t v)
+{
+    int failures = 0;
+    bool inclusive = v == MOQ_VERSION_DRAFT_22;
+    for (int smaller = 0; smaller <= 1; smaller++) {
+        moq_session_t *c, *sv;
+        MOQ_TEST_CHECK(pair(&c, &sv, v));
+        moq_fetch_cfg_t cfg;
+        moq_fetch_cfg_init(&cfg);
+        cfg.track_namespace = (moq_namespace_t){ g_parts, 1 };
+        cfg.track_name = MOQ_BYTES_LITERAL("v");
+        cfg.start_group = 5; cfg.start_object = 3; cfg.end_group = 5; cfg.end_object = 10;
+        moq_fetch_t ch;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_fetch(c, &cfg, 2, &ch), MOQ_OK);
+        run(c, sv, 3);
+        moq_event_t ev;
+        MOQ_TEST_CHECK(take(sv, MOQ_EVENT_FETCH_REQUEST, &ev));
+        moq_fetch_t sh = ev.u.fetch_request.fetch;
+        moq_event_cleanup(&ev);
+        moq_accept_fetch_cfg_t afc;
+        moq_accept_fetch_cfg_init(&afc);
+        afc.end_group = 5;
+        /* wire End {5,3} (equal to Start) or {5,2} (one before Start) */
+        afc.end_object = (inclusive ? 4 : 3) - (uint64_t)smaller;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_accept_fetch(sv, sh, &afc, 4), MOQ_OK);
+        run(c, sv, 5);
+        if (smaller) {
+            MOQ_TEST_CHECK_EQ_INT((int)moq_session_state(c), MOQ_SESS_CLOSED);
+            MOQ_TEST_CHECK_EQ_U64(closed_code(c), 0x3);
+        } else {
+            MOQ_TEST_CHECK(moq_session_state(c) != MOQ_SESS_CLOSED);
+            MOQ_TEST_CHECK(take(c, MOQ_EVENT_FETCH_OK, &ev));
+            moq_event_cleanup(&ev);
+        }
+        drain(c);
+        destroy(c, sv);
+    }
+    return failures;
+}
+
 /* draft-22 §9.5: "The sender of a request (SUBSCRIBE, PUBLISH, FETCH, ...)
  * can later send a REQUEST_UPDATE"; a FETCH update carries
  * AUTHORIZATION_TOKEN and SUBSCRIBER_PRIORITY. */
@@ -1583,6 +1628,9 @@ int main(void)
     failures += test_goaway_timeout(MOQ_VERSION_DRAFT_18);
     failures += test_goaway_timeout(MOQ_VERSION_DRAFT_22);
     failures += test_fetch_update();
+    failures += test_fetch_ok_end_at_start(MOQ_VERSION_DRAFT_16);
+    failures += test_fetch_ok_end_at_start(MOQ_VERSION_DRAFT_18);
+    failures += test_fetch_ok_end_at_start(MOQ_VERSION_DRAFT_22);
     failures += test_publisher_update();
     failures += test_refused_publisher_update_terminal();
     failures += test_update_error_capacity(false);

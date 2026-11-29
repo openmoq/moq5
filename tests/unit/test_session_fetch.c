@@ -3175,6 +3175,82 @@ int main(void)
         MOQ_TEST_CHECK_EQ_INT(alloc_state.balance, 0);
     }
 
+    /* == FETCH_OK End == Start (same Group): empty range, no close ====== */
+    /* FETCH_OK closes only for End < Start. On drafts 16 and 18 (exclusive
+     * End), End == Start is an empty range: a compliant publisher answers it
+     * with INVALID_RANGE, and a relay that answers FETCH_OK is tolerated. One
+     * Object before Start still closes. */
+    for (int smaller = 0; smaller <= 1; smaller++) {
+        test_alloc_state_t alloc_state = {0};
+        moq_alloc_t alloc = test_allocator(&alloc_state);
+
+        moq_session_t *c = NULL, *sv = NULL;
+        establish_pair(&alloc, 10, 10, &c, &sv, NULL, NULL);
+
+        moq_bytes_t ns_parts[] = { MOQ_BYTES_LITERAL("ns") };
+        moq_fetch_cfg_t fcfg;
+        moq_fetch_cfg_init(&fcfg);
+        fcfg.track_namespace = (moq_namespace_t){ ns_parts, 1 };
+        fcfg.track_name = MOQ_BYTES_LITERAL("t");
+        fcfg.start_group = 5;
+        fcfg.start_object = 3;
+        fcfg.end_group = 5;
+        fcfg.end_object = 10;
+
+        moq_fetch_t h;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_fetch(c, &fcfg, 1000, &h), (int)MOQ_OK);
+        pump_actions_to_peer(c, sv, 1000);
+        moq_event_t ev;
+        MOQ_TEST_CHECK_EQ_SIZE(moq_session_poll_events(sv, &ev, 1), 1);
+        moq_event_cleanup(&ev);
+
+        uint8_t ok_wire[64];
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, ok_wire, sizeof(ok_wire));
+        moq_d16_fetch_ok_t fok = {
+            .request_id = 0,
+            .end_of_track = 0,
+            .end_group = 5,
+            .end_object = smaller ? 2 : 3,
+        };
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d16_encode_fetch_ok(&w, &fok), (int)MOQ_OK);
+        moq_session_on_control_bytes(c, ok_wire, moq_buf_writer_offset(&w), 2000);
+
+        if (smaller) {
+            /* End {5,2} < Start {5,3}: PROTOCOL_VIOLATION, as before. */
+            MOQ_TEST_CHECK_EQ_INT((int)moq_session_state(c), (int)MOQ_SESS_CLOSED);
+            moq_event_t cev;
+            moq_session_poll_events(c, &cev, 1);
+            MOQ_TEST_CHECK_EQ_INT((int)cev.kind, (int)MOQ_EVENT_SESSION_CLOSED);
+            MOQ_TEST_CHECK_EQ_INT((int)cev.u.closed.code, 0x3);
+        } else {
+            MOQ_TEST_CHECK(moq_session_state(c) != MOQ_SESS_CLOSED);
+            MOQ_TEST_CHECK_EQ_SIZE(moq_session_poll_events(c, &ev, 1), 1);
+            MOQ_TEST_CHECK_EQ_INT((int)ev.kind, (int)MOQ_EVENT_FETCH_OK);
+            MOQ_TEST_CHECK(moq_fetch_eq(ev.u.fetch_ok.fetch, h));
+            MOQ_TEST_CHECK_EQ_U64(ev.u.fetch_ok.end_group, 5);
+            MOQ_TEST_CHECK_EQ_U64(ev.u.fetch_ok.end_object, 3);
+            moq_event_cleanup(&ev);
+
+            /* The relay's data stream: FETCH_HEADER, then FIN, no Object. */
+            uint8_t hdr_buf[16];
+            moq_buf_writer_init(&w, hdr_buf, sizeof(hdr_buf));
+            moq_d16_encode_fetch_header(&w, 0);
+            moq_stream_ref_t dref = moq_stream_ref_from_u64(901);
+            MOQ_TEST_CHECK_EQ_INT((int)moq_session_on_data_bytes(c, dref, hdr_buf,
+                moq_buf_writer_offset(&w), true, 2100), (int)MOQ_OK);
+            MOQ_TEST_CHECK(moq_session_state(c) != MOQ_SESS_CLOSED);
+            MOQ_TEST_CHECK_EQ_SIZE(moq_session_poll_events(c, &ev, 1), 1);
+            MOQ_TEST_CHECK_EQ_INT((int)ev.kind, (int)MOQ_EVENT_FETCH_COMPLETE);
+            MOQ_TEST_CHECK(moq_fetch_eq(ev.u.fetch_complete.fetch, h));
+            moq_event_cleanup(&ev);
+        }
+
+        moq_session_destroy(c);
+        moq_session_destroy(sv);
+        MOQ_TEST_CHECK_EQ_INT(alloc_state.balance, 0);
+    }
+
     /* == REQUEST_UPDATE for FETCH → NOT_SUPPORTED, no close ========== */
     {
         test_alloc_state_t alloc_state = {0};
