@@ -1390,12 +1390,14 @@ MOQ_API moq_result_t moq_media_sender_take_new_group_request(
  * to no media) does NOT make this true. */
 MOQ_API bool moq_media_sender_has_media_subscriber(const moq_media_sender_t *s);
 
-/* True if ANY app-visible media track would put media on the wire now: it has a
- * subscriber, or (publish_tracks) its publication is accepted and forwarding.
- * The "should I encode media?" helper for a publish_tracks sender, whose peer
- * may take every track by PUBLISH and send no SUBSCRIBE. Same tracks and thread
- * safety as moq_media_sender_has_media_subscriber(); NULL is false. No demand
- * callback fires for a publication: poll this. */
+/* True if ANY app-visible media track has demand: a subscriber, counted as
+ * moq_media_sender_has_media_subscriber() counts it (a SUBSCRIBE with Forward 0
+ * included), or (publish_tracks) a publication the peer has accepted and that
+ * forwards. A publication at Forward 0, from publish_paused or from the peer,
+ * is no demand. The "should I encode media?" helper for a publish_tracks
+ * sender, whose peer may take every track by PUBLISH and send no SUBSCRIBE.
+ * Same tracks and thread safety as moq_media_sender_has_media_subscriber();
+ * NULL is false. No demand callback fires for a publication: poll this. */
 MOQ_API bool moq_media_sender_has_media_demand(const moq_media_sender_t *s);
 
 /* is_closed: clean close / drained. is_fatal: connect, certificate,

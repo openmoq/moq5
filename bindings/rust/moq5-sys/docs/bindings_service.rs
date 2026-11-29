@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: 9a876f55db69 (native headers modified in the worktree)
+// libmoq commit: f873dffde8fe (native headers modified in the worktree)
 // SDK: libmoq-service.pc Requires: libmoq
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -1469,7 +1469,7 @@ unsafe extern "C" {
     pub fn moq_media_sender_has_media_subscriber(s: *const moq_media_sender_t) -> bool;
 }
 unsafe extern "C" {
-    #[doc = " True if ANY app-visible media track would put media on the wire now: it has a\n subscriber, or (publish_tracks) its publication is accepted and forwarding.\n The \"should I encode media?\" helper for a publish_tracks sender, whose peer\n may take every track by PUBLISH and send no SUBSCRIBE. Same tracks and thread\n safety as moq_media_sender_has_media_subscriber(); NULL is false. No demand\n callback fires for a publication: poll this."]
+    #[doc = " True if ANY app-visible media track has demand: a subscriber, counted as\n moq_media_sender_has_media_subscriber() counts it (a SUBSCRIBE with Forward 0\n included), or (publish_tracks) a publication the peer has accepted and that\n forwards. A publication at Forward 0, from publish_paused or from the peer,\n is no demand. The \"should I encode media?\" helper for a publish_tracks\n sender, whose peer may take every track by PUBLISH and send no SUBSCRIBE.\n Same tracks and thread safety as moq_media_sender_has_media_subscriber();\n NULL is false. No demand callback fires for a publication: poll this."]
     pub fn moq_media_sender_has_media_demand(s: *const moq_media_sender_t) -> bool;
 }
 unsafe extern "C" {
