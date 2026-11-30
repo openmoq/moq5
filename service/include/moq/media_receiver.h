@@ -323,6 +323,19 @@ typedef struct moq_media_receiver_cfg {
      * MOQ_ERR_CAPACITY. 0 = 4. Read only when struct_size covers the whole
      * field. */
     uint32_t max_fetches_per_track;
+    /* Appended. MPEG2TS tracks only: after a passive track's raise, its
+     * first Object starts the reorder window at once, even when it is not
+     * Object 0 of its Group, instead of waiting the 50 ms join grace for an
+     * earlier one (MOQ_MPEG2TS_OBJ_JOIN_NOW). false (the default) keeps the
+     * grace. Aligned as uint64_t (the struct's own alignment), so it starts
+     * at the complete sizeof through max_fetches_per_track on every target.
+     * Read only when struct_size covers the field. */
+#ifdef __cplusplus
+    alignas(uint64_t)
+#else
+    _Alignas(uint64_t)
+#endif
+    bool     mpeg2ts_join_now;
 } moq_media_receiver_cfg_t;
 
 /* Frozen v0 sizeof includes tail padding. Use the original embedded

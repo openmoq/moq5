@@ -1820,14 +1820,18 @@ static moq_mpeg2ts_reorder_slot_t *rx_head(const moq_mpeg2ts_receiver_t *rx,
 }
 
 /* How long a held Object may wait: the window, or for a joinable Object of
- * a receiver that has not started, the join grace bounded by the window. */
+ * a receiver that has not started, the join grace bounded by the window, or
+ * nothing with JOIN_NOW. */
 static uint64_t rx_wait_us(const moq_mpeg2ts_receiver_t *rx,
                            const moq_mpeg2ts_reorder_slot_t *s)
 {
     uint64_t w = rx->_cfg.reorder_window_us;
-    if (!rx->_started && (s->flags & MOQ_MPEG2TS_OBJ_JOINABLE) &&
-        MOQ_MPEG2TS_JOIN_GRACE_US < w)
-        w = MOQ_MPEG2TS_JOIN_GRACE_US;
+    if (!rx->_started && (s->flags & MOQ_MPEG2TS_OBJ_JOINABLE)) {
+        if (s->flags & MOQ_MPEG2TS_OBJ_JOIN_NOW)
+            return 0;
+        if (MOQ_MPEG2TS_JOIN_GRACE_US < w)
+            w = MOQ_MPEG2TS_JOIN_GRACE_US;
+    }
     return w;
 }
 

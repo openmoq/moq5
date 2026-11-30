@@ -355,6 +355,8 @@ static const moq_alloc_t *g_fx_alloc;
 /* The next fx_setup subscribes the TS track passively (Forward 0) itself
  * instead of auto-subscribing. */
 static bool g_fx_passive;
+/* The next fx_setup sets mpeg2ts_join_now. */
+static bool g_fx_join_now;
 
 /* An allocator that refuses its next `g_refuse_next` requests. */
 static int g_refuse_next;
@@ -420,6 +422,7 @@ static bool fx_setup(fx_t *f, moq_version_t ver, uint32_t max_objects,
     rc.overflow.max_objects = max_objects;
     rc.mpeg2ts_reorder_window_us = 300000;
     rc.mpeg2ts_reorder_slots = g_fx_slots;
+    rc.mpeg2ts_join_now = g_fx_join_now;
     moq_media_receiver_test_set_alloc(g_fx_alloc);
     f->r = moq_media_receiver_test_new_cfg(&rc);
     moq_media_receiver_test_set_alloc(NULL);
@@ -644,6 +647,32 @@ static void test_raise_joins_mid_group(moq_version_t ver)
     MOQ_TEST_CHECK_EQ_U64(st.gaps_reported, 0);
     fx_free(&f);
     if (failures == before) printf("PASS: ts_raise_joins_mid_group_%s\n", vname(ver));
+}
+
+/* mpeg2ts_join_now: the first live Object after a raise is released as
+ * soon as it arrives, mid-Group, with no gap. */
+static void test_raise_join_now(moq_version_t ver)
+{
+    int before = failures;
+    fx_t f;
+    g_fx_passive = true;
+    g_fx_join_now = true;
+    bool ok = fx_setup(&f, ver, 64, MOQ_MEDIA_OVERFLOW_DROP_GROUP);
+    g_fx_passive = false;
+    g_fx_join_now = false;
+    if (!ok) { failures++; fx_free(&f); return; }
+    moq_media_track_t *t = f.track;
+    MOQ_TEST_CHECK_EQ_INT(moq_media_receiver_set_track_forward(f.r, t, true), MOQ_OK);
+    fx_cycle(&f);
+    fx_cycle(&f);
+    MOQ_TEST_CHECK(pub_write_open(&f, 5, 7, 0xC7) == MOQ_OK);   /* mid-Group */
+    fx_cycle(&f);
+    got_t got[8];
+    int n = poll_all(&f, got, 8);                                /* no wait */
+    MOQ_TEST_CHECK_EQ_INT(n, 1);
+    if (n == 1) MOQ_TEST_CHECK(got[0].group == 5 && got[0].object == 7 && !got[0].gap);
+    fx_free(&f);
+    if (failures == before) printf("PASS: ts_raise_join_now_%s\n", vname(ver));
 }
 
 /* The control: an active (not raised) subscription joining mid-Group still
@@ -2467,6 +2496,7 @@ int main(void)
         test_e2e_lost_start_keeps_previous(v);
         test_e2e_strip_join(v);
         test_raise_joins_mid_group(v);
+        test_raise_join_now(v);
         test_active_mid_group_waits_window(v);
     }
 #endif
