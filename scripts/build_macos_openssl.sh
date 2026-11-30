@@ -120,8 +120,9 @@ log "commit pin OK : $head_commit ($OPENSSL_REF), clean"
 # -- Recipe identity ---------------------------------------------------
 # no-shared: static only. no-tests/no-apps/no-docs: nothing a consumer
 # links. Default algorithms stay on (picotls/picoquic use a broad set).
+# openssldir is where the default store finds root certificates at run time.
 configure_args=("$target" no-shared no-tests no-apps no-docs
-    "--prefix=$prefix" "--openssldir=$prefix/ssl"
+    "--prefix=$prefix" "--openssldir=/etc/ssl"
     "-mmacosx-version-min=$deploy_target" "-isysroot" "$sdk_path")
 expected_receipt=$(cat <<EOF
 openssl_ref=$OPENSSL_REF
