@@ -73,6 +73,7 @@ typedef struct st_picoquic_quic_t picoquic_quic_t;
  * ca_file:
  *   NULL  -> use the backend default trust store when the configured backend
  *            has one (OpenSSL builds do; mbedTLS-only embedded builds do not).
+ *            On Windows it also holds the machine's trusted root certificates.
  *   path  -> use the PEM bundle at `path` as the trust anchors.
  *
  * In an mbedTLS-only picoquic build, this helper requires a non-empty PEM

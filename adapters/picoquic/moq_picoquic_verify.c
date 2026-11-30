@@ -32,10 +32,38 @@ static int moq_picoquic_install_verifier(
 }
 
 #if defined(MOQ_PICOQUIC_VERIFY_OPENSSL)
+#if defined(_WIN32)
+/* Before OpenSSL, which undefines wincrypt.h's X509_NAME macros. */
+#include <windows.h>
+#include <wincrypt.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "crypt32.lib")
+#endif
+#endif
 #include <picotls/openssl.h>
+#include <openssl/err.h>
 #include <openssl/x509.h>
 
 #include <stdlib.h>
+
+#if defined(_WIN32)
+/* OpenSSL's default store does not read the Windows root store. */
+static void moq_pq_add_windows_roots(X509_STORE *store)
+{
+    HCERTSTORE roots = CertOpenSystemStoreW(0, L"ROOT");
+    if (roots == NULL) return;
+    PCCERT_CONTEXT ctx = NULL;
+    while ((ctx = CertEnumCertificatesInStore(roots, ctx)) != NULL) {
+        const unsigned char *der = ctx->pbCertEncoded;
+        X509 *cert = d2i_X509(NULL, &der, (long)ctx->cbCertEncoded);
+        if (cert == NULL) continue;
+        X509_STORE_add_cert(store, cert);
+        X509_free(cert);
+    }
+    CertCloseStore(roots, 0);
+    ERR_clear_error();
+}
+#endif
 
 /* Free fn handed to picoquic. super is the first member of the OpenSSL
  * verifier, so the ptls_verify_certificate_t* aliases the wrapper. */
@@ -72,6 +100,13 @@ int moq_picoquic_set_cert_verifier(picoquic_quic_t *quic, const char *ca_file)
             return -1;
         }
     }
+#if defined(_WIN32)
+    else {
+        store = ptls_openssl_create_default_certificate_store();
+        if (store == NULL) return -1;
+        moq_pq_add_windows_roots(store);
+    }
+#endif
 
     ptls_openssl_verify_certificate_t *verifier =
         (ptls_openssl_verify_certificate_t *)calloc(1, sizeof(*verifier));
