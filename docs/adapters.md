@@ -392,6 +392,17 @@ What a one-threaded, non-blocking host changes:
   connecting, which is passed as WebTransport's `serverCertificateHashes`). RAW_QUIC is unavailable: a page has no UDP.
 - Draft-22 binding facts: handshake complete, plus the datagram facts when the
   browser reports a datagram size.
+- Outgoing streams reach the session only once the browser has created them:
+  until then the bridge's open waits (`WOULD_BLOCK`), with one creation per
+  direction in flight. Each creation asks the browser to wait for the peer's
+  stream credit (`waitUntilAvailable`), and browsers differ there. Chrome 158
+  refuses the call with a `NetworkError` while the credit is spent; the facade
+  calls again after 25 ms, the delay doubling up to 200 ms, so a stream follows
+  a grant by up to that delay. Firefox 160 waits, but a waiting unidirectional
+  creation is not resumed by a grant of unidirectional credit alone. A creation
+  not done 10 s after its first call fails the session (a transport failure;
+  the session is closed with INTERNAL_ERROR), as does a refusal that is not
+  about credit. A stream that arrives after it is no longer wanted is reset.
 - Peer streams are redelivered under the bridge's `WOULD_BLOCK` and
   `INPUT_NOT_CONSUMED` contract by waiting until `moq_transport_bridge_stream_has_pending`
   clears; writes are queued in JavaScript per stream and never block the bridge.

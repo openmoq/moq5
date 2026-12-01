@@ -24,6 +24,10 @@
  *    from the event loop.
  *  - TLS is the browser's: there is no insecure mode, no custom CA file and no
  *    SNI override. A certificate the browser rejects fails the connection.
+ *  - Outgoing streams are created asynchronously and reach the session only
+ *    once they exist. A creation the browser refuses while the peer's stream
+ *    credit is spent is retried; one not done 10 s after it began fails the
+ *    session as a transport failure (docs/adapters.md, browser section).
  *
  * Experimental. Built only with Emscripten (MOQ_BUILD_WASM_WT_MANAGED=ON). The
  * browser side is wasm_wt_browser.js, linked with --js-library.

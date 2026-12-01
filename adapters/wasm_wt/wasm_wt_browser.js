@@ -130,39 +130,59 @@ mergeInto(LibraryManager.library, {
     });
   },
 
-  moq_wasm_wt_js_open_stream: function (m, bidi) {
+  // Creates an outgoing stream and reports the result to the facade, which
+  // hands the stream to libmoq only once it exists. waitUntilAvailable asks a
+  // browser to wait for the peer's stream credit; one that refuses instead (a
+  // NetworkError, or the specification's QuotaExceededError) is retried by
+  // the facade. A refusal because the session ended is not reported: the
+  // session's own end is. A stream that arrives after the facade or the page
+  // gave up on it is disposed of here.
+  moq_wasm_wt_js_create_stream: function (m, bidi) {
     var c = Module.moqWasmWt.conns[m];
     var id = c.nextId++;
-    var e = { w: null, r: null, chain: null };
-    c.streams[id] = e;
-    var create = bidi ? c.wt.createBidirectionalStream() : c.wt.createUnidirectionalStream();
-    e.chain = create.then(function (s) {
-      if (bidi) {
-        e.w = s.writable.getWriter();
-        // The peer's half of a bidirectional stream we opened.
-        (async function () {
-          var r = s.readable.getReader();
-          e.r = r;
-          try {
-            for (;;) {
-              var res = await r.read();
-              if (c.dead) return;
-              var u8 = res.done ? new Uint8Array(0) : res.value;
-              var p = Module._moq_wasm_wt_alloc(u8.length);
-              HEAPU8.set(u8, p);
-              Module._moq_wasm_wt_on_stream_bytes(m, id, 1, p, u8.length, res.done ? 1 : 0);
-              Module._moq_wasm_wt_free(p);
-              if (res.done) return;
-            }
-          } catch (err) {
-            if (!c.dead) Module._moq_wasm_wt_on_stream_reset(m, id, (err && err.streamErrorCode) | 0);
-          }
-        })();
-      } else {
-        e.w = s.getWriter();
+    var dispose = function (s) {
+      try { (bidi ? s.writable : s).abort(); } catch (err) {}
+      if (bidi) { try { s.readable.cancel(); } catch (err) {} }
+    };
+    var options = { waitUntilAvailable: true };
+    var create = bidi ? c.wt.createBidirectionalStream(options) : c.wt.createUnidirectionalStream(options);
+    create.then(function (s) {
+      if (c.dead) { dispose(s); return; }
+      var e = { w: (bidi ? s.writable : s).getWriter(), r: null, chain: Promise.resolve() };
+      c.streams[id] = e;
+      if (!Module._moq_wasm_wt_on_stream_created(m, id, bidi)) {
+        delete c.streams[id];
+        e.w.releaseLock();
+        dispose(s);
+        return;
       }
-    }).catch(function () {
-      if (!c.dead) Module._moq_wasm_wt_on_stream_reset(m, id, 0);
+      if (!bidi) return;
+      // The peer's half of a bidirectional stream we opened.
+      (async function () {
+        var r = s.readable.getReader();
+        e.r = r;
+        try {
+          for (;;) {
+            var res = await r.read();
+            if (c.dead) return;
+            var u8 = res.done ? new Uint8Array(0) : res.value;
+            var p = Module._moq_wasm_wt_alloc(u8.length);
+            HEAPU8.set(u8, p);
+            Module._moq_wasm_wt_on_stream_bytes(m, id, 1, p, u8.length, res.done ? 1 : 0);
+            Module._moq_wasm_wt_free(p);
+            if (res.done) return;
+          }
+        } catch (err) {
+          if (!c.dead) Module._moq_wasm_wt_on_stream_reset(m, id, (err && err.streamErrorCode) | 0);
+        }
+      })();
+    }, function (err) {
+      if (c.dead) return;
+      var name = err && err.name;
+      if (name === 'InvalidStateError') return;
+      var retryable = name === 'NetworkError' || name === 'QuotaExceededError';
+      if (!retryable) console.warn('[moq wasm_wt] stream creation refused: ' + err);
+      Module._moq_wasm_wt_on_stream_create_failed(m, id, bidi, retryable ? 1 : 0);
     });
     return id;
   },

@@ -24,7 +24,10 @@ extern "C" {
 
 int  moq_wasm_wt_js_supported(void);
 void moq_wasm_wt_js_connect(moq_wasm_wt_managed_t *m, const char *url, const char *protocols);
-int  moq_wasm_wt_js_open_stream(moq_wasm_wt_managed_t *m, int bidi);
+/* Starts creating an outgoing stream (bidi: bidirectional) and returns the id
+ * of this call. The result arrives later through moq_wasm_wt_on_stream_created
+ * or moq_wasm_wt_on_stream_create_failed with that id. */
+int  moq_wasm_wt_js_create_stream(moq_wasm_wt_managed_t *m, int bidi);
 void moq_wasm_wt_js_write(moq_wasm_wt_managed_t *m, int id, const uint8_t *p, int len, int fin);
 void moq_wasm_wt_js_reset(moq_wasm_wt_managed_t *m, int id, int code);
 void moq_wasm_wt_js_stop(moq_wasm_wt_managed_t *m, int id, int code);
@@ -42,6 +45,8 @@ void     moq_wasm_wt_free(uint8_t *p);
 void moq_wasm_wt_on_ready(moq_wasm_wt_managed_t *m, const char *protocol, int datagrams);
 void moq_wasm_wt_on_failed(moq_wasm_wt_managed_t *m, int code);
 void moq_wasm_wt_on_closed(moq_wasm_wt_managed_t *m, int code, int clean);
+int  moq_wasm_wt_on_stream_created(moq_wasm_wt_managed_t *m, int id, int bidi);
+void moq_wasm_wt_on_stream_create_failed(moq_wasm_wt_managed_t *m, int id, int bidi, int retryable);
 int  moq_wasm_wt_on_stream_bytes(moq_wasm_wt_managed_t *m, int id, int kind,
                                  const uint8_t *d, int n, int fin);
 void moq_wasm_wt_on_stream_reset(moq_wasm_wt_managed_t *m, int id, int code);

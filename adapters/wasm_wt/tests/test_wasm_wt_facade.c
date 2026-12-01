@@ -28,7 +28,7 @@ double emscripten_get_now(void) { return g_now_ms; }
 /* -- The fake browser side ---------------------------------------------- */
 
 enum {
-    EV_CONNECT = 1, EV_OPEN, EV_WRITE, EV_RESET, EV_STOP, EV_DATAGRAM,
+    EV_CONNECT = 1, EV_CREATE, EV_WRITE, EV_RESET, EV_STOP, EV_DATAGRAM,
     EV_CLOSE, EV_SCHEDULE, EV_RELEASE
 };
 
@@ -69,6 +69,13 @@ static int count(int kind)
     return n;
 }
 
+static int count_for(int kind, int id)
+{
+    int n = 0;
+    for (int i = 0; i < g_nev; i++) n += g_ev[i].kind == kind && g_ev[i].id == id;
+    return n;
+}
+
 /* The latest record of `kind`, or an all-zero record when there is none (so a
  * missing call fails the checks on its fields instead of the test). */
 static const ev_t *last(int kind)
@@ -89,11 +96,11 @@ void moq_wasm_wt_js_connect(moq_wasm_wt_managed_t *m, const char *url, const cha
     rec((ev_t){ .kind = EV_CONNECT });
 }
 
-int moq_wasm_wt_js_open_stream(moq_wasm_wt_managed_t *m, int bidi)
+int moq_wasm_wt_js_create_stream(moq_wasm_wt_managed_t *m, int bidi)
 {
     (void)m;
     int id = g_next_id++;
-    rec((ev_t){ .kind = EV_OPEN, .id = id, .bidi = bidi });
+    rec((ev_t){ .kind = EV_CREATE, .id = id, .bidi = bidi });
     return id;
 }
 
@@ -121,7 +128,7 @@ void moq_wasm_wt_js_datagram(moq_wasm_wt_managed_t *m, const uint8_t *p, int len
     rec((ev_t){ .kind = EV_DATAGRAM, .len = len });
 }
 
-int moq_wasm_wt_js_datagram_max(moq_wasm_wt_managed_t *m) { (void)m; return 0; }
+int moq_wasm_wt_js_datagram_max(moq_wasm_wt_managed_t *m) { (void)m; return 1200; }
 
 void moq_wasm_wt_js_close(moq_wasm_wt_managed_t *m, int code)
 {
@@ -212,6 +219,7 @@ static void test_negotiation_refused(void)
         { "\"moqt-18\"", "\"moqt-18\"" },
     };
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        int f0 = failures;
         moq_wasm_wt_managed_t *m = make(rows[i].offer);
         moq_wasm_wt_on_ready(m, rows[i].answer, 0);
         MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 1);
@@ -219,18 +227,18 @@ static void test_negotiation_refused(void)
         MOQ_TEST_CHECK(moq_wasm_wt_managed_is_fatal(m));
         MOQ_TEST_CHECK_EQ_U64(moq_wasm_wt_managed_fatal_code(m), 0);
         MOQ_TEST_CHECK(moq_wasm_wt_managed_session(m) == NULL);
-        MOQ_TEST_CHECK_EQ_INT(count(EV_OPEN), 0);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), 0);
         /* stop after the failure closes nothing more */
         MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_managed_stop(m), MOQ_OK);
         MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 1);
         moq_wasm_wt_managed_destroy(m);
         MOQ_TEST_CHECK_EQ_INT(count(EV_RELEASE), 1);
-        if (failures) fprintf(stderr, "  (negotiation row %zu)\n", i);
+        if (failures != f0) fprintf(stderr, "  (negotiation row %zu)\n", i);
     }
 }
 
 /* An offered token, quoted and space-padded in the offer, selects its draft;
- * the session starts and opens its control stream. */
+ * the session starts and asks for its control stream. */
 static void test_negotiation_selects_offered(void)
 {
     moq_wasm_wt_managed_t *m = make("\"moqt-22\", \"moqt-18\"");
@@ -240,6 +248,7 @@ static void test_negotiation_selects_offered(void)
     MOQ_TEST_CHECK(moq_wasm_wt_managed_session(m) != NULL);
     MOQ_TEST_CHECK_EQ_INT((int)moq_wasm_wt_managed_negotiated_version(m), (int)MOQ_VERSION_DRAFT_18);
     MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 0);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), 1);
     MOQ_TEST_CHECK(g_pumps > 0);
     moq_wasm_wt_managed_destroy(m);
 }
@@ -317,6 +326,189 @@ static void test_stop_closes_once(void)
     moq_wasm_wt_managed_destroy(m);
 }
 
+/* -- Stream creation ------------------------------------------------------ */
+
+static void advance_ms(double ms)
+{
+    g_now_ms += ms;
+}
+
+/* A session started on `answer`, whose control stream creation (the first
+ * stream it asks for: unidirectional on drafts 18 and 22, bidirectional on
+ * draft 16) is the one browser call in flight. Returns that call's id. */
+static int start(moq_wasm_wt_managed_t **out, const char *answer, int bidi)
+{
+    *out = make(answer);
+    moq_wasm_wt_on_ready(*out, answer, 1);
+    MOQ_TEST_CHECK(!moq_wasm_wt_managed_is_fatal(*out));
+    MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), 1);
+    MOQ_TEST_CHECK_EQ_INT(last(EV_CREATE)->bidi, bidi);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_WRITE), 0);
+    return last(EV_CREATE)->id;
+}
+
+/* Nothing is written to a stream before the browser has created it; once it
+ * has, the stream the browser made carries the session's first bytes. */
+static void test_create_then_write(void)
+{
+    static const struct { const char *answer; int bidi; } rows[] = {
+        { "moqt-18", 0 }, { "moqt-22", 0 }, { "moqt-16", 1 },
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        int f0 = failures;
+        moq_wasm_wt_managed_t *m;
+        int id = start(&m, rows[i].answer, rows[i].bidi);
+        moq_wasm_wt_managed_service(m);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), 1);      /* one call in flight */
+        MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_on_stream_created(m, id, rows[i].bidi), 1);
+        MOQ_TEST_CHECK_EQ_INT(count_for(EV_WRITE, id), 1);
+        MOQ_TEST_CHECK(last(EV_WRITE)->len > 0);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_RESET) + count(EV_CLOSE), 0);
+        MOQ_TEST_CHECK(!moq_wasm_wt_managed_is_fatal(m));
+        moq_wasm_wt_managed_destroy(m);
+        if (failures != f0) fprintf(stderr, "  (create row %zu)\n", i);
+    }
+}
+
+/* A retryable refusal (a browser that refuses while stream credit is spent)
+ * does not end anything: the facade calls again after 25, 50, 100, 200, 200
+ * ms, never two calls at once, and the stream from the call that succeeds
+ * carries the bytes. A refused call's id is never written. */
+static void test_refusal_retried(void)
+{
+    for (int bidi = 0; bidi < 2; bidi++) {
+        int f0 = failures;
+        moq_wasm_wt_managed_t *m;
+        int id = start(&m, bidi ? "moqt-16" : "moqt-18", bidi);
+        static const double delays[] = { 25, 50, 100, 200, 200 };
+        for (size_t k = 0; k < sizeof(delays) / sizeof(delays[0]); k++) {
+            moq_wasm_wt_on_stream_create_failed(m, id, bidi, 1);
+            MOQ_TEST_CHECK(!moq_wasm_wt_managed_is_fatal(m));
+            MOQ_TEST_CHECK(last(EV_SCHEDULE)->delay_ms > delays[k] - 0.001 &&
+                           last(EV_SCHEDULE)->delay_ms < delays[k] + 0.001);
+            int calls = count(EV_CREATE);
+            advance_ms(delays[k] - 1);
+            moq_wasm_wt_on_timer(m);
+            MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), calls);
+            advance_ms(1);
+            moq_wasm_wt_on_timer(m);
+            MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), calls + 1);
+            MOQ_TEST_CHECK_EQ_INT(last(EV_CREATE)->bidi, bidi);
+            MOQ_TEST_CHECK_EQ_INT(count_for(EV_WRITE, id), 0);
+            id = last(EV_CREATE)->id;
+        }
+        MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_on_stream_created(m, id, bidi), 1);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_WRITE), 1);
+        MOQ_TEST_CHECK_EQ_INT(count_for(EV_WRITE, id), 1);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE) + count(EV_RESET), 0);
+        MOQ_TEST_CHECK(!moq_wasm_wt_managed_is_fatal(m));
+        moq_wasm_wt_managed_destroy(m);
+        if (failures != f0) fprintf(stderr, "  (refusal bidi=%d)\n", bidi);
+    }
+}
+
+/* A creation that has not completed 10 s after its first call, whether the
+ * browser keeps it pending or keeps refusing it, fails the session as a
+ * transport failure and closes it with INTERNAL_ERROR; nothing is written,
+ * and a stream that arrives afterwards is refused, for the browser side to
+ * dispose of. */
+static void test_creation_bounded(void)
+{
+    for (int refusing = 0; refusing < 2; refusing++) {
+        int f0 = failures;
+        moq_wasm_wt_managed_t *m;
+        int id = start(&m, "moqt-18", 0);
+        const ev_t *armed = last(EV_SCHEDULE);
+        MOQ_TEST_CHECK(armed->delay_ms <= 10000.0);
+        double elapsed = 0;
+        while (elapsed < 9999) {
+            if (refusing) {
+                moq_wasm_wt_on_stream_create_failed(m, id, 0, 1);
+                double d = last(EV_SCHEDULE)->delay_ms;
+                if (elapsed + d > 9999) d = 9999 - elapsed;
+                advance_ms(d);
+                elapsed += d;
+                moq_wasm_wt_on_timer(m);
+                id = last(EV_CREATE)->id;
+            } else {
+                advance_ms(1000);
+                elapsed += 1000;
+                if (elapsed > 9999) { advance_ms(9999 - elapsed); elapsed = 9999; }
+                moq_wasm_wt_on_timer(m);
+            }
+            MOQ_TEST_CHECK(!moq_wasm_wt_managed_is_fatal(m));
+            if (failures != f0) break;
+        }
+        if (!refusing) MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), 1);
+        advance_ms(1);
+        moq_wasm_wt_on_timer(m);
+        MOQ_TEST_CHECK(moq_wasm_wt_managed_is_fatal(m));
+        MOQ_TEST_CHECK_EQ_U64(moq_wasm_wt_managed_fatal_code(m), 0);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 1);
+        MOQ_TEST_CHECK_EQ_HEX(last(EV_CLOSE)->code, 0x1);
+        MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_on_stream_created(m, id, 0), 0);
+        moq_wasm_wt_on_stream_create_failed(m, id, 0, 1);
+        int calls = count(EV_CREATE);
+        advance_ms(1000);
+        moq_wasm_wt_on_timer(m);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), calls);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_WRITE), 0);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 1);
+        moq_wasm_wt_managed_destroy(m);
+        if (failures != f0) fprintf(stderr, "  (bound refusing=%d)\n", refusing);
+    }
+}
+
+/* A refusal that cannot be spent credit fails the session at once. */
+static void test_refusal_not_retryable(void)
+{
+    moq_wasm_wt_managed_t *m;
+    int id = start(&m, "moqt-18", 0);
+    moq_wasm_wt_on_stream_create_failed(m, id, 0, 0);
+    MOQ_TEST_CHECK(moq_wasm_wt_managed_is_fatal(m));
+    MOQ_TEST_CHECK_EQ_U64(moq_wasm_wt_managed_fatal_code(m), 0);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 1);
+    MOQ_TEST_CHECK_EQ_HEX(last(EV_CLOSE)->code, 0x1);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_CREATE), 1);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_WRITE), 0);
+    moq_wasm_wt_managed_destroy(m);
+}
+
+/* A result for a call the facade is not waiting on (an earlier, refused
+ * call's id, or the other direction) changes nothing; a stream that arrives
+ * after stop, or after the peer closed the session, is refused. */
+static void test_stale_and_late_results(void)
+{
+    moq_wasm_wt_managed_t *m;
+    int id = start(&m, "moqt-18", 0);
+    moq_wasm_wt_on_stream_create_failed(m, id, 0, 1);
+    advance_ms(25);
+    moq_wasm_wt_on_timer(m);
+    int id2 = last(EV_CREATE)->id;
+    MOQ_TEST_CHECK(id2 != id);
+    MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_on_stream_created(m, id, 0), 0);
+    MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_on_stream_created(m, id2, 1), 0);
+    moq_wasm_wt_on_stream_create_failed(m, id, 0, 0);
+    MOQ_TEST_CHECK(!moq_wasm_wt_managed_is_fatal(m));
+    MOQ_TEST_CHECK_EQ_INT(count(EV_WRITE), 0);
+    MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_managed_stop(m), MOQ_OK);
+    MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_on_stream_created(m, id2, 0), 0);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_WRITE), 0);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 1);
+    moq_wasm_wt_managed_destroy(m);
+
+    id = start(&m, "moqt-18", 0);
+    moq_wasm_wt_on_closed(m, 0, 1);
+    MOQ_TEST_CHECK(moq_wasm_wt_managed_is_closed(m));
+    MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_on_stream_created(m, id, 0), 0);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_WRITE), 0);
+    advance_ms(20000);
+    moq_wasm_wt_on_timer(m);
+    MOQ_TEST_CHECK(!moq_wasm_wt_managed_is_fatal(m));
+    MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 0);
+    moq_wasm_wt_managed_destroy(m);
+}
+
 int main(void)
 {
     test_negotiation_refused();
@@ -325,6 +517,11 @@ int main(void)
     test_connect_failure();
     test_pump_exit_closes();
     test_stop_closes_once();
+    test_create_then_write();
+    test_refusal_retried();
+    test_creation_bounded();
+    test_refusal_not_retryable();
+    test_stale_and_late_results();
     MOQ_TEST_PASS("wasm_wt_facade");
     return failures ? 1 : 0;
 }

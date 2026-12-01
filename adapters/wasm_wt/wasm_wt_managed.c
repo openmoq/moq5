@@ -27,6 +27,25 @@
 #define WWM_NO_ERROR       0x0u
 #define WWM_INTERNAL_ERROR 0x1u
 
+/* Stream creation (see wwm_open): a refused browser call is retried after
+ * WWM_CREATE_RETRY_MIN_US, the delay doubling up to WWM_CREATE_RETRY_MAX_US,
+ * and a creation not done WWM_CREATE_LIMIT_US after its first call fails the
+ * session. */
+#define WWM_CREATE_RETRY_MIN_US    25000u
+#define WWM_CREATE_RETRY_MAX_US   200000u
+#define WWM_CREATE_LIMIT_US     10000000u
+
+enum { WWM_CREATE_IDLE, WWM_CREATE_PENDING, WWM_CREATE_RETRY, WWM_CREATE_READY };
+
+/* One stream creation per direction (index 0 unidirectional, 1 bidirectional). */
+typedef struct wwm_create {
+    int      state;
+    int      id;              /* PENDING: the browser call's; READY: the stream's */
+    uint32_t attempts;        /* browser calls made for this creation */
+    uint64_t started_us;      /* the first call: the limit runs from here */
+    uint64_t retry_at_us;     /* RETRY: when the next call is made */
+} wwm_create_t;
+
 /* -- State ------------------------------------------------------------ */
 
 struct moq_wasm_wt_managed {
@@ -56,6 +75,7 @@ struct moq_wasm_wt_managed {
     moq_transport_endpoint_ops_t ops;
     moq_version_t version;
     size_t  datagram_max;
+    wwm_create_t create[2];
 
     bool ready;
     bool fatal;
@@ -82,16 +102,47 @@ static char *wwm_strdup(const moq_alloc_t *a, const char *s)
 
 /* -- Endpoint ops for the transport bridge (all through JavaScript) ---- */
 
+/* Starts one browser call to create a stream in direction `bidi`. */
+static void wwm_create_call(moq_wasm_wt_managed_t *m, int bidi)
+{
+    wwm_create_t *c = &m->create[bidi];
+    c->state = WWM_CREATE_PENDING;
+    c->attempts++;
+    c->id = moq_wasm_wt_js_create_stream(m, bidi);
+}
+
+/* The bridge is given a stream id only once the browser has created the
+ * stream. Creation is asynchronous, so until it completes open answers
+ * WOULD_BLOCK and the bridge asks again from a later service; there is one
+ * browser call per direction at a time, made on demand. A browser may refuse
+ * a call while the peer's stream credit is spent, where one that implements
+ * waitUntilAvailable would wait: such a refusal is retried (see
+ * moq_wasm_wt_on_stream_create_failed), and a creation still not done
+ * WWM_CREATE_LIMIT_US after its first call fails the session (see
+ * wwm_create_tick). */
+static moq_transport_result_t wwm_open(moq_wasm_wt_managed_t *m, int bidi, uint64_t *id)
+{
+    wwm_create_t *c = &m->create[bidi];
+    if (c->state == WWM_CREATE_READY) {
+        *id = (uint64_t)c->id;
+        memset(c, 0, sizeof(*c));
+        return MOQ_TRANSPORT_OK;
+    }
+    if (c->state == WWM_CREATE_IDLE) {
+        c->started_us = wwm_now_us();
+        wwm_create_call(m, bidi);
+    }
+    return MOQ_TRANSPORT_WOULD_BLOCK;
+}
+
 static moq_transport_result_t op_open_uni(void *c, uint64_t *id)
 {
-    *id = (uint64_t)moq_wasm_wt_js_open_stream((moq_wasm_wt_managed_t *)c, 0);
-    return MOQ_TRANSPORT_OK;
+    return wwm_open((moq_wasm_wt_managed_t *)c, 0, id);
 }
 
 static moq_transport_result_t op_open_bidi(void *c, uint64_t *id)
 {
-    *id = (uint64_t)moq_wasm_wt_js_open_stream((moq_wasm_wt_managed_t *)c, 1);
-    return MOQ_TRANSPORT_OK;
+    return wwm_open((moq_wasm_wt_managed_t *)c, 1, id);
 }
 
 /* A browser write is always accepted: JavaScript queues it behind the stream's
@@ -168,6 +219,34 @@ static void wwm_note_terminal(moq_wasm_wt_managed_t *m)
 
 static bool wwm_terminal(const moq_wasm_wt_managed_t *m) { return m->fatal || m->closed || m->pump_ended; }
 
+/* A failure of the browser side found by the facade itself: the session is
+ * failed as a transport failure (fatal_code stays 0) and closed with
+ * `close_code`. The caller runs the pump. */
+static void wwm_mark_failed(moq_wasm_wt_managed_t *m, uint32_t close_code)
+{
+    if (!m->fatal) {
+        m->fatal = true;
+        m->fatal_code = 0;
+    }
+    wwm_close(m, close_code);
+}
+
+/* Makes the next browser call of a refused creation once its delay is up,
+ * and fails the session when a creation has outlived WWM_CREATE_LIMIT_US. */
+static void wwm_create_tick(moq_wasm_wt_managed_t *m, uint64_t now)
+{
+    if (m->stopped || wwm_terminal(m)) return;
+    for (int bidi = 0; bidi < 2; bidi++) {
+        wwm_create_t *c = &m->create[bidi];
+        if (c->state != WWM_CREATE_PENDING && c->state != WWM_CREATE_RETRY) continue;
+        if (now - c->started_us >= WWM_CREATE_LIMIT_US) {
+            wwm_mark_failed(m, WWM_INTERNAL_ERROR);
+            return;
+        }
+        if (c->state == WWM_CREATE_RETRY && now >= c->retry_at_us) wwm_create_call(m, bidi);
+    }
+}
+
 static void wwm_arm_timer(moq_wasm_wt_managed_t *m)
 {
     if (m->released || m->stopped || wwm_terminal(m)) return;
@@ -176,6 +255,13 @@ static void wwm_arm_timer(moq_wasm_wt_managed_t *m)
     if (m->app_deadline_us) {
         uint64_t a = m->app_deadline_us(m->app_deadline_ctx);
         if (a < d) d = a;
+    }
+    for (int bidi = 0; bidi < 2; bidi++) {
+        const wwm_create_t *c = &m->create[bidi];
+        if (c->state != WWM_CREATE_PENDING && c->state != WWM_CREATE_RETRY) continue;
+        uint64_t limit = c->started_us + WWM_CREATE_LIMIT_US;
+        if (limit < d) d = limit;
+        if (c->state == WWM_CREATE_RETRY && c->retry_at_us < d) d = c->retry_at_us;
     }
     if (d == UINT64_MAX) return;       /* nothing time-based pending: events drive the next cycle */
     uint64_t now = wwm_now_us();
@@ -193,6 +279,7 @@ void moq_wasm_wt_managed_service(moq_wasm_wt_managed_t *m)
     do {
         m->again = false;
         uint64_t now = wwm_now_us();
+        wwm_create_tick(m, now);
         if (m->bridge && !m->fatal && !m->closed) {
             if (moq_transport_bridge_service(m->bridge, now) < 0) wwm_note_terminal(m);
         }
@@ -221,11 +308,7 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_free(uint8_t *p) { free(p); }
  * `close_code`. */
 static void wwm_fail(moq_wasm_wt_managed_t *m, uint32_t close_code)
 {
-    if (!m->fatal) {
-        m->fatal = true;
-        m->fatal_code = 0;
-    }
-    wwm_close(m, close_code);
+    wwm_mark_failed(m, close_code);
     moq_wasm_wt_managed_service(m);
 }
 
@@ -365,6 +448,44 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_datagram(moq_wasm_wt_managed_t *m, cons
 {
     if (!m || m->released || !m->bridge) return;
     (void)moq_transport_bridge_on_peer_datagram(m->bridge, d, (size_t)n, wwm_now_us());
+    moq_wasm_wt_managed_service(m);
+}
+
+/* The browser created the stream for creation call `id`. Returns 1 when the
+ * facade takes it, to hand to the bridge; 0 when it no longer wants it (the
+ * creation was given up, or the session ended or was stopped), and the
+ * browser side then disposes of the stream. */
+EMSCRIPTEN_KEEPALIVE int moq_wasm_wt_on_stream_created(moq_wasm_wt_managed_t *m, int id, int bidi)
+{
+    if (!m || m->released) return 0;
+    wwm_create_t *c = &m->create[bidi ? 1 : 0];
+    if (m->stopped || wwm_terminal(m) || c->state != WWM_CREATE_PENDING || c->id != id) return 0;
+    c->state = WWM_CREATE_READY;
+    moq_wasm_wt_managed_service(m);
+    return 1;
+}
+
+/* The browser refused creation call `id`. `retryable`: the refusal can be a
+ * spent stream credit (a NetworkError or a QuotaExceededError); the next call
+ * is made after the retry delay. Any other refusal fails the session. A
+ * refusal because the session is gone is not reported: the session's own end
+ * is. */
+EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_stream_create_failed(moq_wasm_wt_managed_t *m, int id, int bidi,
+                                                              int retryable)
+{
+    if (!m || m->released) return;
+    wwm_create_t *c = &m->create[bidi ? 1 : 0];
+    if (m->stopped || wwm_terminal(m) || c->state != WWM_CREATE_PENDING || c->id != id) return;
+    if (!retryable) {
+        wwm_fail(m, WWM_INTERNAL_ERROR);
+        return;
+    }
+    uint32_t doublings = c->attempts > 4 ? 3 : c->attempts - 1;
+    uint64_t delay = (uint64_t)WWM_CREATE_RETRY_MIN_US << doublings;
+    if (delay > WWM_CREATE_RETRY_MAX_US) delay = WWM_CREATE_RETRY_MAX_US;
+    c->state = WWM_CREATE_RETRY;
+    c->id = 0;
+    c->retry_at_us = wwm_now_us() + delay;
     moq_wasm_wt_managed_service(m);
 }
 
