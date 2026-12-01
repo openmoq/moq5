@@ -504,11 +504,13 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_timer(moq_wasm_wt_managed_t *m)
 
 /* -- Public API ---------------------------------------------------------- */
 
-void moq_wasm_wt_managed_cfg_init(moq_wasm_wt_managed_cfg_t *cfg)
+void moq_wasm_wt_managed_cfg_init_sized(moq_wasm_wt_managed_cfg_t *cfg, size_t cfg_size)
 {
-    if (!cfg) return;
-    memset(cfg, 0, sizeof(*cfg));
-    cfg->struct_size = (uint32_t)sizeof(*cfg);
+    if (!cfg || cfg_size < sizeof(uint32_t)) return;
+    size_t n = cfg_size < sizeof(*cfg) ? cfg_size : sizeof(*cfg);
+    memset(cfg, 0, n);
+    uint32_t stamp = (uint32_t)n;
+    memcpy(&cfg->struct_size, &stamp, sizeof(stamp));
 }
 
 static void wwm_free_all(moq_wasm_wt_managed_t *m)
@@ -526,7 +528,14 @@ moq_result_t moq_wasm_wt_managed_create(const moq_wasm_wt_managed_cfg_t *cfg, mo
 {
     if (!out) return MOQ_ERR_INVAL;
     *out = NULL;
-    if (!cfg || cfg->struct_size < sizeof(uint32_t) || !cfg->alloc || !cfg->alloc->alloc ||
+    if (!cfg) return MOQ_ERR_INVAL;
+    /* Every field read below is in the first release's layout; a caller's
+     * object that does not reach its end is refused before any of them is
+     * read. */
+    uint32_t size;
+    memcpy(&size, cfg, sizeof(size));
+    if (size < MOQ_WASM_WT_MANAGED_CFG_V0_SIZE) return MOQ_ERR_INVAL;
+    if (!cfg->alloc || !cfg->alloc->alloc ||
         !cfg->alloc->realloc || !cfg->alloc->free || !cfg->host || !cfg->host[0] ||
         cfg->port < 1 || cfg->port > 65535 || !cfg->wt_protocols || !cfg->wt_protocols[0] || !cfg->on_pump)
         return MOQ_ERR_INVAL;

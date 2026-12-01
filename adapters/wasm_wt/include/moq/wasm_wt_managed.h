@@ -88,11 +88,22 @@ typedef struct moq_wasm_wt_managed_cfg {
     void              *app_deadline_ctx;
 } moq_wasm_wt_managed_cfg_t;
 
-MOQ_API void moq_wasm_wt_managed_cfg_init(moq_wasm_wt_managed_cfg_t *cfg);
+/* The first release's layout: everything through app_deadline_ctx. Fields
+ * appended later are read only when struct_size covers them; this floor never
+ * moves. */
+#define MOQ_WASM_WT_MANAGED_CFG_V0_SIZE \
+    (offsetof(moq_wasm_wt_managed_cfg_t, app_deadline_ctx) + sizeof(void *))
+
+/* Clears and stamps min(cfg_size, sizeof(*cfg)) bytes; writes nothing when
+ * cfg_size cannot hold struct_size. Pass sizeof(*cfg), as the macro does. */
+MOQ_API void moq_wasm_wt_managed_cfg_init_sized(moq_wasm_wt_managed_cfg_t *cfg, size_t cfg_size);
+#define moq_wasm_wt_managed_cfg_init(cfg) \
+    moq_wasm_wt_managed_cfg_init_sized((cfg), sizeof(*(cfg)))
 
 /* Validates, copies what it needs, and starts the WebTransport connection
- * (asynchronous). MOQ_ERR_INVAL for a bad cfg, MOQ_ERR_UNSUPPORTED when the
- * browser has no WebTransport. */
+ * (asynchronous). MOQ_ERR_INVAL for a NULL argument, a struct_size below
+ * MOQ_WASM_WT_MANAGED_CFG_V0_SIZE (nothing past struct_size is read then) or
+ * a bad field; MOQ_ERR_UNSUPPORTED when the browser has no WebTransport. */
 MOQ_API moq_result_t moq_wasm_wt_managed_create(const moq_wasm_wt_managed_cfg_t *cfg,
                                                 moq_wasm_wt_managed_t **out);
 

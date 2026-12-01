@@ -509,6 +509,56 @@ static void test_stale_and_late_results(void)
     moq_wasm_wt_managed_destroy(m);
 }
 
+/* -- Configuration size ------------------------------------------------ */
+
+/* A caller object shorter than the first release's layout is refused, and
+ * nothing past its struct_size is read (a 4-byte object under ASan); the
+ * exact first-release size is accepted. The sized initializer writes
+ * min(cfg_size, sizeof) bytes and nothing below struct_size's own size. */
+static void test_cfg_size(void)
+{
+    fake_reset();
+    moq_wasm_wt_managed_t *m = NULL;
+    uint32_t four = 4;
+    uint8_t *tiny = malloc(sizeof(four));
+    memcpy(tiny, &four, sizeof(four));
+    MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_managed_create((const moq_wasm_wt_managed_cfg_t *)(void *)tiny, &m),
+                          MOQ_ERR_INVAL);
+    MOQ_TEST_CHECK(m == NULL);
+    free(tiny);
+
+    moq_wasm_wt_managed_cfg_t cfg;
+    moq_wasm_wt_managed_cfg_init(&cfg);
+    MOQ_TEST_CHECK_EQ_SIZE(cfg.struct_size, sizeof(cfg));
+    cfg.alloc = &k_alloc;
+    cfg.host = "relay.test";
+    cfg.port = 4433;
+    cfg.wt_protocols = "moqt-18";
+    cfg.on_pump = on_pump;
+    cfg.struct_size = (uint32_t)MOQ_WASM_WT_MANAGED_CFG_V0_SIZE - 1;
+    MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_managed_create(&cfg, &m), MOQ_ERR_INVAL);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_CONNECT), 0);
+    cfg.struct_size = (uint32_t)MOQ_WASM_WT_MANAGED_CFG_V0_SIZE;
+    MOQ_TEST_CHECK_EQ_INT(moq_wasm_wt_managed_create(&cfg, &m), MOQ_OK);
+    MOQ_TEST_CHECK_EQ_INT(count(EV_CONNECT), 1);
+    moq_wasm_wt_managed_destroy(m);
+
+    uint8_t buf[sizeof(moq_wasm_wt_managed_cfg_t) + 8];
+    static const size_t sizes[] = { 3, 4, 9, sizeof(moq_wasm_wt_managed_cfg_t),
+                                    sizeof(moq_wasm_wt_managed_cfg_t) + 8 };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        memset(buf, 0xA5, sizeof(buf));
+        moq_wasm_wt_managed_cfg_init_sized((moq_wasm_wt_managed_cfg_t *)(void *)buf, sizes[i]);
+        size_t written = sizes[i] < 4 ? 0 : (sizes[i] < sizeof(cfg) ? sizes[i] : sizeof(cfg));
+        uint32_t stamp;
+        memcpy(&stamp, buf, sizeof(stamp));
+        if (written) MOQ_TEST_CHECK_EQ_SIZE(stamp, written);
+        else MOQ_TEST_CHECK_EQ_HEX(stamp, 0xA5A5A5A5u);
+        for (size_t b = 4; b < sizeof(buf); b++)
+            if (buf[b] != (b < written ? 0x00 : 0xA5)) { MOQ_TEST_CHECK(!"byte"); break; }
+    }
+}
+
 int main(void)
 {
     test_negotiation_refused();
@@ -522,6 +572,7 @@ int main(void)
     test_creation_bounded();
     test_refusal_not_retryable();
     test_stale_and_late_results();
+    test_cfg_size();
     MOQ_TEST_PASS("wasm_wt_facade");
     return failures ? 1 : 0;
 }
