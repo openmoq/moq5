@@ -403,8 +403,10 @@ What a one-threaded, non-blocking host changes:
   not done 10 s after its first call fails the session (a transport failure;
   the session is closed with INTERNAL_ERROR), as does a refusal that is not
   about credit. A stream that arrives after it is no longer wanted is reset.
-- Peer streams are redelivered under the bridge's `WOULD_BLOCK` and
+- Received bytes, on streams the peer opened and on the peer's half of streams
+  the page opened alike, are redelivered under the bridge's `WOULD_BLOCK` and
   `INPUT_NOT_CONSUMED` contract by waiting until `moq_transport_bridge_stream_has_pending`
   clears; writes are queued in JavaScript per stream and never block the bridge.
+  A stream's record is dropped once both of its halves have ended.
 - `moq_endpoint_drain` is unsupported (the facade cannot see the browser's
   outbound queues).

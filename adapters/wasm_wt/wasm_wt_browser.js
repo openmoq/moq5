@@ -51,9 +51,13 @@ mergeInto(LibraryManager.library, {
       } finally { M._moq_wasm_wt_free(p); }
     }
 
+    // Reads a peer stream, or the peer's half of a bidirectional one, into
+    // libmoq. Every stream's reads go through deliver, so a stream we opened
+    // pauses under backpressure exactly like one the peer opened.
     async function readLoop(id, readable, kind) {
+      var e = c.streams[id];
       var r = readable.getReader();
-      c.streams[id].r = r;
+      e.r = r;
       try {
         for (;;) {
           var res = await r.read();
@@ -61,10 +65,21 @@ mergeInto(LibraryManager.library, {
           if (res.done) { await deliver(id, kind, new Uint8Array(0), true); return; }
           await deliver(id, kind, res.value, false);
         }
-      } catch (e) {
-        if (!c.dead) M._moq_wasm_wt_on_stream_reset(m, id, errCode(e));
+      } catch (err) {
+        if (!c.dead) M._moq_wasm_wt_on_stream_reset(m, id, errCode(err));
+      } finally {
+        e.readDone = true;
+        c.retire(id);
       }
     }
+    c.readLoop = readLoop;
+
+    // A stream's record is dropped once both of its halves have ended (a
+    // missing half counts as ended), so the registry holds only live streams.
+    c.retire = function (id) {
+      var e = c.streams[id];
+      if (e && e.readDone && e.writeDone) delete c.streams[id];
+    };
 
     async function acceptLoop(readable, kind) {
       var r = readable.getReader();
@@ -73,7 +88,7 @@ mergeInto(LibraryManager.library, {
           var res = await r.read();
           if (res.done || c.dead) return;
           var id = c.nextId++;
-          var e = { w: null, r: null, chain: Promise.resolve() };
+          var e = { w: null, r: null, chain: Promise.resolve(), readDone: false, writeDone: !kind };
           c.streams[id] = e;
           if (kind) { e.w = res.value.writable.getWriter(); readLoop(id, res.value.readable, 1); }
           else readLoop(id, res.value, 0);
@@ -148,7 +163,8 @@ mergeInto(LibraryManager.library, {
     var create = bidi ? c.wt.createBidirectionalStream(options) : c.wt.createUnidirectionalStream(options);
     create.then(function (s) {
       if (c.dead) { dispose(s); return; }
-      var e = { w: (bidi ? s.writable : s).getWriter(), r: null, chain: Promise.resolve() };
+      var e = { w: (bidi ? s.writable : s).getWriter(), r: null, chain: Promise.resolve(),
+                readDone: !bidi, writeDone: false };
       c.streams[id] = e;
       if (!Module._moq_wasm_wt_on_stream_created(m, id, bidi)) {
         delete c.streams[id];
@@ -156,26 +172,7 @@ mergeInto(LibraryManager.library, {
         dispose(s);
         return;
       }
-      if (!bidi) return;
-      // The peer's half of a bidirectional stream we opened.
-      (async function () {
-        var r = s.readable.getReader();
-        e.r = r;
-        try {
-          for (;;) {
-            var res = await r.read();
-            if (c.dead) return;
-            var u8 = res.done ? new Uint8Array(0) : res.value;
-            var p = Module._moq_wasm_wt_alloc(u8.length);
-            HEAPU8.set(u8, p);
-            Module._moq_wasm_wt_on_stream_bytes(m, id, 1, p, u8.length, res.done ? 1 : 0);
-            Module._moq_wasm_wt_free(p);
-            if (res.done) return;
-          }
-        } catch (err) {
-          if (!c.dead) Module._moq_wasm_wt_on_stream_reset(m, id, (err && err.streamErrorCode) | 0);
-        }
-      })();
+      if (bidi) c.readLoop(id, s.readable, 1);   // the peer's half
     }, function (err) {
       if (c.dead) return;
       var name = err && err.name;
@@ -192,11 +189,12 @@ mergeInto(LibraryManager.library, {
     var e = c && c.streams[id];
     if (!e) return;
     var data = HEAPU8.slice(p, p + len);
+    var ended = function () { e.writeDone = true; c.retire(id); };
     e.chain = e.chain.then(async function () {
       if (!e.w) return;
       if (len) await e.w.write(data);
-      if (fin) await e.w.close();
-    }).catch(function () { /* a failed stream is reported through its reader or the close */ });
+      if (fin) { await e.w.close(); ended(); }
+    }).catch(ended);   // a failed stream is reported through its reader or the close
   },
 
   moq_wasm_wt_js_reset: function (m, id, code) {
@@ -206,9 +204,10 @@ mergeInto(LibraryManager.library, {
     // The stream error code travels only in a WebTransportError: any other
     // abort reason resets with code 0 (W3C WebTransport, send stream abort).
     var reason = new WebTransportError('', { source: 'stream', streamErrorCode: code >>> 0 });
+    var ended = function () { e.writeDone = true; c.retire(id); };
     // Resetting discards queued writes: abort now when the stream exists.
-    if (e.w) e.w.abort(reason).catch(function () {});
-    else e.chain = e.chain.then(function () { if (e.w) return e.w.abort(reason); });
+    if (e.w) e.w.abort(reason).then(ended, ended);
+    else e.chain = e.chain.then(function () { if (e.w) return e.w.abort(reason); }).then(ended, ended);
   },
 
   moq_wasm_wt_js_stop: function (m, id, code) {
