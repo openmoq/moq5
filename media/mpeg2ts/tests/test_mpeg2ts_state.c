@@ -1344,6 +1344,38 @@ static void test_receiver_join_grace(void)
     free(rx);
 }
 
+/* MOQ_MPEG2TS_OBJ_JOIN_NOW: a joinable mid-Group head starts the receiver at
+ * once; without JOINABLE the flag changes nothing, and once started it no
+ * longer shortens a hole's wait. Window 300 ms. */
+static void test_receiver_join_now(void)
+{
+    uint8_t good[188];
+    tb_pkt_t p = { .pid = 0x101 };
+    tb_packet(good, &p);
+    moq_bytes_t G = B(good, 188);
+    const uint32_t J = MOQ_MPEG2TS_OBJ_JOINABLE, N = MOQ_MPEG2TS_OBJ_JOIN_NOW;
+    const uint64_t W = 300000;
+    moq_mpeg2ts_reorder_slot_t slots[4];
+    moq_mpeg2ts_delivery_t d;
+
+    moq_mpeg2ts_receiver_t *rx = new_rx(MOQ_MPEG2TS_PID_AUTO, slots, 4, W);
+    CHECK(moq_mpeg2ts_receiver_offer(rx, 1000, 7, 12, J | N, G, NULL) == MOQ_OK);
+    CHECK(moq_mpeg2ts_receiver_next_deadline_us(rx) == 1000);
+    CHECK(moq_mpeg2ts_receiver_poll(rx, 1000, &d, sizeof(d)) == MOQ_OK);
+    CHECK(d.group == 7 && d.object == 12 && d.result.joined_mid_group && !d.result.gap);
+    /* Started: a hole waits the window again. */
+    CHECK(moq_mpeg2ts_receiver_offer(rx, 2000, 7, 14, J | N, G, NULL) == MOQ_OK);
+    CHECK(moq_mpeg2ts_receiver_next_deadline_us(rx) == 2000 + W);
+    CHECK(moq_mpeg2ts_receiver_poll(rx, 2000, &d, sizeof(d)) == MOQ_DONE);
+    free(rx);
+
+    /* Without JOINABLE: the whole window, as before. */
+    rx = new_rx(MOQ_MPEG2TS_PID_AUTO, slots, 4, W);
+    CHECK(moq_mpeg2ts_receiver_offer(rx, 1000, 7, 12, N, G, NULL) == MOQ_OK);
+    CHECK(moq_mpeg2ts_receiver_next_deadline_us(rx) == 1000 + W);
+    free(rx);
+}
+
 /* -- Packetizer --------------------------------------------------------------- */
 
 typedef struct emitted {
@@ -2308,6 +2340,7 @@ int main(void)
     test_receiver_group_end();
     test_receiver_reorder();
     test_receiver_join_grace();
+    test_receiver_join_now();
     test_packetizer_lead_in();
     test_packetizer_rai_before_pes();
     test_switch_renditions();

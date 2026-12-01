@@ -1216,7 +1216,14 @@ PIN_AT(moq_media_receiver_cfg_t, _reserved_auth,
        128, 92 - ABI_RECEIVER_ENUM_SHIFT, 100);
 PIN_AT(moq_media_receiver_cfg_t, max_fetches_per_track,
        132, 96 - ABI_RECEIVER_ENUM_SHIFT, 104);
-PIN_SIZE(moq_media_receiver_cfg_t, 136, 100 - ABI_RECEIVER_ENUM_SHIFT, 112);
+/* The join-now switch starts at the complete sizeof through
+ * max_fetches_per_track (136 LP64, 100 i386, 112 ARM), aligned as uint64_t. */
+PIN_THROUGH(moq_media_receiver_cfg_t, max_fetches_per_track,
+            136, 100 - ABI_RECEIVER_ENUM_SHIFT, 112, 8, 4, 8);
+PIN_AFTER(moq_media_receiver_cfg_t, max_fetches_per_track, mpeg2ts_join_now);
+PIN_AT(moq_media_receiver_cfg_t, mpeg2ts_join_now,
+       136, 100 - ABI_RECEIVER_ENUM_SHIFT, 112);
+PIN_SIZE(moq_media_receiver_cfg_t, 144, 104 - ABI_RECEIVER_ENUM_SHIFT, 120);
 /* A standalone fetch's range: four uint64_t after struct_size (4-aligned on
  * i386), then the priority pair; the v0 floor ends at subscriber_priority. */
 PIN_AT(moq_media_fetch_cfg_t, start_group, 8, 4, 8);

@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: 8383e288537e
+// libmoq commit: dddd22f78e56 (native headers modified in the worktree)
 // SDK: libmoq-service.pc Requires: libmoq
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -1584,10 +1584,11 @@ pub struct moq_media_receiver_cfg {
     pub _reserved_auth: [u8; 4usize],
     #[doc = " Appended: how many standalone fetches of one track\n (moq_media_receiver_fetch_track) may be open at once, counted from\n MOQ_MEDIA_TRACK_FETCH_CREATED until the fetch's\n MOQ_MEDIA_TRACK_FETCH_TERMINAL is polled; past it fetch_track returns\n MOQ_ERR_CAPACITY. 0 = 4. Read only when struct_size covers the whole\n field."]
     pub max_fetches_per_track: u32,
+    pub mpeg2ts_join_now: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of moq_media_receiver_cfg"][::std::mem::size_of::<moq_media_receiver_cfg>() - 136usize];
+    ["Size of moq_media_receiver_cfg"][::std::mem::size_of::<moq_media_receiver_cfg>() - 144usize];
     ["Alignment of moq_media_receiver_cfg"]
         [::std::mem::align_of::<moq_media_receiver_cfg>() - 8usize];
     ["Offset of field: moq_media_receiver_cfg::struct_size"]
@@ -1632,6 +1633,8 @@ const _: () = {
         [::std::mem::offset_of!(moq_media_receiver_cfg, _reserved_auth) - 128usize];
     ["Offset of field: moq_media_receiver_cfg::max_fetches_per_track"]
         [::std::mem::offset_of!(moq_media_receiver_cfg, max_fetches_per_track) - 132usize];
+    ["Offset of field: moq_media_receiver_cfg::mpeg2ts_join_now"]
+        [::std::mem::offset_of!(moq_media_receiver_cfg, mpeg2ts_join_now) - 136usize];
 };
 impl Default for moq_media_receiver_cfg {
     fn default() -> Self {

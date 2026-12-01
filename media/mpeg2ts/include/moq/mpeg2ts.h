@@ -609,6 +609,11 @@ MOQ_API moq_result_t moq_mpeg2ts_inspect_object(
  * window shorter than the grace bounds it. */
 #define MOQ_MPEG2TS_OBJ_JOINABLE            (1u << 2)
 #define MOQ_MPEG2TS_JOIN_GRACE_US           50000u
+/* With MOQ_MPEG2TS_OBJ_JOINABLE: the Object may start the receiver at once,
+ * without the join grace, for a caller that does not need a reordered
+ * first pair put back in order. Ignored without JOINABLE and once the
+ * receiver has started. */
+#define MOQ_MPEG2TS_OBJ_JOIN_NOW            (1u << 3)
 
 /* One held Object of the receiver's reorder window (frozen layout). The
  * caller provides an array of these and never touches its contents. */

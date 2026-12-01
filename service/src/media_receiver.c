@@ -258,6 +258,11 @@ _Static_assert(offsetof(moq_media_receiver_cfg_t, max_fetches_per_track) >=
                  sizeof(void *) + _Alignof(moq_media_receiver_cfg_t) - 1u) &
                 ~((size_t)_Alignof(moq_media_receiver_cfg_t) - 1u)),
                "max_fetches_per_track must follow the complete resource_auth allocation");
+_Static_assert(offsetof(moq_media_receiver_cfg_t, mpeg2ts_join_now) >=
+               ((offsetof(moq_media_receiver_cfg_t, max_fetches_per_track) +
+                 sizeof(uint32_t) + _Alignof(moq_media_receiver_cfg_t) - 1u) &
+                ~((size_t)_Alignof(moq_media_receiver_cfg_t) - 1u)),
+               "mpeg2ts_join_now must follow the complete max_fetches_per_track allocation");
 _Static_assert(offsetof(moq_media_receiver_track_subscribe_cfg_t, location) >=
                offsetof(moq_media_receiver_track_subscribe_cfg_t,
                         mpeg2ts_program_number) + sizeof(uint32_t),
@@ -874,6 +879,7 @@ struct moq_media_receiver {
      * endpoint's next_deadline_us query. */
     uint32_t         ts_slots;
     uint64_t         ts_window_us;
+    bool             ts_join_now;
     bool             ts_strip_prefix;
     bool             ts_join_psi;
     uint64_t         ts_deadline_us;
@@ -6385,7 +6391,10 @@ static void receiver_on_ts_object(moq_media_receiver_t *r,
     moq_bytes_t pl = { so->payload ? moq_rcbuf_data(so->payload) : NULL,
                        so->payload ? moq_rcbuf_len(so->payload) : 0 };
     uint32_t flags = so->end_of_group ? MOQ_MPEG2TS_OBJ_SUBGROUP_ENDS_GROUP : 0u;
-    if (t->ts_rejoin && !ts->released_any) flags |= MOQ_MPEG2TS_OBJ_JOINABLE;
+    if (t->ts_rejoin && !ts->released_any) {
+        flags |= MOQ_MPEG2TS_OBJ_JOINABLE;
+        if (r->ts_join_now) flags |= MOQ_MPEG2TS_OBJ_JOIN_NOW;
+    }
     moq_result_t rc = moq_mpeg2ts_receiver_offer(&ts->rx, now_us,
                                                  so->group_id, so->object_id,
                                                  flags, pl, h);
@@ -9532,6 +9541,7 @@ static void receiver_cfg_read(const moq_media_receiver_cfg_t *in,
     RCFG_COPY(mpeg2ts_join_psi);
     RCFG_COPY(resource_auth);
     RCFG_COPY(max_fetches_per_track);
+    RCFG_COPY(mpeg2ts_join_now);
 #undef RCFG_COPY
     {
         const size_t end = offsetof(moq_media_receiver_cfg_t,
@@ -9860,6 +9870,7 @@ static moq_result_t receiver_new(moq_endpoint_t *ep, bool owns,
     r->ts_window_us = cfg->mpeg2ts_reorder_window_us
                           ? cfg->mpeg2ts_reorder_window_us
                           : RECEIVER_DEFAULT_TS_WINDOW_US;
+    r->ts_join_now = cfg->mpeg2ts_join_now;
     r->ts_strip_prefix = cfg->mpeg2ts_strip_prefix;
     r->ts_join_psi = cfg->mpeg2ts_join_psi;
     r->max_fetches_per_track = cfg->max_fetches_per_track
