@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: f873dffde8fe (native headers modified in the worktree)
+// libmoq commit: 8383e288537e
 // SDK: libmoq-service.pc Requires: libmoq
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -88,6 +88,8 @@ pub const MOQ_TRANSPORT_BACKEND_MSQUIC: moq_transport_backend = 4;
 pub const MOQ_TRANSPORT_BACKEND_WTQUIC_NETWORK: moq_transport_backend = 5;
 #[doc = " WEBTRANSPORT only, when compiled in\n(moq_wtquic_msquic_managed, lane pump\nAPI; cross-platform wherever wtquic's\nMsQuic component builds; client-only,\nowns its coordinator + doorbell\nthreads). Full multi-version\nWT-Protocol negotiation, so AUTO/LIST\noffers work. Explicit opt-in only:\nAUTO never resolves here. RAW_QUIC is\nrejected with MOQ_ERR_UNSUPPORTED.\nSame TLS caveat as MSQUIC/\nWTQUIC_NETWORK: requires sni == URL\nhost and no custom ca_file (system\ntrust or insecure_skip_verify only)\n-- rejected with MOQ_ERR_UNSUPPORTED\nat connect. Distinct from\nBACKEND_MSQUIC (direct raw QUIC over\nMsQuic) and BACKEND_WTQUIC_NETWORK\n(WebTransport over Network.framework).\nThe reserved CLI spelling is\n\"wtquic-msquic\" (never bare\n\"wtquic\"). Else MOQ_ERR_UNSUPPORTED."]
 pub const MOQ_TRANSPORT_BACKEND_WTQUIC_MSQUIC: moq_transport_backend = 6;
+#[doc = " WEBTRANSPORT only, when compiled in\n(moq_wasm_wt_managed, built with\nEmscripten): the browser's own\nWebTransport API on the page's one\nthread. AUTO WEBTRANSPORT resolves\nhere in a build with no pico_wt.\nNo network thread, so connect()\nreturns before the connection is up\nand wait() is MOQ_ERR_UNSUPPORTED.\nTLS is the browser's: an insecure\nmode, a ca_file, a certificate\ncallback or an SNI override are\nMOQ_ERR_UNSUPPORTED. RAW_QUIC is\nMOQ_ERR_UNSUPPORTED."]
+pub const MOQ_TRANSPORT_BACKEND_BROWSER: moq_transport_backend = 7;
 pub type moq_transport_backend = ::std::os::raw::c_uint;
 pub use self::moq_transport_backend as moq_transport_backend_t;
 #[doc = " offer the legacy defaults; see preferred_version"]
