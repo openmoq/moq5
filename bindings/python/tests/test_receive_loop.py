@@ -36,6 +36,8 @@ BUDGET = "fixture wait budget exhausted: the loop never settled"
 DESC = {"name": b"video", "packaging_text": b"cmaf", "media_type": 1, "packaging": 2,
         "timescale": 90000, "transport_version": 16, "is_live": True}
 AUDIO = {**DESC, "name": b"audio", "packaging_text": b"loc", "media_type": 2, "packaging": 1}
+LOCMAF_VIDEO = {**DESC, "name": b"locmaf", "packaging_text": b"locmaf", "packaging": 4}
+TIMELINE = {**DESC, "name": b"sap", "packaging_text": b"eventtimeline", "media_type": 0, "packaging": 0}
 FRAGMENT = bytes(range(64))
 SAMPLES = ((3000, 17, 0x02000000, -1500), (3000, 21, 0, 0), (1, 2**32 - 1, 0x00010000, 2**31 - 1))
 CMAF = {"packaging": 2, "status": 0, "end_of_group": False, "datagram": False, "keyframe": True,
@@ -401,6 +403,21 @@ class ReceiveLoopIntegrationTests(unittest.TestCase):
                           ("subscribe", 1, int(moq5.StartMode.CURRENT), False, 0)])
         self.assertEqual((r["objects"], r["drained"]), (2, True))
         self.assertEqual(self.decoded[1], ("raw", b"audio", b""), "the zero-byte NORMAL RAW object reached the raw handler")
+
+    def test_locmaf_track_is_subscribed_and_its_rebuilt_chunks_reach_the_cmaf_handler(self):
+        t, a = self.track(TIMELINE), self.track(LOCMAF_VIDEO)
+        self.event(K.ADDED, t)
+        self.event(K.ADDED, a)
+        self.push(a, CMAF)
+        self.at("track_empty", 1, lambda: _native._test_receiver_state(True, False, 0))
+        r = self.run_loop()
+        # the fixture numbers handles in creation order: timeline 0, LOCMAF 1
+        self.assertEqual(_native._test_subscriptions(),
+                         [("subscribe", 1, int(moq5.StartMode.CURRENT), False, 0)],
+                         "the LOCMAF track subscribed by its description's packaging; the timeline track not")
+        self.assertEqual((r["events"], r["objects"], r["drained"]), (2, 1, True))
+        self.assertEqual(self.decoded, [("cmaf", b"locmaf", FRAGMENT, 8, 40, tuple(moq5.CmafSample(*s) for s in SAMPLES))],
+                         "the rebuilt chunk reached the CMAF handler")
 
     def test_subscribe_closed_while_terminal_still_drains_retained_items(self):
         a = self.track()

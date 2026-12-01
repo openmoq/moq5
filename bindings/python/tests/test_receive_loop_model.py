@@ -46,6 +46,13 @@ class TrackEventKind(IntEnum):
 class Packaging(IntEnum):
     RAW = 1
     CMAF = 2
+    LOCMAF = 4
+
+
+# A description's structured packaging for its catalog text; anything else
+# (a timeline, an undecodable track) derives none and reads None, as the
+# bridge reports it.
+PACKAGING_OF = {b"loc": Packaging.RAW, b"cmaf": Packaging.CMAF, b"locmaf": Packaging.LOCMAF}
 
 
 class MoqError(RuntimeError):
@@ -56,7 +63,8 @@ class MoqError(RuntimeError):
 
 class Track:
     def __init__(self, name, packaging_text=b"cmaf"):
-        self.description = SimpleNamespace(packaging_text=packaging_text, vod=None, name=name)
+        self.description = SimpleNamespace(packaging_text=packaging_text, packaging=PACKAGING_OF.get(packaging_text),
+                                           vod=None, name=name)
 
     def __repr__(self):
         return f"Track({self.description.name!r})"
@@ -65,7 +73,8 @@ class Track:
 def ev(kind, track=None, vod=None):
     desc = None
     if track is not None:
-        desc = SimpleNamespace(packaging_text=track.description.packaging_text, vod=vod, name=track.description.name)
+        desc = SimpleNamespace(packaging_text=track.description.packaging_text, packaging=track.description.packaging,
+                               vod=vod, name=track.description.name)
     return SimpleNamespace(kind=kind, track=track, description=desc)
 
 
@@ -310,6 +319,17 @@ class ReceiveLoopModelTests(unittest.TestCase):
         rx = ModelReceiver(events=[ev(TrackEventKind.ADDED, v)], objects=[obj(v, packaging=Packaging.RAW, payload=b"")], terminal=True)
         self.run_loop(rx)
         self.assertEqual(self.decoded, [("raw", b"")]); self.assertEqual(self.statuses, [])
+
+    def test_n_locmaf_tracks_are_subscribed_and_their_objects_reach_the_cmaf_decoder(self):
+        # A LOCMAF track's Objects arrive rebuilt as CMAF chunks; a timeline
+        # track (no structured packaging) is still not subscribed.
+        v, a, t = Track(b"video", packaging_text=b"locmaf"), Track(b"audio", packaging_text=b"locmaf"), Track(b"sap", packaging_text=b"eventtimeline")
+        rx = ModelReceiver(events=[ev(TrackEventKind.ADDED, t), ev(TrackEventKind.ADDED, v), ev(TrackEventKind.ADDED, a)],
+                           objects=[obj(v, fragment=b"v-chunk"), obj(a, fragment=b"a-chunk")], terminal=True)
+        r = self.run_loop(rx)
+        self.assertEqual(rx.subscribed, [v, a], "both LOCMAF tracks subscribed, the timeline track not")
+        self.assertEqual(self.decoded, [("cmaf", b"v-chunk"), ("cmaf", b"a-chunk")], "rebuilt chunks go to the CMAF decoder")
+        self.assertEqual((r["objects"], r["drained"]), (2, True))
 
     def test_j_arrival_during_wait_is_pinned_to_the_native_return(self):
         v = Track(b"video")

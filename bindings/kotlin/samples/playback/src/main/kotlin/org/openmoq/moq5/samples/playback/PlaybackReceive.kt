@@ -7,7 +7,6 @@ import org.openmoq.moq5.MediaOffsetMicros
 import org.openmoq.moq5.MediaPayload
 import org.openmoq.moq5.MediaType
 import org.openmoq.moq5.ObjectStatus
-import org.openmoq.moq5.PackagingKind
 import org.openmoq.moq5.TrackDescription
 import org.openmoq.moq5.UnixMicros
 
@@ -75,7 +74,7 @@ internal fun <T : Any> selectPlayback(candidates: List<PlaybackCandidate<T>>): P
     for (candidate in videos) {
         val v = format(candidate) as? FormatOutcome.Video ?: continue
         if (audios.isEmpty()) return PlaybackSelected(candidate.handle, v, null, null)
-        val a = audioFormats.firstOrNull { it.second.packaging == v.packaging } ?: continue
+        val a = audioFormats.firstOrNull { it.second.packaging.deliversCmaf == v.packaging.deliversCmaf } ?: continue
         return PlaybackSelected(candidate.handle, v, a.first, a.second)
     }
     throw PlaybackRenderRefused(NO_SUPPORTED_SELECTION)
@@ -92,7 +91,9 @@ internal class PlaybackReceiveMedia(
 ) {
     init {
         require(maxPayloadBytes > 0 && maxSamples > 0)
-        require(audio == null || audio.packaging == video.packaging) { "mixed RAW/CMAF timing needs an explicit timeline mapping" }
+        require(audio == null || audio.packaging.deliversCmaf == video.packaging.deliversCmaf) {
+            "mixed RAW/CMAF timing needs an explicit timeline mapping"
+        }
     }
     private val clock = PlaybackClock()
 
@@ -106,7 +107,7 @@ internal class PlaybackReceiveMedia(
             PlaybackLane.Audio -> requireNotNull(audio) { "no selected audio track" }
         }
         if (status != ObjectStatus.Normal) return emptyList()
-        val raw = video.packaging == PackagingKind.Raw
+        val raw = !video.packaging.deliversCmaf
         when (payload) {
             is MediaPayload.Raw -> {
                 if (!raw) throw PlaybackRenderRefused("RAW payload on a CMAF track")

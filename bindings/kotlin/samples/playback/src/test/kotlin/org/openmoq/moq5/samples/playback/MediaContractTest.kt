@@ -333,6 +333,25 @@ class MediaContractTest {
         )
     }
 
+    @Test
+    fun aLocmafTrackTakesTheCmafFramingBecauseItsObjectsArriveAsCmafChunks() {
+        val video = assertIs<FormatOutcome.Video>(DecoderFormats.of(videoTrackFacts.copy(packaging = PackagingKind.Locmaf)))
+        assertEquals(FramingPolicy.StrictLengthPrefixed, video.framing, "the rebuilt chunk's samples are the container's framing, not LOC's")
+        assertEquals(PackagingKind.Locmaf, video.packaging, "the packaging it was decided from")
+        assertEquals(90_000u, video.timescale, "the track's own tick rate, carried to the split")
+        val audio = assertIs<FormatOutcome.Audio>(DecoderFormats.of(audioTrackFacts.copy(packaging = PackagingKind.Locmaf)))
+        assertEquals(PackagingKind.Locmaf, audio.packaging)
+        assertEquals(44_100u, audio.timescale)
+    }
+
+    @Test
+    fun aLocmafTrackWithNoTimescaleIsRefusedLikeCmaf() {
+        assertIs<FormatOutcome.Unsupported>(
+            DecoderFormats.of(videoTrackFacts.copy(packaging = PackagingKind.Locmaf, timescale = 0u)),
+            "a rebuilt chunk's sample table cannot be converted without a tick rate either",
+        )
+    }
+
     // ---- a: the access unit, over a declared format -------------------------
 
     @Test

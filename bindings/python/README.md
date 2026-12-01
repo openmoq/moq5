@@ -462,16 +462,17 @@ SAP and media-timeline queues are not exposed here and are not covered.
 
 `examples/receive_loop.py` is a handler-driven loop over this surface: it
 drains every track event and every media object through the same handlers,
-subscribes cmaf/loc tracks as they are added, blocks on `wait()` only when
-nothing is queued, and distinguishes transport drain, a requested
-interruption, and finite broadcast completion. Completion is the loop's own
-policy over what the facade observes (MSF-01 section 11.3): every wanted
-track reached TRACK_ENDED (which includes rejection) and either every wanted
-track's description became non-live WITH a track duration, or the catalog
-latched isComplete with every wanted track removed. It is not proof of the
-publisher's wire sequence. A finite receiver campaign against our own relay on
-loopback has been run, with an independent C publisher and declared synthetic
-RAW/LOC payloads; acceptance against real media has not been run.
+subscribes LOC, CMAF and LOCMAF tracks as they are added (by
+`description.packaging`; a LOCMAF track's objects arrive as CMAF), blocks on
+`wait()` only when nothing is queued, and distinguishes transport drain, a
+requested interruption, and finite broadcast completion. Completion is the
+loop's own policy over what the facade observes (MSF-01 section 11.3): every
+wanted track reached TRACK_ENDED (which includes rejection) and either every
+wanted track's description became non-live WITH a track duration, or the
+catalog latched isComplete with every wanted track removed. It is not proof of
+the publisher's wire sequence. A finite receiver campaign against our own
+relay on loopback has been run, with an independent C publisher and declared
+synthetic RAW/LOC payloads; acceptance against real media has not been run.
 
 The package requires a LibMoQ service SDK with the sized receiver/subscribe
 initializers, `moq_media_receiver_fill_track`, `moq_media_receiver_cancel_fill`, the metadata/terminal output

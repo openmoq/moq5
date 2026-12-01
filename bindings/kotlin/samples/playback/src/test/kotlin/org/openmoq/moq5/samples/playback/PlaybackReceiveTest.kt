@@ -83,6 +83,36 @@ class PlaybackReceiveTest {
         }
     }
 
+    @Test fun locmafAndCmafShareTheCmafTimingDomainButNotRaw() {
+        val video = Any(); val audio = Any()
+        val selected = requireNotNull(selectPlayback(listOf(
+            PlaybackCandidate(video, description(packaging = PackagingKind.Locmaf), true),
+            PlaybackCandidate(audio, description(true, PackagingKind.Cmaf), true),
+        )))
+        assertSame(video, selected.video); assertSame(audio, selected.audio)
+        assertEquals(PackagingKind.Locmaf, selected.videoFormat.packaging)
+        val (lv, _) = formats(PackagingKind.Locmaf); val (_, ca) = formats(PackagingKind.Cmaf); val (_, ra) = formats()
+        PlaybackReceiveMedia(lv, ca)
+        assertFailsWith<IllegalArgumentException> { PlaybackReceiveMedia(lv, ra) }
+        assertFailsWith<PlaybackRenderRefused> {
+            selectPlayback(listOf(PlaybackCandidate(Any(), description(packaging = PackagingKind.Locmaf), true),
+                PlaybackCandidate(Any(), description(true), true)))
+        }
+    }
+
+    @Test fun locmafObjectsMapAsCmafChunksWithTheContainersFraming() {
+        val (v, a) = formats(PackagingKind.Locmaf); val mapper = PlaybackReceiveMedia(v, a)
+        // A length-prefixed sample whose first NAL is one byte long: LOC-01 2.1.3
+        // would read its leading 00 00 00 01 as a start code and pass the bytes
+        // through; the container's framing splits it into two NALs.
+        val sample = byteArrayOf(0, 0, 0, 1, 0x09, 0, 0, 0, 2, 0x65, 42)
+        val result = mapper.map(PlaybackLane.Video, MediaPayload.Cmaf(MediaBytes(sample), ByteRange(0, sample.size), listOf(CmafSample(1u, sample.size.toUInt(), 0x02000000u, 0))),
+            ObjectStatus.Normal, true, MediaMicros(3000u), MediaMicros(3000u), MediaOffsetMicros(0), UnixMicros(ULong.MAX_VALUE))
+        assertContentEquals(byteArrayOf(0, 0, 0, 1, 0x09, 0, 0, 0, 1, 0x65, 42), result.single().unit.bytes)
+        assertEquals(3000L, result.single().logicalUs, "CMAF decode-order timing, not the capture clock")
+        assertFailsWith<PlaybackRenderRefused> { raw(mapper, PlaybackLane.Video, 1u) }
+    }
+
     @Test fun chooseFirstCompleteCompatiblePairNotAnUnplayableFirstVideo() {
         val raw = Any(); val video = Any(); val audio = Any()
         val selected = requireNotNull(selectPlayback(listOf(

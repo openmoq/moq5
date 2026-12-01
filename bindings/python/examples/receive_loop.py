@@ -30,7 +30,10 @@ def receive(rx, PollOutcome, TrackEventKind, WaitResult, Packaging, MoqError,
         state["events"] += 1
         if ev.kind is TrackEventKind.ADDED:
             desc = ev.description
-            if desc.packaging_text in (b"cmaf", b"loc") and not state["terminal_seen"]:
+            # Media tracks whose Objects the handlers below take: LOC (RAW
+            # Objects), CMAF, and LOCMAF, whose Objects the service rebuilds
+            # and delivers as CMAF chunks.
+            if desc.packaging in (Packaging.RAW, Packaging.CMAF, Packaging.LOCMAF) and not state["terminal_seen"]:
                 try:
                     rx.subscribe(ev.track)
                     wanted.add(ev.track)

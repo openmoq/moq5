@@ -44,18 +44,33 @@ internal enum class VideoFraming {
 }
 
 /**
+ * Whether a track's objects arrive as CMAF chunks: a CMAF track's do, and so
+ * do a LOCMAF track's, which the service rebuilds as canonical CMAF
+ * (draft-einarsson-moq-locmaf-01) before they are delivered. Such an object's
+ * framing, sample table and timing are CMAF's whatever the catalog called the
+ * packaging.
+ */
+internal val PackagingKind.deliversCmaf: Boolean
+    get() =
+        when (this) {
+            PackagingKind.Cmaf, PackagingKind.Locmaf -> true
+            PackagingKind.Raw -> false
+        }
+
+/**
  * Where the framing answer comes from, which is the PACKAGING -- not a catalog
  * flag (there is none) and not a user guess.
  *
  * A CMAF fragment's samples are length-prefixed by the configuration record,
- * strictly: that is the container's contract. draft-ietf-moq-loc-01 2.1-2.1.4
- * admits BOTH carriages for a RAW/LOC payload and gives the disambiguation
- * rule itself (2.1.3): a leading four-byte value of 1 is the start code, not a
- * NAL length of one. So a RAW payload is disambiguated per object, by that
- * rule, and never by a syncword-style guess.
+ * strictly: that is the container's contract, and it holds for every track
+ * whose objects arrive as CMAF ([deliversCmaf]). draft-ietf-moq-loc-01
+ * 2.1-2.1.4 admits BOTH carriages for a RAW/LOC payload and gives the
+ * disambiguation rule itself (2.1.3): a leading four-byte value of 1 is the
+ * start code, not a NAL length of one. So a RAW payload is disambiguated per
+ * object, by that rule, and never by a syncword-style guess.
  */
 internal enum class FramingPolicy {
-    /** CMAF: always length-prefixed, width from the configuration record. */
+    /** CMAF and LOCMAF: always length-prefixed, width from the configuration record. */
     StrictLengthPrefixed,
 
     /** RAW/LOC: decided per payload by LOC-01 2.1.3. */
@@ -831,13 +846,13 @@ internal object DecoderFormats {
         val video = codec.startsWith("avc1.") || codec.startsWith("avc3.")
         val audio = codec.startsWith("mp4a.40.")
         if (!video && !audio) return FormatOutcome.Unsupported("this sample decodes AVC and AAC only, not " + codec)
-        if (packaging == PackagingKind.Cmaf && facts.timescale == 0u) {
+        if (packaging.deliversCmaf && facts.timescale == 0u) {
             return FormatOutcome.Unsupported("a CMAF sample table has no tick rate on this track")
         }
         val config = facts.codecConfig
             ?: return FormatOutcome.Unsupported("the track carries no codec configuration for " + codec)
         val framing =
-            if (packaging == PackagingKind.Cmaf) FramingPolicy.StrictLengthPrefixed else FramingPolicy.LocDisambiguated
+            if (packaging.deliversCmaf) FramingPolicy.StrictLengthPrefixed else FramingPolicy.LocDisambiguated
         if (video) {
             if (facts.mediaType == MediaType.Audio) return FormatOutcome.Unsupported("an AVC codec on an audio track")
             val avc = Avc.parseConfigOrNull(config)
