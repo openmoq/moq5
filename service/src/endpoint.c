@@ -2124,8 +2124,9 @@ static int           browser_vt_drain_state(void *f) { (void)f; return EP_DRAIN_
 static moq_result_t  browser_vt_stop(void *f) { return moq_wasm_wt_managed_stop((moq_wasm_wt_managed_t *)f); }
 static void          browser_vt_destroy(void *f) { moq_wasm_wt_managed_destroy((moq_wasm_wt_managed_t *)f); }
 static void          browser_vt_terminal(void *f, moq_endpoint_terminal_reason_t *r, uint64_t *d) {
-    /* The browser reports a rejected certificate or a refused CONNECT as one
-     * opaque failure: PROTOCOL when the facade has a code, else transport. */
+    /* A failure of the browser's session (a refused CONNECT, a rejected
+     * certificate, a failed negotiation) carries no MoQ code: TRANSPORT. A
+     * bridge or session failure carries its code: PROTOCOL. */
     moq_wasm_wt_managed_t *m = (moq_wasm_wt_managed_t *)f;
     ep_classify_generic(moq_wasm_wt_managed_is_fatal(m), moq_wasm_wt_managed_fatal_code(m),
         moq_wasm_wt_managed_is_closed(m), r, d);

@@ -10,25 +10,22 @@
 #include "../common/moq_adapter_binding.h"
 #include "../common/moq_alpn.h"
 #include "../common/moq_setup_tokens.h"
+#include "wasm_wt_js.h"
 
 #include <emscripten.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* -- Browser side (wasm_wt_browser.js) ------------------------------- */
-
-extern int  moq_wasm_wt_js_supported(void);
-extern void moq_wasm_wt_js_connect(moq_wasm_wt_managed_t *m, const char *url, const char *protocols);
-extern int  moq_wasm_wt_js_open_stream(moq_wasm_wt_managed_t *m, int bidi);
-extern void moq_wasm_wt_js_write(moq_wasm_wt_managed_t *m, int id, const uint8_t *p, int len, int fin);
-extern void moq_wasm_wt_js_reset(moq_wasm_wt_managed_t *m, int id, int code);
-extern void moq_wasm_wt_js_stop(moq_wasm_wt_managed_t *m, int id, int code);
-extern void moq_wasm_wt_js_datagram(moq_wasm_wt_managed_t *m, const uint8_t *p, int len);
-extern int  moq_wasm_wt_js_datagram_max(moq_wasm_wt_managed_t *m);
-extern void moq_wasm_wt_js_close(moq_wasm_wt_managed_t *m, int code);
-extern void moq_wasm_wt_js_schedule(moq_wasm_wt_managed_t *m, double delay_ms);
-extern void moq_wasm_wt_js_release(moq_wasm_wt_managed_t *m);
+/* WT_ALPN_ERROR: a failed application protocol negotiation
+ * (draft-ietf-webtrans-http3-15 sections 3.3 and 9.5). A page can end a
+ * session only with WT_CLOSE_SESSION, so the code travels there, as the
+ * pico_wt client sends it. */
+#define WWM_WT_ALPN_ERROR 0x0817b3ddu
+/* Session termination codes: NO_ERROR and INTERNAL_ERROR (draft-16
+ * section 3.4, draft-18 section 3.5, draft-22 section 12.2). */
+#define WWM_NO_ERROR       0x0u
+#define WWM_INTERNAL_ERROR 0x1u
 
 /* -- State ------------------------------------------------------------ */
 
@@ -68,6 +65,7 @@ struct moq_wasm_wt_managed {
     bool in_service;
     bool again;
     bool released;                      /* JS side told to forget this facade */
+    bool close_requested;               /* JS side asked to close the session */
     uint64_t fatal_code;
     uint64_t close_code;
 };
@@ -142,12 +140,25 @@ static moq_transport_result_t op_close(void *c, uint64_t code, const uint8_t *r,
 
 /* -- Pump cycle ---------------------------------------------------------- */
 
+/* Asks the browser to close the session, once. A session the browser or the
+ * peer already ended ignores it. */
+static void wwm_close(moq_wasm_wt_managed_t *m, uint32_t code)
+{
+    if (m->close_requested || m->released) return;
+    m->close_requested = true;
+    moq_wasm_wt_js_close(m, (int)code);
+}
+
 static void wwm_note_terminal(moq_wasm_wt_managed_t *m)
 {
     if (!m->bridge) return;
     if (!m->fatal && moq_transport_bridge_is_fatal(m->bridge)) {
         m->fatal = true;
         m->fatal_code = moq_transport_bridge_fatal_code(m->bridge);
+        /* A bridge that failed sends nothing more; the session must not stay
+         * open behind it. Its code is a session termination code. */
+        wwm_close(m, m->fatal_code <= UINT32_MAX ? (uint32_t)m->fatal_code
+                                                 : WWM_INTERNAL_ERROR);
     }
     if (!m->closed && moq_transport_bridge_is_closed(m->bridge)) {
         m->closed = true;
@@ -185,8 +196,12 @@ void moq_wasm_wt_managed_service(moq_wasm_wt_managed_t *m)
         if (m->bridge && !m->fatal && !m->closed) {
             if (moq_transport_bridge_service(m->bridge, now) < 0) wwm_note_terminal(m);
         }
-        if (m->on_pump && !m->pump_ended && m->on_pump(m, now, m->on_pump_ctx) != 0)
+        if (m->on_pump && !m->pump_ended && m->on_pump(m, now, m->on_pump_ctx) != 0) {
+            /* The application ended the pump: close the session, as stop does. */
             m->pump_ended = true;
+            wwm_close(m, WWM_NO_ERROR);
+            if (!m->fatal) m->closed = true;
+        }
         if (m->bridge && !m->fatal && !m->closed) {
             if (moq_transport_bridge_service(m->bridge, now) < 0) wwm_note_terminal(m);
         }
@@ -201,13 +216,35 @@ void moq_wasm_wt_managed_service(moq_wasm_wt_managed_t *m)
 EMSCRIPTEN_KEEPALIVE uint8_t *moq_wasm_wt_alloc(int n) { return (uint8_t *)malloc(n > 0 ? (size_t)n : 1u); }
 EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_free(uint8_t *p) { free(p); }
 
-static void wwm_fail(moq_wasm_wt_managed_t *m, uint64_t code)
+/* The browser's session failed or could not be used: a transport failure,
+ * with no MoQ termination code (fatal_code stays 0), closed with
+ * `close_code`. */
+static void wwm_fail(moq_wasm_wt_managed_t *m, uint32_t close_code)
 {
     if (!m->fatal) {
         m->fatal = true;
-        m->fatal_code = code;
+        m->fatal_code = 0;
     }
+    wwm_close(m, close_code);
     moq_wasm_wt_managed_service(m);
+}
+
+/* True when `protocol` (plen bytes) is one of the tokens in the offer, a
+ * comma-separated list whose tokens may be double-quoted and space-padded. */
+static bool wwm_offered(const char *offer, const char *protocol, size_t plen)
+{
+    const char *p = offer;
+    while (*p) {
+        const char *end = strchr(p, ',');
+        if (!end) end = p + strlen(p);
+        const char *a = p, *b = end;
+        while (a < b && *a == ' ') a++;
+        while (b > a && b[-1] == ' ') b--;
+        if (b - a >= 2 && *a == '"' && b[-1] == '"') { a++; b--; }
+        if ((size_t)(b - a) == plen && memcmp(a, protocol, plen) == 0) return true;
+        p = *end ? end + 1 : end;
+    }
+    return false;
 }
 
 /* The connection is up and the relay named the subprotocol ("" = none). */
@@ -217,8 +254,14 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_ready(moq_wasm_wt_managed_t *m, const c
     moq_version_t v = (moq_version_t)0;
     size_t plen = protocol ? strlen(protocol) : 0;
     /* A relay that names no subprotocol, or one we did not offer, cannot be
-     * served: a browser has no in-band version negotiation to fall back on. */
-    if (!moq_alpn_to_version(protocol, plen, &v)) { wwm_fail(m, 0x10); return; }
+     * served: a browser has no in-band version negotiation to fall back on,
+     * and a client that requires negotiation closes such a session with
+     * WT_ALPN_ERROR (draft-ietf-webtrans-http3-15 section 3.3). */
+    if (plen == 0 || !wwm_offered(m->wt_protocols, protocol, plen) ||
+        !moq_alpn_to_version(protocol, plen, &v)) {
+        wwm_fail(m, WWM_WT_ALPN_ERROR);
+        return;
+    }
 
     moq_session_cfg_t scfg;
     moq_session_cfg_init_sized(&scfg, sizeof(scfg), &m->alloc, MOQ_PERSPECTIVE_CLIENT);
@@ -229,7 +272,7 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_ready(moq_wasm_wt_managed_t *m, const c
     scfg.setup_auth_tokens = m->setup_tokens.tokens;
     scfg.setup_auth_token_count = m->setup_tokens.count;
     uint64_t now = wwm_now_us();
-    if (moq_session_create(&scfg, now, &m->session) != MOQ_OK) { m->session = NULL; wwm_fail(m, 0x11); return; }
+    if (moq_session_create(&scfg, now, &m->session) != MOQ_OK) { m->session = NULL; wwm_fail(m, WWM_INTERNAL_ERROR); return; }
     m->version = v;
 
     m->datagram_max = datagrams ? (size_t)moq_wasm_wt_js_datagram_max(m) : 0;
@@ -250,7 +293,7 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_ready(moq_wasm_wt_managed_t *m, const c
     moq_transport_bridge_cfg_init(&bc, &m->alloc);
     if (moq_transport_bridge_create(&bc, m->session, &m->ops, m, &m->bridge) != MOQ_OK) {
         m->bridge = NULL;
-        wwm_fail(m, 0x12);
+        wwm_fail(m, WWM_INTERNAL_ERROR);
         return;
     }
 
@@ -263,25 +306,30 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_ready(moq_wasm_wt_managed_t *m, const c
         supported |= MOQ_BINDING_LOCAL_QUIC_DATAGRAM | MOQ_BINDING_PEER_QUIC_DATAGRAM |
                      MOQ_BINDING_DATAGRAM_SEND | MOQ_BINDING_DATAGRAM_RECEIVE;
     if (moq_adapter_bind_session(m->session, MOQ_BINDING_WEBTRANSPORT_H3, known, supported, &m->target) != MOQ_OK) {
-        wwm_fail(m, 0x13);
+        wwm_fail(m, WWM_INTERNAL_ERROR);
         return;
     }
-    if (moq_session_start(m->session, now) != MOQ_OK) { wwm_fail(m, 0x14); return; }
+    if (moq_session_start(m->session, now) != MOQ_OK) { wwm_fail(m, WWM_INTERNAL_ERROR); return; }
     m->ready = true;
     moq_wasm_wt_managed_service(m);
 }
 
-/* The connection never came up (CONNECT refused, certificate rejected, ...). */
+/* The connection never came up (CONNECT refused, certificate rejected, ...):
+ * `code` says which step failed, for the page's diagnostics only. There is no
+ * session to close. */
 EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_failed(moq_wasm_wt_managed_t *m, int code)
 {
+    (void)code;
     if (!m || m->released) return;
-    wwm_fail(m, (uint64_t)(unsigned)code);
+    m->close_requested = true;
+    wwm_fail(m, WWM_NO_ERROR);
 }
 
 /* The connection ended: `clean` when the peer closed it with a close code. */
 EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_closed(moq_wasm_wt_managed_t *m, int code, int clean)
 {
     if (!m || m->released) return;
+    m->close_requested = true;          /* the session is already over */
     if (m->bridge) {
         if (clean) (void)moq_transport_bridge_on_transport_close(m->bridge, (uint64_t)code, wwm_now_us());
         else       (void)moq_transport_bridge_on_transport_error(m->bridge, (uint64_t)code, wwm_now_us());
@@ -415,7 +463,7 @@ moq_result_t moq_wasm_wt_managed_stop(moq_wasm_wt_managed_t *m)
     if (!m) return MOQ_ERR_INVAL;
     if (m->stopped) return MOQ_OK;
     m->stopped = true;
-    if (!wwm_terminal(m)) moq_wasm_wt_js_close(m, 0);
+    wwm_close(m, WWM_NO_ERROR);
     m->closed = true;
     return MOQ_OK;
 }

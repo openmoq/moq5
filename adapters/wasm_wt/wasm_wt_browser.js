@@ -96,7 +96,10 @@ mergeInto(LibraryManager.library, {
     }
 
     try {
-      var options = protocols.length ? { protocols: protocols } : {};
+      // HTTP/3 only: the facade binds the session as WebTransport over HTTP/3,
+      // so a browser that could fall back to HTTP/2 must not.
+      var options = { requireUnreliable: true };
+      if (protocols.length) options.protocols = protocols;
       // A relay with a self-signed certificate (local testing) is trusted by pinning its hash: the page sets
       // Module.moqWasmWtCertHashes = [{algorithm: 'sha-256', value: <ArrayBuffer>}] before opening a connection. The
       // browser accepts this only for a certificate valid for 14 days or less (an ECDSA P-256 key); otherwise it is ignored.

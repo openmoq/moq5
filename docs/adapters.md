@@ -375,8 +375,12 @@ What a one-threaded, non-blocking host changes:
 - `moq_endpoint_connect` returns before the connection is up. The session exists
   once the relay has answered the CONNECT and named the subprotocol (`moqt-22`
   or `moqt-18`); until then the pump runs with no session, as it does for the
-  threaded facades. A relay that names no subprotocol is refused: a browser has
-  no in-band version negotiation to fall back on.
+  threaded facades. A relay that names no subprotocol, or one that was not
+  offered, is refused and the session closed with `WT_ALPN_ERROR`: a browser has
+  no in-band version negotiation to fall back on. A browser that sends no
+  offer cannot be served: Firefox Nightly 153 sent none, Firefox 160 and
+  Chrome 158 do. The session is HTTP/3 only (`requireUnreliable`), the binding
+  the facade reports.
 - `moq_endpoint_wait`, and so `moq_media_receiver_wait`, return
   `MOQ_ERR_UNSUPPORTED`; the page polls from a timer or its own events.
   `moq_endpoint_wake` schedules a pump from the event loop.

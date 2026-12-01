@@ -103,6 +103,13 @@ MOQ_API moq_session_t *moq_wasm_wt_managed_session(moq_wasm_wt_managed_t *m);
 /* The version the relay selected (0 until then). */
 MOQ_API moq_version_t moq_wasm_wt_managed_negotiated_version(const moq_wasm_wt_managed_t *m);
 
+/* Fatal: the session failed. fatal_code is the bridge's MoQ session
+ * termination code, or 0 when the browser's session failed or could not be
+ * used (a refused CONNECT, a rejected certificate, a relay that named no
+ * offered protocol, a session that could not be set up). The facade closes a
+ * browser session it can no longer use itself: with WT_ALPN_ERROR after a
+ * failed negotiation, INTERNAL_ERROR when the session could not be set up,
+ * and the bridge's code after a bridge failure. */
 MOQ_API bool     moq_wasm_wt_managed_is_fatal(const moq_wasm_wt_managed_t *m);
 MOQ_API uint64_t moq_wasm_wt_managed_fatal_code(const moq_wasm_wt_managed_t *m);
 MOQ_API bool     moq_wasm_wt_managed_is_closed(const moq_wasm_wt_managed_t *m);

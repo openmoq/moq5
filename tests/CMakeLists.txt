@@ -506,6 +506,23 @@ add_executable(test_pq_priority_admission
 target_link_libraries(test_pq_priority_admission PRIVATE moq::core)
 add_test(NAME pq_priority_admission COMMAND test_pq_priority_admission)
 
+# The browser facade's C side, natively: its JavaScript half is replaced by a
+# recording fake (adapters/wasm_wt/tests), so negotiation, failure, teardown
+# and stream creation are covered by every compiler and sanitizer lane,
+# without Emscripten or a browser.
+if(NOT EMSCRIPTEN)
+    add_executable(test_wasm_wt_facade
+        ../adapters/wasm_wt/tests/test_wasm_wt_facade.c
+        ../adapters/wasm_wt/wasm_wt_managed.c)
+    target_include_directories(test_wasm_wt_facade PRIVATE
+        ../adapters/wasm_wt/include
+        ../adapters/wasm_wt
+        ../adapters/wasm_wt/tests/host
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit)
+    target_link_libraries(test_wasm_wt_facade PRIVATE moq::core)
+    add_test(NAME wasm_wt_facade COMMAND test_wasm_wt_facade)
+endif()
+
 # Fake-endpoint fidelity: every recorded-operation capacity loss and every
 # byte-bearing truncation is observable and sticky, so a fixture cannot
 # assert an exact operation set or exact bytes on evidence that was dropped.
