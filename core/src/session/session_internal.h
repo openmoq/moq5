@@ -3885,6 +3885,7 @@ typedef struct moq_decoded_fetch_ok {
     bool           end_of_track;
     uint64_t       end_group;
     uint64_t       end_object;
+    bool           end_inclusive;   /* the wire End Location was inclusive (draft 22) */
     bool           has_deferred_param_error;
     const char    *deferred_param_reason;
     const uint8_t *track_properties;

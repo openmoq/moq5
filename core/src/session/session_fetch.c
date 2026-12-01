@@ -1551,9 +1551,16 @@ moq_result_t session_core_on_fetch_ok(moq_session_t *s,
     if (d->has_deferred_param_error)
         return close_with_error(s, 0x3, d->deferred_param_reason);
 
+    /* FETCH_OK (drafts 16 to 22): close only when End Location is smaller
+     * than Start Location. Here the end is exclusive. An exclusive wire End
+     * (drafts 16 and 18) equal to Start is an empty range: a compliant
+     * publisher answers it with INVALID_RANGE, and a FETCH_OK is tolerated as
+     * a fetch with no Object. An inclusive wire End (draft 22) one before
+     * Start lands on the same value and is smaller than Start. */
     if (d->end_group < e->start_group ||
         (d->end_group == e->start_group && d->end_object > 0 &&
-         d->end_object <= e->start_object))
+         (d->end_object < e->start_object ||
+          (d->end_inclusive && d->end_object == e->start_object))))
         return close_with_error(s, 0x3, "FETCH_OK end before requested start");
 
     /* §2.5.1: an unknown Mandatory Track Property in FETCH_OK -> the subscriber

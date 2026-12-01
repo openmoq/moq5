@@ -1059,6 +1059,7 @@ static moq_result_t d22_rq_fetch_ok(const uint8_t *p, size_t n,
      * last Location {G, 2^64-1} is. */
     d->end_group = m.end_location.group;
     d->end_object = m.end_location.object == UINT64_MAX ? 0 : m.end_location.object + 1;
+    d->end_inclusive = true;
     d->track_properties = m.properties.data;
     d->track_properties_len = m.properties.len;
     d->track_properties_unsupported = m.mandatory_track_property;
