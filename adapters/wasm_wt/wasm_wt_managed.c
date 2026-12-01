@@ -160,15 +160,21 @@ static moq_transport_result_t op_write_payload(void *c, uint64_t id, moq_rcbuf_t
     return MOQ_TRANSPORT_OK;
 }
 
+/* WebTransport stream and session error codes are 32-bit; a larger code is
+ * clamped as the browser would clamp it (W3C WebTransport, the send stream
+ * abort and receive stream cancel steps). It crosses to JavaScript in an int
+ * and is read back there as unsigned. */
+static int wwm_code32(uint64_t code) { return (int)(uint32_t)(code > UINT32_MAX ? UINT32_MAX : code); }
+
 static moq_transport_result_t op_reset(void *c, uint64_t id, uint64_t code)
 {
-    moq_wasm_wt_js_reset((moq_wasm_wt_managed_t *)c, (int)id, (int)code);
+    moq_wasm_wt_js_reset((moq_wasm_wt_managed_t *)c, (int)id, wwm_code32(code));
     return MOQ_TRANSPORT_OK;
 }
 
 static moq_transport_result_t op_stop(void *c, uint64_t id, uint64_t code)
 {
-    moq_wasm_wt_js_stop((moq_wasm_wt_managed_t *)c, (int)id, (int)code);
+    moq_wasm_wt_js_stop((moq_wasm_wt_managed_t *)c, (int)id, wwm_code32(code));
     return MOQ_TRANSPORT_OK;
 }
 
@@ -185,7 +191,7 @@ static size_t op_max_datagram(void *c) { return ((moq_wasm_wt_managed_t *)c)->da
 static moq_transport_result_t op_close(void *c, uint64_t code, const uint8_t *r, size_t n)
 {
     (void)r; (void)n;
-    moq_wasm_wt_js_close((moq_wasm_wt_managed_t *)c, (int)code);
+    moq_wasm_wt_js_close((moq_wasm_wt_managed_t *)c, wwm_code32(code));
     return MOQ_TRANSPORT_OK;
 }
 
@@ -197,7 +203,7 @@ static void wwm_close(moq_wasm_wt_managed_t *m, uint32_t code)
 {
     if (m->close_requested || m->released) return;
     m->close_requested = true;
-    moq_wasm_wt_js_close(m, (int)code);
+    moq_wasm_wt_js_close(m, wwm_code32(code));
 }
 
 static void wwm_note_terminal(moq_wasm_wt_managed_t *m)
@@ -413,12 +419,13 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_closed(moq_wasm_wt_managed_t *m, int co
 {
     if (!m || m->released) return;
     m->close_requested = true;          /* the session is already over */
+    uint64_t code64 = (uint32_t)code;   /* a 32-bit application error code */
     if (m->bridge) {
-        if (clean) (void)moq_transport_bridge_on_transport_close(m->bridge, (uint64_t)code, wwm_now_us());
-        else       (void)moq_transport_bridge_on_transport_error(m->bridge, (uint64_t)code, wwm_now_us());
+        if (clean) (void)moq_transport_bridge_on_transport_close(m->bridge, code64, wwm_now_us());
+        else       (void)moq_transport_bridge_on_transport_error(m->bridge, code64, wwm_now_us());
     } else {
-        if (clean) { m->closed = true; m->close_code = (uint64_t)code; }
-        else       { m->fatal = true; m->fatal_code = (uint64_t)code; }
+        if (clean) { m->closed = true; m->close_code = code64; }
+        else       { m->fatal = true; m->fatal_code = code64; }
     }
     moq_wasm_wt_managed_service(m);
 }

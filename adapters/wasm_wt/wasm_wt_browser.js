@@ -203,15 +203,20 @@ mergeInto(LibraryManager.library, {
     var c = Module.moqWasmWt.conns[m];
     var e = c && c.streams[id];
     if (!e) return;
+    // The stream error code travels only in a WebTransportError: any other
+    // abort reason resets with code 0 (W3C WebTransport, send stream abort).
+    var reason = new WebTransportError('', { source: 'stream', streamErrorCode: code >>> 0 });
     // Resetting discards queued writes: abort now when the stream exists.
-    if (e.w) { try { e.w.abort(code); } catch (err) {} }
-    else e.chain = e.chain.then(function () { if (e.w) return e.w.abort(code); });
+    if (e.w) e.w.abort(reason).catch(function () {});
+    else e.chain = e.chain.then(function () { if (e.w) return e.w.abort(reason); });
   },
 
   moq_wasm_wt_js_stop: function (m, id, code) {
     var c = Module.moqWasmWt.conns[m];
     var e = c && c.streams[id];
-    if (e && e.r) { try { e.r.cancel(code); } catch (err) {} }
+    // As for a reset: the code travels only in a WebTransportError.
+    if (e && e.r)
+      e.r.cancel(new WebTransportError('', { source: 'stream', streamErrorCode: code >>> 0 })).catch(function () {});
   },
 
   moq_wasm_wt_js_datagram: function (m, p, len) {
@@ -227,7 +232,7 @@ mergeInto(LibraryManager.library, {
 
   moq_wasm_wt_js_close: function (m, code) {
     var c = Module.moqWasmWt.conns[m];
-    if (c && c.wt) { try { c.wt.close({ closeCode: code }); } catch (err) {} }
+    if (c && c.wt) { try { c.wt.close({ closeCode: code >>> 0 }); } catch (err) {} }
   },
 
   moq_wasm_wt_js_schedule: function (m, delayMs) {

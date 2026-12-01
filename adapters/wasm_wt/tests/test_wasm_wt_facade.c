@@ -559,6 +559,27 @@ static void test_cfg_size(void)
     }
 }
 
+/* -- Codes ---------------------------------------------------------------- */
+
+/* A peer's close code is a 32-bit application error code: one with the top
+ * bit set keeps its value (it crosses from JavaScript as an int), whether
+ * the session exists yet or not. */
+static void test_close_code_unsigned(void)
+{
+    moq_wasm_wt_managed_t *m = make("moqt-18");
+    moq_wasm_wt_on_closed(m, (int)0x80000001u, 1);
+    MOQ_TEST_CHECK(moq_wasm_wt_managed_is_closed(m));
+    MOQ_TEST_CHECK_EQ_HEX(moq_wasm_wt_managed_close_code(m), 0x80000001u);
+    moq_wasm_wt_managed_destroy(m);
+
+    m = make("moqt-18");
+    moq_wasm_wt_on_ready(m, "moqt-18", 0);
+    moq_wasm_wt_on_closed(m, (int)0xfffffffeu, 1);
+    MOQ_TEST_CHECK(moq_wasm_wt_managed_is_closed(m));
+    MOQ_TEST_CHECK_EQ_HEX(moq_wasm_wt_managed_close_code(m), 0xfffffffeu);
+    moq_wasm_wt_managed_destroy(m);
+}
+
 int main(void)
 {
     test_negotiation_refused();
@@ -573,6 +594,7 @@ int main(void)
     test_refusal_not_retryable();
     test_stale_and_late_results();
     test_cfg_size();
+    test_close_code_unsigned();
     MOQ_TEST_PASS("wasm_wt_facade");
     return failures ? 1 : 0;
 }
