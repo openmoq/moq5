@@ -136,20 +136,19 @@ internal class BridgeAbiSkewLowTest {
     }
 
     @Test
-    fun `epoch 18, whose receiver carriers had no replacement, generation or appended stats slots, is refused at the handshake`() {
-        // 18 is the last epoch at which `nativeReceiverPollTrack` filled 23
-        // scalars, `nativeTrackDescribe` 35 scalars and 13 fixed byte fields,
-        // and `nativeReceiverStats` 16 scalars (17 the last whose track-event
-        // carrier filled 12). This Kotlin side reads 26, 39 and 17, and 27; a
-        // native side still at 18 must be refused before any row runs, never
+    fun `epoch 19, whose stats carrier had no LOCMAF slots, is refused at the handshake`() {
+        // 19 is the last epoch at which `nativeReceiverStats` filled 27
+        // scalars (18 the last whose receiver carriers had no replacement,
+        // generation or appended stats slots). This Kotlin side reads 34; a
+        // native side still at 19 must be refused before any row runs, never
         // tolerated as "not observed".
-        assertTrue(NativeBridge.ABI_EPOCH > 18, "this binding must sit past epoch 18, is at ${NativeBridge.ABI_EPOCH}")
-        assertEquals(19, NativeBridge.ABI_EPOCH, "the fixture one epoch back must be 18 for this row to hold; update the row with the next bump")
+        assertTrue(NativeBridge.ABI_EPOCH > 19, "this binding must sit past epoch 19, is at ${NativeBridge.ABI_EPOCH}")
+        assertEquals(20, NativeBridge.ABI_EPOCH, "the fixture one epoch back must be 19 for this row to hold; update the row with the next bump")
         val bridge = BridgeInitializer()
         val outcome = bridge.initialize(BridgeDsos.image("bridge_epoch_low"))
         assertTrue(outcome is BridgeInit.AbiMismatch, "expected an ABI mismatch, got $outcome")
         outcome as BridgeInit.AbiMismatch
-        assertEquals(18, outcome.observed)
+        assertEquals(19, outcome.observed)
         assertEquals(NativeBridge.ABI_EPOCH, outcome.expected)
         assertFalse(bridge.isReady)
     }

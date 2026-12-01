@@ -347,6 +347,9 @@ decrypt, so an encrypted LOC track's payloads are ciphertext.
 `ReceiverStats` adds the effective catalog's `catalog_revision`
 (`MsfRevision`, or an unknown integer) and the compression and LOC ordering
 counters as one block, all `None` when the native stamp does not cover it.
+The LOCMAF counters (`locmaf_objects_rebuilt`, `locmaf_objects_undecodable`,
+`locmaf_objects_expired`, `locmaf_objects_late`, `locmaf_groups_evicted`,
+`locmaf_resets`) are a second block, all `None` together in the same way.
 These fields are keyword-only observations outside equality.
 
 `TrackEvent.kind_extended` adds `ExtendedTrackEventKind.LOCAL_FAILURE`,

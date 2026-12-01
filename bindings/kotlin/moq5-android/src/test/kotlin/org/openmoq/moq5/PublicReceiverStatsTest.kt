@@ -49,7 +49,8 @@ import kotlin.time.Duration.Companion.seconds
  *    compression counters, the ignored event-timeline headers, the LOC
  *    ordering counters) is all or nothing: each field reaches the public
  *    value as its own, and a library that did not report the block leaves
- *    every one of them null, never zero.
+ *    every one of them null, never zero. The LOCMAF counters after it are a
+ *    second block with the same rule, reported or not independently of it.
  */
 internal class PublicReceiverStatsTest : EngineFixture() {
     private companion object {
@@ -215,6 +216,32 @@ internal class PublicReceiverStatsTest : EngineFixture() {
             )
             backend.scriptedStats = ZERO.copy(catalogRevision = CatalogRevision.Unknown(9u))
             assertEquals(CatalogRevision.Unknown(9u), withTimeout(BOUND) { receiver.statsSnapshot() }.catalogRevision, "an unknown revision is carried, not refused")
+            endpoint.closeAndJoin()
+        }
+
+    @Test
+    fun `the LOCMAF block reaches the public value field by field, and an unreported block is null throughout`() =
+        runTest {
+            val backend = newBackend()
+            val endpoint = MoqEndpoint.open(EndpointConfig(URL)) { backend }
+            val receiver = endpoint.attachReceiver(CONFIG)
+            discovered(backend, receiver)
+            fun locmaf(s: ReceiverStats) =
+                listOf(s.locmafObjectsRebuilt, s.locmafObjectsUndecodable, s.locmafObjectsExpired, s.locmafObjectsLate, s.locmafGroupsEvicted, s.locmafResets)
+            assertEquals(listOf<ULong?>(null, null, null, null, null, null), locmaf(withTimeout(BOUND) { receiver.statsSnapshot() }))
+            backend.scriptedStats = ZERO.copy(
+                catalogRevision = CatalogRevision.Msf02, locOrderForced = 10uL,
+                locmafObjectsRebuilt = 0x8000_0000_0000_0000uL, locmafObjectsUndecodable = 2uL, locmafObjectsExpired = 3uL,
+                locmafObjectsLate = 4uL, locmafGroupsEvicted = 5uL, locmafResets = ULong.MAX_VALUE,
+            )
+            val s = withTimeout(BOUND) { receiver.statsSnapshot() }
+            assertEquals(listOf(0x8000_0000_0000_0000uL, 2uL, 3uL, 4uL, 5uL, ULong.MAX_VALUE), locmaf(s), "distinct values: nothing conflated or swapped")
+            assertEquals(10uL, s.locOrderForced, "the revision block is carried beside it")
+            // A library that reported the revision block but not the LOCMAF block.
+            backend.scriptedStats = ZERO.copy(catalogRevision = CatalogRevision.Msf02, locOrderForced = 10uL)
+            val older = withTimeout(BOUND) { receiver.statsSnapshot() }
+            assertEquals(listOf<ULong?>(null, null, null, null, null, null), locmaf(older))
+            assertEquals(CatalogRevision.Msf02, older.catalogRevision)
             endpoint.closeAndJoin()
         }
 }

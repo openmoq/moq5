@@ -1,7 +1,8 @@
 """MSF-02 receiver observations through the bridge and the test-only C
 provider: replacement links and description generations on track events, the
 description's generation, init source and encryption fields, and the stats
-block. Every ABI boundary used here is the compiled one the fixture reports."""
+blocks (the revision block and the LOCMAF block after it). Every ABI boundary
+used here is the compiled one the fixture reports."""
 
 import gc
 import typing
@@ -192,6 +193,45 @@ class ReceiverMsf02Tests(unittest.TestCase):
         self.assertEqual(exact.loc_order_forced, 0)
         # The block is an observation: it does not change legacy equality.
         self.assertEqual(exact, short)
+
+    def test_locmaf_block_is_a_second_stamped_block(self):
+        _native._test_stats(1, 2, 3, 4, 5, 6, 7, 8, 9, False, 10, False, 11)
+        _native._test_stats_msf02(1, 12, 13, 14, 15, 16, 17, 18, 19, 20)
+        _native._test_stats_locmaf(21, 22, 23, 24, 25, 2**64 - 1)
+        stats = self.receiver.stats()
+        self.assertEqual(tuple(getattr(stats, name) for name in LOCMAF_FIELDS),
+                         (21, 22, 23, 24, 25, 2**64 - 1), "each counter in its own field, full width")
+        self.assertEqual(stats.loc_order_forced, 20, "the block before it is unchanged")
+        # The service writes the block whole or not at all: a stamp that ends
+        # inside it reports none of it and keeps the revision block before it.
+        _native._test_stats_size(self.layout["stats_locmaf_resets_end"] - 1)
+        short = self.receiver.stats()
+        self.assertIs(short.catalog_revision, moq5.MsfRevision.MSF02)
+        self.assertEqual(short.loc_order_forced, 20)
+        for name in LOCMAF_FIELDS:
+            self.assertIsNone(getattr(short, name), name)
+        # A stamp that ends at loc_order_forced (a library without the block).
+        _native._test_stats_size(self.layout["stats_loc_order_forced_end"])
+        older = self.receiver.stats()
+        self.assertEqual(older.loc_order_forced, 20)
+        for name in LOCMAF_FIELDS:
+            self.assertIsNone(getattr(older, name), name)
+        # The stamp that ends exactly at locmaf_resets carries it; zero is a
+        # count, never absence.
+        _native._test_stats_locmaf(0, 0, 0, 0, 0, 0)
+        _native._test_stats_size(self.layout["stats_locmaf_resets_end"])
+        exact = self.receiver.stats()
+        self.assertEqual(tuple(getattr(exact, name) for name in LOCMAF_FIELDS), (0,) * 6)
+        self.assertLessEqual(self.layout["stats_locmaf_resets_end"], self.layout["stats_sizeof"])
+        # The block is an observation: it does not change legacy equality.
+        self.assertEqual(exact, short)
+        hints = typing.get_type_hints(moq5.ReceiverStats)
+        for name in LOCMAF_FIELDS:
+            self.assertEqual(hints[name], int | None, name)
+
+
+LOCMAF_FIELDS = ("locmaf_objects_rebuilt", "locmaf_objects_undecodable", "locmaf_objects_expired",
+                 "locmaf_objects_late", "locmaf_groups_evicted", "locmaf_resets")
 
 
 if __name__ == "__main__":

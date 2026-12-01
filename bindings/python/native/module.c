@@ -667,17 +667,36 @@ static PyObject *receiver_stats_py(PyObject *module, PyObject *capsule)
         Py_DECREF(tracks_malformed);
         return NULL;
     }
-    PyObject *result = Py_BuildValue("(KKKKKKKKKOOOOO)",
+    /* The LOCMAF counters after loc_order_forced are one block too, which the
+     * service writes whole or not at all: a tuple only when the stamp covers
+     * locmaf_resets, None otherwise. */
+    PyObject *locmaf = Py_None;
+    if (st.struct_size >= STATS_FIELD_END(locmaf_resets))
+        locmaf = Py_BuildValue("(KKKKKK)",
+            (unsigned long long)st.locmaf_objects_rebuilt, (unsigned long long)st.locmaf_objects_undecodable,
+            (unsigned long long)st.locmaf_objects_expired, (unsigned long long)st.locmaf_objects_late,
+            (unsigned long long)st.locmaf_groups_evicted, (unsigned long long)st.locmaf_resets);
+    else
+        Py_INCREF(locmaf);
+    if (!locmaf) {
+        Py_DECREF(catalog_drops);
+        Py_DECREF(catalog_complete);
+        Py_DECREF(tracks_malformed);
+        Py_DECREF(block);
+        return NULL;
+    }
+    PyObject *result = Py_BuildValue("(KKKKKKKKKOOOOOO)",
         (unsigned long long)st.objects_received, (unsigned long long)st.objects_queued,
         (unsigned long long)st.bytes_queued, (unsigned long long)st.objects_dropped,
         (unsigned long long)st.groups_dropped, (unsigned long long)st.keyframes_dropped,
         (unsigned long long)st.parse_drops, (unsigned long long)st.overflow_events,
         (unsigned long long)st.pause_transitions, st.paused ? Py_True : Py_False,
-        catalog_drops, catalog_complete, tracks_malformed, block);
+        catalog_drops, catalog_complete, tracks_malformed, block, locmaf);
     Py_DECREF(catalog_drops);
     Py_DECREF(catalog_complete);
     Py_DECREF(tracks_malformed);
     Py_DECREF(block);
+    Py_DECREF(locmaf);
     return result;
 }
 

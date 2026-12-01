@@ -399,9 +399,72 @@ final class ServiceReceiverBackend: ReceiverBackend, @unchecked Sendable {
         queryReceiverTrackState(receiver: receiver, handleID: handleID)
     }
 
+    func statistics() throws -> MediaReceiver.Statistics {
+        var stats = moq_media_receiver_stats_t()
+        let rc = moq_media_receiver_get_stats(
+            receiver, &stats, MemoryLayout<moq_media_receiver_stats_t>.size)
+        guard rc == moq_result_t(MOQ_OK) else { throw MoQServiceError.internalError(Int32(rc)) }
+        return try copyReceiverStatistics(stats)
+    }
+
     func detach() {
         moq_media_receiver_destroy(receiver)
     }
+}
+
+/// Copy one stats snapshot. The fields through `paused` are the frozen v0
+/// prefix; each later field is read only when the stamp covers it, and each
+/// of the two blocks after `tracks_malformed` only when the stamp covers all
+/// of it -- the revision block through `loc_order_forced`, the LOCMAF block
+/// (which the library writes whole or not at all) through `locmaf_resets`. A
+/// stamp below the v0 prefix or past the struct is malformed output, refused
+/// as an ABI mismatch.
+@available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+func copyReceiverStatistics(_ s: moq_media_receiver_stats_t) throws -> MediaReceiver.Statistics {
+    let stamp = s.struct_size
+    guard receivedFieldIsPresent(stamp, \moq_media_receiver_stats_t.paused),
+          Int(stamp) <= MemoryLayout<moq_media_receiver_stats_t>.size else {
+        throw MoQServiceError.internalError(Int32(MOQ_ERR_ABI_MISMATCH))
+    }
+    func covers<Field>(_ field: KeyPath<moq_media_receiver_stats_t, Field>) -> Bool {
+        receivedFieldIsPresent(stamp, field)
+    }
+    let drops = covers(\.catalog_drops)
+    let complete = covers(\.catalog_complete)
+    let gaps = covers(\.gaps_reported)
+    let tails = covers(\.gap_tails_unknown)
+    let refused = covers(\.reorder_refused)
+    let malformed = covers(\.tracks_malformed)
+    let revision = covers(\.loc_order_forced)
+    let locmaf = covers(\.locmaf_resets)
+    return MediaReceiver.Statistics(
+        objectsReceived: s.objects_received, objectsQueued: s.objects_queued,
+        bytesQueued: s.bytes_queued, objectsDropped: s.objects_dropped,
+        groupsDropped: s.groups_dropped, keyframesDropped: s.keyframes_dropped,
+        parseDrops: s.parse_drops, overflowEvents: s.overflow_events,
+        pauseTransitions: s.pause_transitions, isPaused: s.paused,
+        catalogDrops: drops ? s.catalog_drops : nil,
+        isCatalogComplete: complete ? s.catalog_complete : nil,
+        gapsReported: gaps ? s.gaps_reported : nil,
+        gapTailsUnknown: tails ? s.gap_tails_unknown : nil,
+        reorderRefused: refused ? s.reorder_refused : nil,
+        tracksMalformed: malformed ? s.tracks_malformed : nil,
+        catalogRevision: revision ? s.catalog_revision : nil,
+        objectsDecompressed: revision ? s.objects_decompressed : nil,
+        decompressFailures: revision ? s.decompress_failures : nil,
+        decompressLimited: revision ? s.decompress_limited : nil,
+        compressionRefused: revision ? s.compression_refused : nil,
+        compressionConflicts: revision ? s.compression_conflicts : nil,
+        compressionIgnored: revision ? s.compression_ignored : nil,
+        eventTimelineHeadersIgnored: revision ? s.event_timeline_headers_ignored : nil,
+        locOrderGaps: revision ? s.loc_order_gaps : nil,
+        locOrderForced: revision ? s.loc_order_forced : nil,
+        locmafObjectsRebuilt: locmaf ? s.locmaf_objects_rebuilt : nil,
+        locmafObjectsUndecodable: locmaf ? s.locmaf_objects_undecodable : nil,
+        locmafObjectsExpired: locmaf ? s.locmaf_objects_expired : nil,
+        locmafObjectsLate: locmaf ? s.locmaf_objects_late : nil,
+        locmafGroupsEvicted: locmaf ? s.locmaf_groups_evicted : nil,
+        locmafResets: locmaf ? s.locmaf_resets : nil)
 }
 
 @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)

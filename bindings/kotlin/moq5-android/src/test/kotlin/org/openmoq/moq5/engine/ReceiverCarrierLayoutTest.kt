@@ -71,6 +71,19 @@ internal class ReceiverCarrierLayoutTest {
                 ReceiverStatsScalars.EVENT_TIMELINE_HEADERS_IGNORED, ReceiverStatsScalars.LOC_ORDER_GAPS, ReceiverStatsScalars.LOC_ORDER_FORCED,
             ),
         )
-        assertEquals(27, ReceiverStatsScalars.COUNT)
+    }
+
+    @Test
+    fun `the stats block appends the LOCMAF presence slot and its six counters after loc_order_forced, in the struct's order`() {
+        assertEquals(26, ReceiverStatsScalars.LOC_ORDER_FORCED)
+        assertEquals(
+            (27..33).toList(),
+            listOf(
+                ReceiverStatsScalars.HAS_LOCMAF_BLOCK, ReceiverStatsScalars.LOCMAF_OBJECTS_REBUILT,
+                ReceiverStatsScalars.LOCMAF_OBJECTS_UNDECODABLE, ReceiverStatsScalars.LOCMAF_OBJECTS_EXPIRED,
+                ReceiverStatsScalars.LOCMAF_OBJECTS_LATE, ReceiverStatsScalars.LOCMAF_GROUPS_EVICTED, ReceiverStatsScalars.LOCMAF_RESETS,
+            ),
+        )
+        assertEquals(34, ReceiverStatsScalars.COUNT)
     }
 }

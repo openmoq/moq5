@@ -85,6 +85,151 @@ public final class MediaReceiver: @unchecked Sendable {
         }
     }
 
+    /// Receiver counters, a snapshot of the C `moq_media_receiver_stats_t`.
+    ///
+    /// The fields through ``isPaused`` are always reported. Each later field
+    /// is `nil` when the library did not report it (an older library reports
+    /// fewer), never zero. The fields from ``catalogRevision`` through
+    /// ``locOrderForced`` are one block, and the LOCMAF fields from
+    /// ``locmafObjectsRebuilt`` through ``locmafResets`` another: each block
+    /// is reported whole or is `nil` throughout.
+    public struct Statistics: Sendable, Equatable {
+        /// Media objects accepted for a known track, queued or dropped
+        /// (malformed objects are counted in ``parseDrops`` instead).
+        public let objectsReceived: UInt64
+        /// Objects in the native queue now. An object already taken by the
+        /// ``MediaReceiver/objects`` stream is not counted.
+        public let objectsQueued: UInt64
+        /// Payload bytes in the native queue now.
+        public let bytesQueued: UInt64
+        /// Received objects dropped by the overflow policy or by a disabled
+        /// or unsubscribed track; a subset of ``objectsReceived``.
+        public let objectsDropped: UInt64
+        /// Whole groups discarded.
+        public let groupsDropped: UInt64
+        /// Keyframes among the dropped objects.
+        public let keyframesDropped: UInt64
+        /// Media-level parse failures, each also a parse-drop track event.
+        public let parseDrops: UInt64
+        /// Times the overflow policy had to act.
+        public let overflowEvents: UInt64
+        /// Flow-control pause and resume edges.
+        public let pauseTransitions: UInt64
+        /// Flow control is pausing delivery.
+        public let isPaused: Bool
+        /// Catalog updates dropped without disturbing the effective catalog.
+        public let catalogDrops: UInt64?
+        /// A catalog with isComplete (MSF 5.1.3) was adopted: the broadcast
+        /// is complete. Latches; not the receiver's terminal.
+        public let isCatalogComplete: Bool?
+        /// Loss reports the object stream handed out.
+        public let gapsReported: UInt64?
+        /// The loss reports whose tail is unknown; a subset of ``gapsReported``.
+        public let gapTailsUnknown: UInt64?
+        /// Objects a reorder window refused as late or duplicated.
+        public let reorderRefused: UInt64?
+        /// Tracks whose subscription ended because the track was malformed.
+        public let tracksMalformed: UInt64?
+        /// The effective catalog's MSF revision, the C `moq_msf_revision_t`
+        /// (0 is MSF-01, 1 is MSF-02; MoQCatalog's `MSFRevision` raw values),
+        /// meaningful once the catalog is ready.
+        public let catalogRevision: UInt32?
+        /// Catalog and media-timeline objects decompressed (MSF-02 12.1).
+        public let objectsDecompressed: UInt64?
+        /// Compressed objects whose data was malformed.
+        public let decompressFailures: UInt64?
+        /// Compressed objects over the decompressed-size cap.
+        public let decompressLimited: UInt64?
+        /// Objects and subscriptions refused for their compression: an
+        /// algorithm this build does not decompress, a repeated or malformed
+        /// property, or a compressed MSF-01 catalog.
+        public let compressionRefused: UInt64?
+        /// Objects carrying the object compression property where the track
+        /// property is set.
+        public let compressionConflicts: UInt64?
+        /// Timeline objects whose compression property was not interpreted
+        /// under an MSF-01 catalog.
+        public let compressionIgnored: UInt64?
+        /// SAP-timeline objects whose origin carried an event-timeline header.
+        public let eventTimelineHeadersIgnored: UInt64?
+        /// Objects the in-group ordering stage of an "object"-mapped LOC track
+        /// gave up on (a policy, not proof the network lost them).
+        public let locOrderGaps: UInt64?
+        /// Advances the ordering stage's capacity forced.
+        public let locOrderForced: UInt64?
+        /// LOCMAF objects (draft-einarsson-moq-locmaf-01) decoded and handed
+        /// to delivery as canonical CMAF; the queue may still drop them. Each
+        /// LOCMAF object a track subscription receives is counted once, here
+        /// or in one of the next three.
+        public let locmafObjectsRebuilt: UInt64?
+        /// LOCMAF objects that could not be decoded: malformed, unsupported,
+        /// without their reference, or refused by the per-group rules.
+        public let locmafObjectsUndecodable: UInt64?
+        /// LOCMAF objects held for a fill hand-off that did not come in time,
+        /// or past the hold's capacity.
+        public let locmafObjectsExpired: UInt64?
+        /// LOCMAF objects whose group had already closed.
+        public let locmafObjectsLate: UInt64?
+        /// LOCMAF groups closed because a third opened while two were in
+        /// flight.
+        public let locmafGroupsEvicted: UInt64?
+        /// LOCMAF decoder resets: a reset stream, a datagram, a second
+        /// subgroup or a disabled track.
+        public let locmafResets: UInt64?
+
+        package init(objectsReceived: UInt64 = 0, objectsQueued: UInt64 = 0,
+                     bytesQueued: UInt64 = 0, objectsDropped: UInt64 = 0,
+                     groupsDropped: UInt64 = 0, keyframesDropped: UInt64 = 0,
+                     parseDrops: UInt64 = 0, overflowEvents: UInt64 = 0,
+                     pauseTransitions: UInt64 = 0, isPaused: Bool = false,
+                     catalogDrops: UInt64? = nil, isCatalogComplete: Bool? = nil,
+                     gapsReported: UInt64? = nil, gapTailsUnknown: UInt64? = nil,
+                     reorderRefused: UInt64? = nil, tracksMalformed: UInt64? = nil,
+                     catalogRevision: UInt32? = nil, objectsDecompressed: UInt64? = nil,
+                     decompressFailures: UInt64? = nil, decompressLimited: UInt64? = nil,
+                     compressionRefused: UInt64? = nil, compressionConflicts: UInt64? = nil,
+                     compressionIgnored: UInt64? = nil,
+                     eventTimelineHeadersIgnored: UInt64? = nil,
+                     locOrderGaps: UInt64? = nil, locOrderForced: UInt64? = nil,
+                     locmafObjectsRebuilt: UInt64? = nil,
+                     locmafObjectsUndecodable: UInt64? = nil,
+                     locmafObjectsExpired: UInt64? = nil, locmafObjectsLate: UInt64? = nil,
+                     locmafGroupsEvicted: UInt64? = nil, locmafResets: UInt64? = nil) {
+            self.objectsReceived = objectsReceived
+            self.objectsQueued = objectsQueued
+            self.bytesQueued = bytesQueued
+            self.objectsDropped = objectsDropped
+            self.groupsDropped = groupsDropped
+            self.keyframesDropped = keyframesDropped
+            self.parseDrops = parseDrops
+            self.overflowEvents = overflowEvents
+            self.pauseTransitions = pauseTransitions
+            self.isPaused = isPaused
+            self.catalogDrops = catalogDrops
+            self.isCatalogComplete = isCatalogComplete
+            self.gapsReported = gapsReported
+            self.gapTailsUnknown = gapTailsUnknown
+            self.reorderRefused = reorderRefused
+            self.tracksMalformed = tracksMalformed
+            self.catalogRevision = catalogRevision
+            self.objectsDecompressed = objectsDecompressed
+            self.decompressFailures = decompressFailures
+            self.decompressLimited = decompressLimited
+            self.compressionRefused = compressionRefused
+            self.compressionConflicts = compressionConflicts
+            self.compressionIgnored = compressionIgnored
+            self.eventTimelineHeadersIgnored = eventTimelineHeadersIgnored
+            self.locOrderGaps = locOrderGaps
+            self.locOrderForced = locOrderForced
+            self.locmafObjectsRebuilt = locmafObjectsRebuilt
+            self.locmafObjectsUndecodable = locmafObjectsUndecodable
+            self.locmafObjectsExpired = locmafObjectsExpired
+            self.locmafObjectsLate = locmafObjectsLate
+            self.locmafGroupsEvicted = locmafGroupsEvicted
+            self.locmafResets = locmafResets
+        }
+    }
+
     public let endpoint: MoQEndpoint
     public let configuration: Configuration
     /// The engine's hook closures capture THIS object -- never the receiver
@@ -310,6 +455,21 @@ public final class MediaReceiver: @unchecked Sendable {
         return try await endpoint.engine.perform {
             guard !attachment.state.isDetached else { throw MoQServiceError.closed }
             return try attachment.backend.trackState(handleID: handleID).get()
+        }
+    }
+
+    // MARK: Observing
+
+    /// A snapshot of the receiver's counters, read on the endpoint's service
+    /// thread when called: nothing refreshes it between calls. A receiver at
+    /// its terminal still answers; a closed one, or one whose endpoint
+    /// closed, throws ``MoQServiceError/closed``. Not gated by the endpoint
+    /// interrupt latch.
+    public func statistics() async throws -> Statistics {
+        let attachment = self.attachment
+        return try await endpoint.engine.perform {
+            guard !attachment.state.isDetached else { throw MoQServiceError.closed }
+            return try attachment.backend.statistics()
         }
     }
 

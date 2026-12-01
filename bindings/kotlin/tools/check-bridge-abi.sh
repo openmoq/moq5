@@ -745,12 +745,14 @@ fi
 
 # -- the RECEIVER STATS contract ----------------------------------------------
 # One row: one get_stats read on a receiver child, every field of
-# moq_media_receiver_stats_t through loc_order_forced published exactly once
-# into a fixed scalar block in the struct's order:
+# moq_media_receiver_stats_t published exactly once into a fixed scalar
+# block in the struct's order:
 #
 #   nativeReceiverStats(long root, long child, long[] scalars) -> int
 #   descriptor: (JJ[J)I
-#   ABI epoch 14 or later, moved on BOTH sides together
+#   ABI epoch 14 or later, moved on BOTH sides together; the block's LOCMAF
+#   slots (a presence slot and six counters after loc_order_forced) need
+#   epoch 20 or later
 _sn='nativeReceiverStats'
 _sd='(JJ[J)I'
 _n_st=$(grep -c "^$_sn " "$scratch/authority")
@@ -770,6 +772,12 @@ if [ -n "$c_epoch" ] && [ -n "$kt_epoch" ]; then
             "the receiver stats row is an ABI change: both sides must declare epoch 14 or later, found C=$c_epoch Kotlin=$kt_epoch"
     else
         pass bridge.receiver-stats.epoch "both sides declare ABI epoch $c_epoch (the receiver stats row needs 14 or later)"
+    fi
+    if ! printf '%s' "$c_epoch" | grep -qE '^[0-9]+$' || [ "$c_epoch" -lt 20 ] || [ "$kt_epoch" != "$c_epoch" ]; then
+        fail bridge.receiver-stats.locmaf-epoch \
+            "the stats block's LOCMAF slots are an ABI change: both sides must declare epoch 20 or later, found C=$c_epoch Kotlin=$kt_epoch"
+    else
+        pass bridge.receiver-stats.locmaf-epoch "both sides declare ABI epoch $c_epoch (the stats block's LOCMAF slots need 20 or later)"
     fi
 fi
 

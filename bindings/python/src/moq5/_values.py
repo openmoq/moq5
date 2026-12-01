@@ -553,8 +553,22 @@ class ReceiverStats:
     `event_timeline_headers_ignored` counts SAP-timeline Objects whose origin
     carried MSF_EVENT_TIMELINE_HEADER. `loc_order_gaps` counts Objects the
     in-group ordering stage of an "object"-mapped LOC track gave up on, and
-    `loc_order_forced` the advances its capacity forced. These observations
-    do not change legacy equality/hash."""
+    `loc_order_forced` the advances its capacity forced.
+
+    The LOCMAF block (`locmaf_objects_rebuilt` through `locmaf_resets`) is a
+    second native block, all present or all None, counting LOCMAF tracks
+    (draft-einarsson-moq-locmaf-01). Each LOCMAF Object a track subscription
+    receives is counted once: `locmaf_objects_rebuilt` (decoded and handed to
+    delivery as canonical CMAF; the queue may still drop it),
+    `locmaf_objects_undecodable` (malformed, unsupported, without its
+    reference, or refused by the per-group rules), `locmaf_objects_expired`
+    (held for a fill hand-off that did not come in time, or past the hold's
+    capacity) or `locmaf_objects_late` (its group already closed).
+    `locmaf_groups_evicted` counts groups closed because a third opened while
+    two were in flight, and `locmaf_resets` decoder resets (a reset stream, a
+    datagram, a second subgroup or a disabled track).
+
+    These observations do not change legacy equality/hash."""
 
     objects_received: int
     objects_queued: int
@@ -579,6 +593,12 @@ class ReceiverStats:
     event_timeline_headers_ignored: int | None = field(default=None, compare=False, kw_only=True)
     loc_order_gaps: int | None = field(default=None, compare=False, kw_only=True)
     loc_order_forced: int | None = field(default=None, compare=False, kw_only=True)
+    locmaf_objects_rebuilt: int | None = field(default=None, compare=False, kw_only=True)
+    locmaf_objects_undecodable: int | None = field(default=None, compare=False, kw_only=True)
+    locmaf_objects_expired: int | None = field(default=None, compare=False, kw_only=True)
+    locmaf_objects_late: int | None = field(default=None, compare=False, kw_only=True)
+    locmaf_groups_evicted: int | None = field(default=None, compare=False, kw_only=True)
+    locmaf_resets: int | None = field(default=None, compare=False, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)

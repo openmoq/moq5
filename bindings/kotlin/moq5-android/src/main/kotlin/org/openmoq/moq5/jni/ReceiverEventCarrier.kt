@@ -205,12 +205,12 @@ internal object ReceiverTimelineScalars {
 
 /**
  * The scalar block `nativeReceiverStats` fills: one slot per
- * `moq_media_receiver_stats_t` field through `loc_order_forced`, in the
- * struct's order; the two booleans as 0/1. The block after
- * [TRACKS_MALFORMED] is written only when the library's stamp covered all of
- * it, through `loc_order_forced` ([HAS_REVISION_BLOCK] 1); otherwise its
- * slots are zero and unobserved. The LOCMAF counters after
- * `loc_order_forced` have no slot.
+ * `moq_media_receiver_stats_t` field, in the struct's order; the two
+ * booleans as 0/1. Each of the two blocks after [TRACKS_MALFORMED] is written
+ * only when the library's stamp covered all of it, and its slots are zero and
+ * unobserved otherwise: the revision block through `loc_order_forced`
+ * ([HAS_REVISION_BLOCK] 1), and the LOCMAF block through `locmaf_resets`
+ * ([HAS_LOCMAF_BLOCK] 1).
  */
 internal object ReceiverStatsScalars {
     const val OBJECTS_RECEIVED = 0
@@ -240,5 +240,12 @@ internal object ReceiverStatsScalars {
     const val EVENT_TIMELINE_HEADERS_IGNORED = 24
     const val LOC_ORDER_GAPS = 25
     const val LOC_ORDER_FORCED = 26
-    const val COUNT = 27
+    const val HAS_LOCMAF_BLOCK = 27   // 1 when the stamp covered locmaf_objects_rebuilt through locmaf_resets
+    const val LOCMAF_OBJECTS_REBUILT = 28
+    const val LOCMAF_OBJECTS_UNDECODABLE = 29
+    const val LOCMAF_OBJECTS_EXPIRED = 30
+    const val LOCMAF_OBJECTS_LATE = 31
+    const val LOCMAF_GROUPS_EVICTED = 32
+    const val LOCMAF_RESETS = 33
+    const val COUNT = 34
 }

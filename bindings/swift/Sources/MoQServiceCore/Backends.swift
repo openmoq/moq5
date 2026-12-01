@@ -230,7 +230,8 @@ package protocol ReceiverBackendFactory {
 /// own fatal codes with the endpoint's), `isTerminal` (closed OR fatal --
 /// the object waiter's level term), `hasQueuedObjects` (stats under the C
 /// receiver lock). Service-thread only: `pollTrackEvent`, `pollObject`,
-/// `subscribe`, `unsubscribe`, `cancelFill`, `fillTrack`, `trackState`, and `detach` (the C receiver destroy, called
+/// `subscribe`, `unsubscribe`, `cancelFill`, `fillTrack`, `trackState`,
+/// `statistics`, and `detach` (the C receiver destroy, called
 /// exactly once, after which NO method may be called; queued undelivered
 /// objects die with it, like the C destroy).
 @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
@@ -247,6 +248,8 @@ package protocol ReceiverBackend: AnyObject, Sendable {
     func cancelFill(handleID: UInt64, initiatingRequestID: UInt64) -> ReceiverCommandResult
     func fillTrack(handleID: UInt64, options: MediaFillOptions) -> ReceiverCommandResult
     func trackState(handleID: UInt64) -> Result<ExtendedTrackSubscriptionState, MoQServiceError>
+    /// One stats snapshot (`moq_media_receiver_get_stats`), copied.
+    func statistics() throws -> MediaReceiver.Statistics
     func detach()
 }
 

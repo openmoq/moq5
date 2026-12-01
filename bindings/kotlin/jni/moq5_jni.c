@@ -2554,13 +2554,14 @@ static jint JNICALL moq5_impl_nativeReceiverPollMediaTimeline(JNIEnv *env, jobje
 /* -- the receiver STATS row ---------------------------------------------------
  *
  * ONE moq_media_receiver_get_stats read under the receiver pin, every field
- * of moq_media_receiver_stats_t through loc_order_forced published exactly
- * once into the block, in the struct's order; the two booleans as 0/1. The
- * block appended after tracks_malformed is published only when the library's
- * stamp covered all of it, through loc_order_forced: slot 16 says so (1), and
- * its slots are zero otherwise. The reserved field after catalog_revision and
- * the LOCMAF counters after loc_order_forced have no slot. */
-#define MOQ5_RX_STATS_SCALARS 27
+ * of moq_media_receiver_stats_t published exactly once into the block, in the
+ * struct's order; the two booleans as 0/1. Each of the two blocks appended
+ * after tracks_malformed is published only when the library's stamp covered
+ * all of it, and its slots are zero otherwise: the revision block through
+ * loc_order_forced (slot 16 says so, 1), and the LOCMAF block through
+ * locmaf_resets (slot 27). The reserved field after catalog_revision has no
+ * slot. */
+#define MOQ5_RX_STATS_SCALARS 34
 #define MOQ5_RX_STATS_COVERS(st, field) \
     ((size_t)(st).struct_size >= offsetof(moq_media_receiver_stats_t, field) + sizeof((st).field))
 
@@ -2613,6 +2614,15 @@ static jint JNICALL moq5_impl_nativeReceiverStats(JNIEnv *env, jobject self, jlo
             out[24] = (jlong)st.event_timeline_headers_ignored;
             out[25] = (jlong)st.loc_order_gaps;
             out[26] = (jlong)st.loc_order_forced;
+        }
+        if (MOQ5_RX_STATS_COVERS(st, locmaf_resets)) {
+            out[27] = 1;
+            out[28] = (jlong)st.locmaf_objects_rebuilt;
+            out[29] = (jlong)st.locmaf_objects_undecodable;
+            out[30] = (jlong)st.locmaf_objects_expired;
+            out[31] = (jlong)st.locmaf_objects_late;
+            out[32] = (jlong)st.locmaf_groups_evicted;
+            out[33] = (jlong)st.locmaf_resets;
         }
         (*env)->SetLongArrayRegion(env, scalars, 0, (jsize)MOQ5_RX_STATS_SCALARS, out);
     }

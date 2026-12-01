@@ -29,7 +29,7 @@ internal object NativeBridge {
      * LibMoQ version describes the library release, not the layout of this
      * method table, and the two move independently.
      */
-    const val ABI_EPOCH: Int = 19
+    const val ABI_EPOCH: Int = 20
 
     /** Mirrors `MOQ5_FEATURE_BRIDGE_HANDSHAKE`. */
     const val FEATURE_BRIDGE_HANDSHAKE: Long = 0x1L

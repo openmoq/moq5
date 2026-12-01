@@ -1349,6 +1349,24 @@ PyObject *test_stats_msf02(PyObject *module, PyObject *args)
     Py_RETURN_NONE;
 }
 
+/* _test_stats_locmaf(locmaf_objects_rebuilt, ..., locmaf_resets): script the
+ * LOCMAF block after loc_order_forced. */
+PyObject *test_stats_locmaf(PyObject *module, PyObject *args)
+{
+    (void)module;
+    unsigned long long v[6];
+    if (!PyArg_ParseTuple(args, "KKKKKK", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5])) return NULL;
+    pthread_mutex_lock(&mutex);
+    scripted_stats.locmaf_objects_rebuilt = v[0];
+    scripted_stats.locmaf_objects_undecodable = v[1];
+    scripted_stats.locmaf_objects_expired = v[2];
+    scripted_stats.locmaf_objects_late = v[3];
+    scripted_stats.locmaf_groups_evicted = v[4];
+    scripted_stats.locmaf_resets = v[5];
+    pthread_mutex_unlock(&mutex);
+    Py_RETURN_NONE;
+}
+
 PyObject *test_stats_size(PyObject *module, PyObject *value)
 {
     (void)module;
@@ -2126,6 +2144,7 @@ PyObject *test_layout(PyObject *module, PyObject *args)
     LAYOUT("desc_extension_count_end", END(moq_media_track_desc_t, extension_count));
     LAYOUT("supplement_v0", MOQ_MSF_TRACK_SUPPLEMENT_V0_SIZE);
     LAYOUT("stats_loc_order_forced_end", END(moq_media_receiver_stats_t, loc_order_forced));
+    LAYOUT("stats_locmaf_resets_end", END(moq_media_receiver_stats_t, locmaf_resets));
 #undef LAYOUT
     return d;
 }

@@ -726,8 +726,7 @@ public class MediaTimelineRecord internal constructor(
 
 /**
  * One snapshot of the receiver's statistics (`moq_media_receiver_stats_t`),
- * every field through `loc_order_forced` in the struct's order; the LOCMAF
- * counters after it are not carried. Counters keep all 64 bits. The drop
+ * every field in the struct's order. Counters keep all 64 bits. The drop
  * counters are distinct: [objectsDropped] (policy eviction, or an
  * unsubscribed track's purge), [parseDrops] (media-level parse failures),
  * [catalogDrops] (non-fatal catalog-update drops). [gapsReported] counts
@@ -756,6 +755,19 @@ public class MediaTimelineRecord internal constructor(
  * [locOrderGaps] counts objects the in-group ordering stage of an
  * "object"-mapped LOC track gave up on (a policy, not proof the network lost
  * them), and [locOrderForced] the advances its capacity forced.
+ *
+ * The fields from [locmafObjectsRebuilt] on are a second block, null
+ * together in the same way, counting LOCMAF tracks
+ * (draft-einarsson-moq-locmaf-01). Each LOCMAF object a track subscription
+ * receives is counted once: [locmafObjectsRebuilt] (decoded and handed to
+ * delivery as canonical CMAF; the queue may still drop it),
+ * [locmafObjectsUndecodable] (malformed, unsupported, without its reference,
+ * or refused by the per-group rules), [locmafObjectsExpired] (held for a fill
+ * hand-off that did not come in time, or past the hold's capacity) or
+ * [locmafObjectsLate] (its group already closed). [locmafGroupsEvicted]
+ * counts groups closed because a third opened while two were in flight, and
+ * [locmafResets] decoder resets (a reset stream, a datagram, a second
+ * subgroup or a disabled track).
  */
 public data class ReceiverStats(
     public val objectsReceived: ULong,
@@ -784,6 +796,12 @@ public data class ReceiverStats(
     public val eventTimelineHeadersIgnored: ULong? = null,
     public val locOrderGaps: ULong? = null,
     public val locOrderForced: ULong? = null,
+    public val locmafObjectsRebuilt: ULong? = null,
+    public val locmafObjectsUndecodable: ULong? = null,
+    public val locmafObjectsExpired: ULong? = null,
+    public val locmafObjectsLate: ULong? = null,
+    public val locmafGroupsEvicted: ULong? = null,
+    public val locmafResets: ULong? = null,
 )
 
 /**

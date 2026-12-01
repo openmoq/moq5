@@ -204,17 +204,24 @@ class Receiver:
 
     def stats(self) -> ReceiverStats:
         """Copy the stats snapshot; appended fields are None when not stamped."""
-        *legacy, block = _call(_native.receiver_stats, self.__handle)
-        if block is None:
-            return ReceiverStats(*legacy)
-        (revision, decompressed, failures, limited, refused, conflicts, ignored, headers, gaps,
-         forced) = block
-        return ReceiverStats(
-            *legacy, catalog_revision=_known_or_int(MsfRevision, revision),
-            objects_decompressed=decompressed, decompress_failures=failures,
-            decompress_limited=limited, compression_refused=refused,
-            compression_conflicts=conflicts, compression_ignored=ignored,
-            event_timeline_headers_ignored=headers, loc_order_gaps=gaps, loc_order_forced=forced)
+        *legacy, block, locmaf = _call(_native.receiver_stats, self.__handle)
+        observed: dict[str, object] = {}
+        if block is not None:
+            (revision, decompressed, failures, limited, refused, conflicts, ignored, headers, gaps,
+             forced) = block
+            observed.update(
+                catalog_revision=_known_or_int(MsfRevision, revision),
+                objects_decompressed=decompressed, decompress_failures=failures,
+                decompress_limited=limited, compression_refused=refused,
+                compression_conflicts=conflicts, compression_ignored=ignored,
+                event_timeline_headers_ignored=headers, loc_order_gaps=gaps, loc_order_forced=forced)
+        if locmaf is not None:
+            rebuilt, undecodable, expired, late, evicted, resets = locmaf
+            observed.update(
+                locmaf_objects_rebuilt=rebuilt, locmaf_objects_undecodable=undecodable,
+                locmaf_objects_expired=expired, locmaf_objects_late=late,
+                locmaf_groups_evicted=evicted, locmaf_resets=resets)
+        return ReceiverStats(*legacy, **observed)  # type: ignore[arg-type]
 
     def wait(self, timeout_us: int) -> WaitResult:
         """Wait for pollable work, a wake, terminal, or the timeout, sliced

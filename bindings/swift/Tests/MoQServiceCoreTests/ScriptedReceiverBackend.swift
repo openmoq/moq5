@@ -53,6 +53,7 @@ final class ScriptedReceiverBackend: ReceiverBackend, @unchecked Sendable {
         var cancelFillCalls: [CancelFillCall] = []
         var fillTrackCalls: [FillTrackCall] = []
         var trackStateCalls: [UInt64] = []
+        var statisticsCalls = 0
         var violations: [String] = []
         var serviceThread: Thread?
         var objectPollBlocked = false
@@ -67,6 +68,7 @@ final class ScriptedReceiverBackend: ReceiverBackend, @unchecked Sendable {
     private let cancelFillGate: TestGate?
     private let trackStateGate: TestGate?
     private var trackStates: [UInt64: Result<ExtendedTrackSubscriptionState, MoQServiceError>] = [:]
+    private var scriptedStatistics: Result<MediaReceiver.Statistics, MoQServiceError> = .success(.init())
     private var terminal = false
     private var scriptedFatal = false
     private var scriptedFatalCode: UInt64 = 0
@@ -216,7 +218,24 @@ final class ScriptedReceiverBackend: ReceiverBackend, @unchecked Sendable {
         return result
     }
 
+    func statistics() throws -> MediaReceiver.Statistics {
+        cond.lock()
+        tripwireLocked("statistics")
+        noteServiceThreadLocked("statistics")
+        r.statisticsCalls += 1
+        let result = scriptedStatistics
+        cond.broadcast()
+        cond.unlock()
+        return try result.get()
+    }
+
     // MARK: Test control
+
+    func scriptStatistics(_ result: Result<MediaReceiver.Statistics, MoQServiceError>) {
+        cond.lock()
+        scriptedStatistics = result
+        cond.unlock()
+    }
 
     func scriptTrackState(_ handleID: UInt64,
                           _ result: Result<ExtendedTrackSubscriptionState, MoQServiceError>) {

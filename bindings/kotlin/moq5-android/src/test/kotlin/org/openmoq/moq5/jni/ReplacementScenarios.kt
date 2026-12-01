@@ -305,7 +305,7 @@ internal object ReplacementScenarios {
         println("RESULT ok")
     }
 
-    /** The stats row's appended block from the real receiver: covered, with an MSF-02 catalog's revision and every counter zero. */
+    /** The stats row's appended blocks from the real receiver: both covered, with an MSF-02 catalog's revision and every counter zero. */
     fun statsRevision() {
         System.load(BridgeDsos.path("moq5_jni"))
         TrustRouteProbe.arm(emptyList())
@@ -318,14 +318,16 @@ internal object ReplacementScenarios {
             return sc
         }
         val before = stats()
-        check(before[ReceiverStatsScalars.HAS_REVISION_BLOCK] == 1L, "the library's stamp covers the block")
+        check(before[ReceiverStatsScalars.HAS_REVISION_BLOCK] == 1L && before[ReceiverStatsScalars.HAS_LOCMAF_BLOCK] == 1L, "the library's stamp covers both blocks")
         val sc = LongArray(ReceiverEventScalars.COUNT)
         discoverBase(root, rx, sc)
         val s = stats()
         check(s[ReceiverStatsScalars.HAS_REVISION_BLOCK] == 1L && s[ReceiverStatsScalars.CATALOG_REVISION] == 1L, "an MSF-02 catalog's revision is MOQ_MSF_REVISION_02 (1); got ${s.toList()}")
         check((ReceiverStatsScalars.OBJECTS_DECOMPRESSED..ReceiverStatsScalars.LOC_ORDER_FORCED).all { s[it] == 0L }, "no compression, header or ordering counts: ${s.toList()}")
+        check(s[ReceiverStatsScalars.HAS_LOCMAF_BLOCK] == 1L && (ReceiverStatsScalars.LOCMAF_OBJECTS_REBUILT..ReceiverStatsScalars.LOCMAF_RESETS).all { s[it] == 0L }, "the LOCMAF block covered, no LOCMAF counts: ${s.toList()}")
         val decoded = ReceiverStatsCodec.decode(s)
         check(decoded.catalogRevision == CatalogRevision.Msf02 && decoded.compressionRefused == 0uL && decoded.locOrderForced == 0uL, "decoded: $decoded")
+        check(decoded.locmafObjectsRebuilt == 0uL && decoded.locmafResets == 0uL, "decoded LOCMAF block: $decoded")
         cleanup("receiverstatsrevision", root, rx)
         println("RESULT ok")
     }
