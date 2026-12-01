@@ -72,6 +72,22 @@ if(MOQ_BUILD_TESTS)
         moq_locmaf_test(locmaf_packager_roundtrip moq::cmaf-packager)
     endif()
 
+    # The reference implementation's golden vectors (THIRD_PARTY.md), read
+    # with the JSON parser moq-msf vendors.
+    add_executable(test_locmaf_vectors tests/test_locmaf_vectors.c ${_locmaf_test_support})
+    target_include_directories(test_locmaf_vectors PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${PROJECT_SOURCE_DIR}/tests/support
+        ${PROJECT_SOURCE_DIR}/media/msf/vendor)
+    target_link_libraries(test_locmaf_vectors PRIVATE moq::locmaf)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(test_locmaf_vectors PRIVATE -Wall -Wextra -Wpedantic
+            $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+    endif()
+    add_test(NAME locmaf_vectors COMMAND test_locmaf_vectors
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors)
+    set_tests_properties(locmaf_vectors PROPERTIES LABELS "media;locmaf")
+
     # The functions kept out of the public API, built from the library's
     # sources because a shared build does not export them.
     add_executable(test_locmaf_internal tests/test_locmaf_internal.c

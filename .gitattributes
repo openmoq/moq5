@@ -7,3 +7,10 @@ patches/picoquic/*.patch text eol=lf whitespace=-space-before-tab,-trailing-spac
 patches/picotls/*.patch text eol=lf whitespace=-space-before-tab,-trailing-space,-blank-at-eof
 # This patch has no blank context or trailing space: only tab context is exempt.
 patches/picotls/0002-minicrypto-distinct-chacha20-object.patch whitespace=-space-before-tab
+# Third-party conformance vectors, checked against their manifests' SHA-256:
+# every byte stays as released, text files included.
+media/locmaf/tests/vectors/** -text
+media/locmaf/tests/vectors/**/*.mp4 binary
+media/locmaf/tests/vectors/**/*.cmfc binary
+media/locmaf/tests/vectors/**/*.locmafobj binary
+media/locmaf/tests/vectors/**/*.locmaf binary
