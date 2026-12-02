@@ -360,6 +360,10 @@ moq_result_t moq_transport_bridge_create(
      * cannot hold a key beside its SEND_DATA: those streams go out with
      * each SEND_DATA's own priority, without the group order. */
     (void)moq_session_set_data_priority_updates(session, true);
+    /* A FETCH response has no deadline and its receiver sets its pace: keep
+     * one slowly read response from filling the budget every stream shares. */
+    moq_session_set_owner_fetch_window(
+        session, b, b->max_retained_bytes / BRIDGE_FETCH_WINDOW_DIVISOR);
 
     *out = b;
     return MOQ_OK;
@@ -2788,6 +2792,8 @@ static void bridge_count_sent(moq_transport_bridge_t *b,
             (*e)->subgroup_header_len =
                 bridge_session_subgroup_header_size(b->session, &p->act.u.send_data);
         (*e)->bytes_sent += n;
+        if (n > 0 && p->meta.mode == MOQ_SCHED_MODE_FETCH)
+            bridge_session_on_fetch_data_accepted(b->session, p->stream_ref, n);
         /* A pending retry can have entered the heap while its old header
          * was drained. Accepted payload bytes restore the held class now. */
         if (d) bridge_dstream_requeue(b, d);

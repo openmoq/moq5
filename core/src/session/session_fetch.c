@@ -232,6 +232,55 @@ void fetch_on_request_goaway_release(moq_session_t *s, int slot)
     e->generation++;
 }
 
+/* -- FETCH send window --------------------------------------------- */
+
+static uint64_t fetch_send_data_bytes(const moq_send_data_action_t *d)
+{
+    return (uint64_t)d->header_len + (d->payload ? moq_rcbuf_len(d->payload) : 0);
+}
+
+/* Whether the owner's window refuses `bytes` more on this response. A
+ * response with nothing unaccepted is never refused. */
+static bool fetch_send_window_refuses(const moq_session_t *s,
+                                      const moq_fetch_entry_t *e, uint64_t bytes)
+{
+    if (!s->fetch_send_window || !e->data_unaccepted) return false;
+    return e->data_unaccepted >= s->fetch_send_window ||
+           bytes > s->fetch_send_window - e->data_unaccepted;
+}
+
+void bridge_session_on_fetch_data_accepted(moq_session_t *s, moq_stream_ref_t ref,
+                                           uint64_t bytes)
+{
+    for (int32_t i = s->fetch_occ_head; i >= 0; i = s->fetches[i].occ_next) {
+        moq_fetch_entry_t *f = &s->fetches[i];
+        if (f->role != MOQ_FETCH_ROLE_PUBLISHER || f->data_stream_ref._v != ref._v)
+            continue;
+        f->data_unaccepted -= bytes < f->data_unaccepted ? bytes : f->data_unaccepted;
+        return;
+    }
+}
+
+void fetch_drop_custody(moq_session_t *s)
+{
+    for (int32_t i = s->fetch_occ_head; i >= 0; i = s->fetches[i].occ_next)
+        s->fetches[i].data_unaccepted = 0;
+    for (size_t i = s->action_head; i != s->action_tail; ++i) {
+        const moq_action_t *a = &s->actions[i % s->action_cap];
+        if (a->kind != MOQ_ACTION_SEND_DATA ||
+            s->action_meta[i % s->action_cap].mode != MOQ_SCHED_MODE_FETCH)
+            continue;
+        for (int32_t j = s->fetch_occ_head; j >= 0; j = s->fetches[j].occ_next) {
+            moq_fetch_entry_t *f = &s->fetches[j];
+            if (f->role != MOQ_FETCH_ROLE_PUBLISHER ||
+                f->data_stream_ref._v != a->u.send_data.stream_ref._v)
+                continue;
+            f->data_unaccepted += fetch_send_data_bytes(&a->u.send_data);
+            break;
+        }
+    }
+}
+
 /* -- Inbound FETCH handler ----------------------------------------- */
 
 /* -- Inbound REQUEST_UPDATE on a FETCH this side serves ----------------- */
@@ -2940,6 +2989,8 @@ moq_result_t moq_session_write_fetch_object(
     if (action_queue_avail(s) < slots_needed) return MOQ_ERR_WOULD_BLOCK;
 
     moq_fetch_entry_t *entry = &s->fetches[slot];
+    if (fetch_send_window_refuses(s, entry, (uint64_t)payload_len + props_len))
+        return MOQ_ERR_WOULD_BLOCK;
 
     if (has_props) {
         /* Two-action encoding:
@@ -3008,6 +3059,8 @@ moq_result_t moq_session_write_fetch_object(
             if (cfg->payload) moq_rcbuf_decref(cfg->payload);
             return rc;
         }
+        entry->data_unaccepted += fetch_send_data_bytes(&a1.u.send_data) +
+                                  fetch_send_data_bytes(&a2.u.send_data);
     } else {
         /* Single-action encoding: header = flags+fields+payload_len. */
         moq_fetch_object_encode_args_t obj_args = {
@@ -3045,6 +3098,7 @@ moq_result_t moq_session_write_fetch_object(
             if (cfg->payload) moq_rcbuf_decref(cfg->payload);
             return rc;
         }
+        entry->data_unaccepted += fetch_send_data_bytes(&a.u.send_data);
     }
 
     entry->prior.has_prev = true;
@@ -3082,6 +3136,7 @@ static moq_result_t fetch_range_marker(
     if (action_queue_full(s)) return MOQ_ERR_WOULD_BLOCK;
 
     moq_fetch_entry_t *entry = &s->fetches[slot];
+    if (fetch_send_window_refuses(s, entry, 0)) return MOQ_ERR_WOULD_BLOCK;
 
     moq_action_t a;
     memset(&a, 0, sizeof(a));
@@ -3102,6 +3157,7 @@ static moq_result_t fetch_range_marker(
 
     rc = push_action(s, &a);
     if (rc < 0) return rc;
+    entry->data_unaccepted += fetch_send_data_bytes(&a.u.send_data);
 
     /* A range marker advances the prior Location only; prior actual-object
      * metadata (subgroup/priority) is unchanged. */

@@ -996,7 +996,9 @@ void moq_session_unregister_transport_owner(moq_session_t *s,
          * Output the owner retained leaves its custody with it. */
         bridge_session_abandon_data_opens(s);
         bridge_session_drop_custody(s);
+        fetch_drop_custody(s);
         s->transport_owner = NULL;
+        s->fetch_send_window = 0;
         s->has_owner_deadline = false;
         s->owner_deadline_us = 0;
     }
@@ -1008,6 +1010,13 @@ void moq_session_set_owner_deadline(moq_session_t *s, const void *owner,
     if (!s || !owner || s->transport_owner != owner) return;
     s->has_owner_deadline = has;
     s->owner_deadline_us = has ? deadline_us : 0;
+}
+
+void moq_session_set_owner_fetch_window(moq_session_t *s, const void *owner,
+                                        uint64_t bytes)
+{
+    if (!s || !owner || s->transport_owner != owner) return;
+    s->fetch_send_window = bytes;
 }
 
 moq_uni_class_t moq_session_classify_peer_uni(const moq_session_t *s,

@@ -27,6 +27,9 @@ extern unsigned long long moq_bridge_map_lookups;
 
 #define BRIDGE_DEFAULT_MAX_STREAMS    128
 #define BRIDGE_DEFAULT_MAX_PENDING     64
+/* One FETCH response may hold this part of max_retained_bytes while its
+ * stream refuses writes (the fetch send window). */
+#define BRIDGE_FETCH_WINDOW_DIVISOR    4
 /* Actions one service pass will drain. Replaces the bound that the old
  * "stop draining once anything is pending" rule provided implicitly, so a
  * pass is still hard-bounded now that per-stream ordering is enforced at
@@ -667,6 +670,12 @@ bool bridge_session_take_data_timeout(moq_session_t *s, moq_stream_ref_t ref,
  * left the bridge's custody. Clears only that custody; a recognized
  * terminal, an owed reset and a negotiated subgroup timer are unaffected. */
 void bridge_session_on_data_fin_accepted(moq_session_t *s, moq_stream_ref_t ref);
+/* The endpoint accepted `bytes` of an Object or range marker of the FETCH
+ * response on local data stream `ref`: they leave the response's unaccepted
+ * count, which the fetch send window is compared with (see
+ * moq_session_set_owner_fetch_window). A ref no live FETCH serves is ignored. */
+void bridge_session_on_fetch_data_accepted(moq_session_t *s, moq_stream_ref_t ref,
+                                           uint64_t bytes);
 /* The bridge is dropping its storage (destroy, fatal or close) while the
  * session may survive: every subgroup's timed output leaves its custody,
  * with no FIN, reset or terminal fabricated and no recognized debt removed. */

@@ -64,6 +64,14 @@
  * normal flow-control state: it never drops queued work and never
  * escalates to a connection error on its own.
  *
+ * A FETCH response is the one kind of data whose receiver sets its pace and
+ * which no deadline ever removes, so it gets a limit of its own inside that
+ * storage: the session refuses further Objects of a response
+ * (MOQ_ERR_WOULD_BLOCK from moq_session_write_fetch_object) while a quarter
+ * of max_retained_bytes of it waits for the endpoint. One response whose
+ * stream is flow-control blocked therefore leaves the control channel and
+ * the other streams of the connection running.
+ *
  * -- Buffer ownership (outbound) --
  *
  * On OK: bridge calls moq_action_cleanup (rcbuf payload decrefs).
@@ -449,7 +457,8 @@ typedef struct moq_transport_bridge_cfg {
     uint32_t           max_tombstones; /* 0 = default 64 */
     /* Appended: the most data bytes the bridge holds back for the endpoint,
      * to hand over in priority order; at the limit the application sees
-     * backpressure. 0 = MOQ_TRANSPORT_BRIDGE_RETAINED_DEFAULT. */
+     * backpressure. One FETCH response may hold a quarter of it.
+     * 0 = MOQ_TRANSPORT_BRIDGE_RETAINED_DEFAULT. */
     uint64_t           max_retained_bytes;
 } moq_transport_bridge_cfg_t;
 
