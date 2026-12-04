@@ -635,6 +635,33 @@ if(MOQ_BUILD_TESTS)
         add_test(NAME pq_sim_shared_admission COMMAND test_pq_sim_shared_admission)
         set_tests_properties(pq_sim_shared_admission PROPERTIES TIMEOUT 300)
 
+        # A FETCH response its fetcher stopped reading, over real picoquic:
+        # live data still arrives, and the send queue holds no more of the
+        # response than one stream's share.
+        add_executable(test_pq_sim_parked_fetch
+            tests/test_pq_sim_parked_fetch.c moq_picoquic.c
+            picoquic_endpoint.c ../common/moq_pq_send_queue.c)
+        target_compile_definitions(test_pq_sim_parked_fetch PRIVATE
+            MOQ_BUILDING MOQ_PICOQUIC_TESTING
+            PICOQUIC_SOURCE_DIR="${MOQ_PICOQUIC_SOURCE_DIR}")
+        target_include_directories(test_pq_sim_parked_fetch PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../common
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/support
+            "${MOQ_PICOQUIC_SOURCE_DIR}/picoquic")
+        target_link_libraries(test_pq_sim_parked_fetch PRIVATE
+            moq::core
+            picoquic-test
+            ${_adapter_tls_link})
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+            target_compile_options(test_pq_sim_parked_fetch PRIVATE
+                -Wall -Wextra -Wpedantic
+                $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+        endif()
+        add_test(NAME pq_sim_parked_fetch COMMAND test_pq_sim_parked_fetch)
+        set_tests_properties(pq_sim_parked_fetch PROPERTIES TIMEOUT 300)
+
         include(${PROJECT_SOURCE_DIR}/cmake/MoqPicoquicTerminalTests.cmake)
         moq_add_picoquic_terminal_tests(pq moq::adapter-picoquic ${_adapter_tls_link})
     endif()

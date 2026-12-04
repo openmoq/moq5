@@ -8,9 +8,11 @@
  * write_payload() copy/retain the bytes into the adapter-owned send queue and
  * mark the stream active; picoquic later asks for them via
  * picoquic_callback_prepare_to_send, serviced by pq_endpoint_on_prepare_to_send.
- * write returns WOULD_BLOCK only when the queue's byte cap, one for the whole
+ * write returns WOULD_BLOCK when the queue's byte cap, one for the whole
  * connection, is reached (MOQ_TRANSPORT_CAP_SHARED_ADMISSION), so the bridge
- * retains and retries, and offers no other stream's bytes meanwhile.
+ * retains and retries, and offers no other stream's bytes meanwhile; or when
+ * the stream holds its share of the cap (MOQ_TRANSPORT_CAP_STREAM_SHARE), so
+ * the bridge holds back that stream alone.
  * reset_stream and stop_sending return codes are checked — non-zero maps to
  * ERROR (the bridge treats this as fatal).
  *
@@ -391,7 +393,8 @@ int pq_endpoint_init(moq_transport_endpoint_ops_t *ops,
                            MOQ_TRANSPORT_CAP_HOLD_INPUT |
                            MOQ_TRANSPORT_CAP_RELIABLE_RESET |
                            MOQ_TRANSPORT_CAP_STREAM_DRAINED |
-                           MOQ_TRANSPORT_CAP_SHARED_ADMISSION,
+                           MOQ_TRANSPORT_CAP_SHARED_ADMISSION |
+                           MOQ_TRANSPORT_CAP_STREAM_SHARE,
         .open_uni        = pq_open_uni,
         .open_bidi       = pq_open_bidi,
         .write           = pq_write,

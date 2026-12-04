@@ -23,6 +23,7 @@
 #include "pico_wt_harness.h"
 #include "../pico_wt_adapter.h"
 #include "../../../tests/support/fin_obligations.h"
+#include "../../../core/src/bridge/transport_bridge_internal.h"
 
 #include <moq/pico_wt.h>
 #include <moq/rcbuf.h>
@@ -53,6 +54,8 @@ typedef struct {
     moq_transport_endpoint_ops_t orig;
     moq_pq_send_queue_t *queue;
     uint64_t cap;
+    moq_transport_bridge_t *bridge;
+    bool (*orig_budget_spent)(void *);
     uint32_t refused;            /* writes the queue refused */
     uint32_t coalesced_spent;    /* FIN-only, onto held bytes, budget spent: taken */
     uint32_t standalone_spent;   /* FIN-only, no held bytes, budget spent: refused */
@@ -117,8 +120,13 @@ static void tap_install(moq_pico_wt_conn_t *conn, bool advertise)
     moq_transport_endpoint_ops_t *ops = &conn->endpoint_ops;
     CHECK((ops->capabilities & MOQ_TRANSPORT_CAP_SHARED_ADMISSION) != 0);
     g_tap.orig = *ops;
-    if (!advertise)
+    g_tap.bridge = conn->bridge;
+    g_tap.orig_budget_spent = conn->bridge ? conn->bridge->budget_spent : NULL;
+    CHECK(g_tap.orig_budget_spent != NULL);
+    if (!advertise) {
         ops->capabilities &= ~(uint32_t)MOQ_TRANSPORT_CAP_SHARED_ADMISSION;
+        if (conn->bridge) conn->bridge->budget_spent = NULL;
+    }
     ops->write = tap_write;
     if (ops->write_payload) ops->write_payload = tap_write_payload;
 }
@@ -127,6 +135,8 @@ static void tap_remove(moq_pico_wt_conn_t *conn)
 {
     conn->endpoint_ops.write = g_tap.orig.write;
     conn->endpoint_ops.write_payload = g_tap.orig.write_payload;
+    conn->endpoint_ops.capabilities = g_tap.orig.capabilities;
+    if (g_tap.bridge) g_tap.bridge->budget_spent = g_tap.orig_budget_spent;
 }
 
 /* -- subscriptions, data and what the subscriber received ---------------- */

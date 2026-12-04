@@ -67,6 +67,7 @@ struct moq_pq_send_queue {
     size_t       noffs;
     size_t       offs_cap;
     uint64_t     cap;
+    uint64_t     stream_cap;  /* one stream's share of cap */
     uint64_t     queued;      /* aggregate remaining bytes across streams */
     uint64_t     fin_markers; /* standalone FIN chunks; one budget unit each */
     pq_stream_t *streams;
@@ -110,6 +111,8 @@ moq_pq_send_queue_t *moq_pq_send_queue_create(const moq_alloc_t *alloc,
     memset(q, 0, sizeof(*q));
     q->alloc = *alloc;
     q->cap = pq_env_cap(cap ? cap : MOQ_PQ_SEND_QUEUE_CAP_DEFAULT);
+    q->stream_cap = q->cap / 4u > MOQ_PQ_SEND_QUEUE_STREAM_MIN
+        ? q->cap / 4u : MOQ_PQ_SEND_QUEUE_STREAM_MIN;
     return q;
 }
 
@@ -397,6 +400,15 @@ static bool pq_budget_full(const moq_pq_send_queue_t *q)
     return q->queued >= q->cap || q->fin_markers >= q->cap - q->queued;
 }
 
+/* A push adding bytes to `s` is refused once it holds its share, a
+ * low-water mark as for the aggregate: the transport may be unable to send
+ * it (no flow-control credit from its peer), and its bytes must not take
+ * the budget every other stream shares. */
+static bool pq_refuses(const moq_pq_send_queue_t *q, const pq_stream_t *s)
+{
+    return pq_budget_full(q) || (s && s->remaining >= q->stream_cap);
+}
+
 /* Enqueue `c`; a stream's first bytes give it a rank. */
 static void pq_append(moq_pq_send_queue_t *q, pq_stream_t *s, pq_chunk_t *c)
 {
@@ -433,7 +445,7 @@ int moq_pq_send_queue_push_copy(moq_pq_send_queue_t *q, uint64_t sid,
     if (len == 0 && !fin) return 1;
     pq_stream_t *s = pq_find(q, sid);
     const bool needs_marker = len == 0 && (!s || !s->tail);
-    if ((len > 0 || needs_marker) && pq_budget_full(q)) {
+    if ((len > 0 && pq_refuses(q, s)) || (needs_marker && pq_budget_full(q))) {
         q->would_block++;
         return 0;
     }
@@ -481,7 +493,7 @@ int moq_pq_send_queue_push_rcbuf(moq_pq_send_queue_t *q, uint64_t sid,
         return moq_pq_send_queue_push_copy(q, sid, NULL, 0, fin);
 
     pq_stream_t *s = pq_find(q, sid);
-    if (pq_budget_full(q)) {
+    if (pq_refuses(q, s)) {
         q->would_block++;
         return 0;
     }

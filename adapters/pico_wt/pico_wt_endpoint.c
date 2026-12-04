@@ -102,7 +102,8 @@ int pico_wt_endpoint_apply_priorities(pico_wt_endpoint_ctx_t *ctx)
 }
 
 /* Map a queue push result to the bridge write contract: a refusal is the
- * queue's one cap for the connection (MOQ_TRANSPORT_CAP_SHARED_ADMISSION). On
+ * queue's one cap for the connection (MOQ_TRANSPORT_CAP_SHARED_ADMISSION) or
+ * the stream's share of it (MOQ_TRANSPORT_CAP_STREAM_SHARE). On
  * accept, mark the stream active with its h3zero stream context so h3zero
  * routes prepare_to_send back to our provide_data path. */
 static moq_transport_result_t wt_push_result(pico_wt_endpoint_ctx_t *ep,
@@ -114,6 +115,15 @@ static moq_transport_result_t wt_push_result(pico_wt_endpoint_ctx_t *ep,
     if (picoquic_mark_active_stream(ep->cnx, stream_id, 1, sc) != 0)
         return MOQ_TRANSPORT_ERROR;
     return MOQ_TRANSPORT_OK;
+}
+
+/* The queue's cap is the shared budget; a refusal while it has room was the
+ * stream's share. A released connection answers false: the write itself
+ * reports that. */
+static bool ep_budget_spent(void *ctx)
+{
+    pico_wt_endpoint_ctx_t *ep = (pico_wt_endpoint_ctx_t *)ctx;
+    return ep->cnx && moq_pq_send_queue_budget_full(ep->queue);
 }
 
 static moq_transport_result_t ep_write(void *ctx, uint64_t stream_id,
@@ -573,7 +583,8 @@ int pico_wt_endpoint_init(moq_transport_endpoint_ops_t *ops,
                            MOQ_TRANSPORT_CAP_HOLD_INPUT |
                            MOQ_TRANSPORT_CAP_RELIABLE_RESET |
                            MOQ_TRANSPORT_CAP_STREAM_DRAINED |
-                           MOQ_TRANSPORT_CAP_SHARED_ADMISSION,
+                           MOQ_TRANSPORT_CAP_SHARED_ADMISSION |
+                           MOQ_TRANSPORT_CAP_STREAM_SHARE,
         .open_uni        = ep_open_uni,
         .set_stream_priority = ep_priority,
         .open_bidi       = ep_open_bidi,
@@ -585,6 +596,7 @@ int pico_wt_endpoint_init(moq_transport_endpoint_ops_t *ops,
         .max_datagram_size = NULL,
         .close_transport = ep_close,
         .reset_stream_at = ep_reset_at,
+        .budget_spent    = ep_budget_spent,
     };
 #if defined(PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION) && PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION >= 1
     ops->capabilities |= MOQ_TRANSPORT_CAP_COMMIT_REPORT;

@@ -526,6 +526,34 @@ if(MOQ_BUILD_TESTS AND TARGET picoquic-test AND MOQ_PICOQUIC_SOURCE_DIR)
     add_test(NAME pico_wt_shared_admission COMMAND test_pico_wt_shared_admission)
     set_tests_properties(pico_wt_shared_admission PROPERTIES TIMEOUT 300)
 
+    # A FETCH response its fetcher stopped reading: live data still arrives,
+    # and the send queue holds no more of the response than one stream's
+    # share.
+    add_executable(test_pico_wt_parked_fetch
+        tests/test_pico_wt_parked_fetch.c
+        tests/pico_wt_harness.c
+        pico_wt_adapter.c
+        pico_wt_endpoint.c
+        ../common/moq_pq_send_queue.c
+    )
+    target_compile_definitions(test_pico_wt_parked_fetch PRIVATE
+        MOQ_PICO_WT_TESTING
+        PICOQUIC_SOURCE_DIR="${MOQ_PICOQUIC_SOURCE_DIR}")
+    target_include_directories(test_pico_wt_parked_fetch PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+    target_link_libraries(test_pico_wt_parked_fetch PRIVATE
+        moq::adapter-pico-wt
+        picoquic-test
+    )
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(test_pico_wt_parked_fetch PRIVATE
+            -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+    endif()
+    add_test(NAME pico_wt_parked_fetch COMMAND test_pico_wt_parked_fetch)
+    set_tests_properties(pico_wt_parked_fetch PROPERTIES TIMEOUT 300)
+
     # Receive-backpressure lifecycle: what happens to a paused stream on FIN,
     # RESET, STOP_SENDING, teardown, and before the connection is READY.
     # Recompiles the adapter sources so the test build can reach the

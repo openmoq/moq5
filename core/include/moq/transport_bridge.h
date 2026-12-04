@@ -255,6 +255,10 @@ typedef enum moq_transport_cap {
      * budget for the stream bytes the endpoint holds is spent (see "Shared
      * admission" below). */
     MOQ_TRANSPORT_CAP_SHARED_ADMISSION = 1u << 7,
+    /* With MOQ_TRANSPORT_CAP_SHARED_ADMISSION and budget_spent(): write()
+     * and write_payload() also refuse a write adding bytes to a stream that
+     * holds its share of the budget (see "Shared admission" below). */
+    MOQ_TRANSPORT_CAP_STREAM_SHARE = 1u << 8,
 } moq_transport_cap_t;
 
 /* Private ingress outcome of on_peer_uni_bytes / on_peer_uni_rcbuf /
@@ -309,6 +313,13 @@ typedef enum moq_transport_cap {
  * hand-off. An endpoint that reports its budget through budget_spent() is
  * asked at the start of each hand-off instead, and a spent budget makes the
  * whole hand-off one that follows a refusal.
+ *
+ * An endpoint that reports its budget may declare
+ * MOQ_TRANSPORT_CAP_STREAM_SHARE: it then also refuses a write adding bytes
+ * to a stream that already holds its share of the budget, so that a stream
+ * its peer gives no flow-control credit cannot hold the whole budget. Asked
+ * after such a refusal, budget_spent() answers false, and the bridge holds
+ * back that stream alone, as without shared admission.
  *
  * -- Reset/stop/close contract --
  *

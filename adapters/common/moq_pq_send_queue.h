@@ -23,6 +23,14 @@
  * distinct keys share the least urgent native level rather than preventing
  * a ready stream from starting behind peers that still hold bytes.
  *
+ * One stream holds at most a quarter of the cap, and never less than
+ * MOQ_PQ_SEND_QUEUE_STREAM_MIN: a push adding bytes to a stream that already
+ * holds that many is refused while the budget may still have room, so a
+ * stream the transport cannot send (its peer gives it no flow-control credit)
+ * never holds the budget every other stream needs. As for the aggregate, a
+ * stream's first write goes in whole whatever its size. A cap of four times
+ * the minimum or less leaves each stream the whole budget.
+ *
  * Transport-agnostic (no picoquic dependency): the endpoint owns the picoquic
  * glue (mark_active_stream / provide_stream_data_buffer). Single-threaded:
  * confined to the network thread like the rest of the adapter.
@@ -44,6 +52,9 @@ extern "C" {
  * order or out of reach of a delivery timeout (the bridge holds the rest);
  * large enough to keep a fast link busy between services. */
 #define MOQ_PQ_SEND_QUEUE_CAP_DEFAULT ((uint64_t)(128u * 1024u))
+/* The least one stream's share of the cap can be: a few writes of a typical
+ * media object. */
+#define MOQ_PQ_SEND_QUEUE_STREAM_MIN ((uint64_t)(16u * 1024u))
 
 typedef struct moq_pq_send_queue moq_pq_send_queue_t;
 
@@ -92,8 +103,9 @@ moq_pq_send_queue_t *moq_pq_send_queue_create(const moq_alloc_t *alloc,
 void moq_pq_send_queue_destroy(moq_pq_send_queue_t *q);
 
 /* Append a copy of `data[0..len)` to stream `sid`. `fin` marks it as the
- * stream's final chunk. Returns 1 if accepted, 0 if a cap would be exceeded
- * (the caller returns WOULD_BLOCK), -1 on allocation failure. */
+ * stream's final chunk. Returns 1 if accepted, 0 if the aggregate cap or the
+ * stream's share is reached (the caller returns WOULD_BLOCK;
+ * moq_pq_send_queue_budget_full tells which), -1 on allocation failure. */
 int moq_pq_send_queue_push_copy(moq_pq_send_queue_t *q, uint64_t sid,
                                 const uint8_t *data, size_t len, bool fin);
 
@@ -144,7 +156,8 @@ bool moq_pq_send_queue_budget_full(const moq_pq_send_queue_t *q);
 uint64_t moq_pq_send_queue_queued_bytes(const moq_pq_send_queue_t *q);
 
 /* Telemetry: peak payload bytes, and pushes refused for hitting the combined
- * byte/standalone-FIN cap. queued_bytes/high_water exclude marker charges. */
+ * byte/standalone-FIN cap or a stream's share. queued_bytes/high_water
+ * exclude marker charges. */
 uint64_t moq_pq_send_queue_high_water(const moq_pq_send_queue_t *q);
 uint64_t moq_pq_send_queue_would_block_count(const moq_pq_send_queue_t *q);
 

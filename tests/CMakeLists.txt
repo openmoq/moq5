@@ -1375,6 +1375,10 @@ if(TARGET moq::sim)
     add_executable(test_bridge_fetch_send_window unit/test_bridge_fetch_send_window.c)
     target_link_libraries(test_bridge_fetch_send_window PRIVATE moq-core-test-internals moq::sim)
     add_test(NAME bridge_fetch_send_window COMMAND test_bridge_fetch_send_window)
+    add_executable(test_bridge_fetch_shared_queue unit/test_bridge_fetch_shared_queue.c
+        ../adapters/common/moq_pq_send_queue.c)
+    target_link_libraries(test_bridge_fetch_shared_queue PRIVATE moq-core-test-internals moq::sim)
+    add_test(NAME bridge_fetch_shared_queue COMMAND test_bridge_fetch_shared_queue)
 
     add_executable(test_abi_old_callers_d22 unit/test_abi_old_callers_d22.c)
     target_link_libraries(test_abi_old_callers_d22 PRIVATE moq-core-test-internals moq::sim)

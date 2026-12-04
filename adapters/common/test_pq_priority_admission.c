@@ -4,8 +4,9 @@
  * even level, but must not prevent a more urgent stream from starting.
  *
  * Rows: copy/rcbuf x 126/127 peers x shared/distinct keys, plus byte-cap
- * refusal and bare-FIN controls. These exercise the actual adapter queue;
- * they do not model native transport flow control or packet transmission.
+ * refusal, bare-FIN controls and one stream's share of the budget. These
+ * exercise the actual adapter queue; they do not model native transport flow
+ * control or packet transmission.
  */
 #include "moq_pq_send_queue.h"
 
@@ -213,6 +214,90 @@ done:
     printf("fin_capacity retained=%u failures=%u\n", retained, failures - before);
 }
 
+static int push_n(moq_pq_send_queue_t *q, uint64_t sid, size_t n, bool retained)
+{
+    static uint8_t bytes[65536];
+    memset(bytes, byte, sizeof(bytes));
+    if (n > sizeof(bytes)) return -2;
+    if (!retained) return moq_pq_send_queue_push_copy(q, sid, bytes, n, false);
+    moq_rcbuf_t *buf = NULL;
+    if (moq_rcbuf_create(&alloc, bytes, n, &buf) != MOQ_OK) return -2;
+    const int rc = moq_pq_send_queue_push_rcbuf(q, sid, buf, false);
+    moq_rcbuf_decref(buf);
+    return rc;
+}
+
+/* Take `n` bytes of `sid`, as the transport does when it sends them. */
+static void take(moq_pq_send_queue_t *q, uint64_t sid, size_t n)
+{
+    static uint8_t out[65536];
+    size_t nbytes = 0;
+    bool fin = false, active = false;
+    CHECK(n <= sizeof(out));
+    CHECK(moq_pq_send_queue_plan(q, sid, n, &nbytes, &fin, &active));
+    CHECK(nbytes == n);
+    moq_pq_send_queue_commit(q, sid, out, nbytes);
+}
+
+/* One stream holds at most a quarter of the budget, so a stream the
+ * transport takes nothing from (its peer stopped reading) cannot hold the
+ * whole budget and refuse every other stream. The refusal is the stream's
+ * own: the budget is not spent, another stream is admitted, and a FIN still
+ * goes onto the bytes the stream holds. A stream holding nothing takes its
+ * first write whatever its size, as an empty budget does, and a stream the
+ * transport takes bytes from again is admitted again. The default budget:
+ * 128 KiB, a share of 32 KiB. */
+static void row_stream_share(bool retained)
+{
+    const unsigned before = failures;
+    moq_pq_send_queue_t *q = moq_pq_send_queue_create(&alloc, 0);
+    CHECK(q != NULL);
+    if (!q) goto done;
+    CHECK(open_key(q, 3, 20) && open_key(q, 7, 20) && open_key(q, 11, 20));
+    CHECK(push_n(q, 3, 30000, retained) == 1);
+    CHECK(push_n(q, 3, 2768, retained) == 1);          /* 32768: the share */
+    CHECK(push_n(q, 3, 1, retained) == 0);
+    CHECK(!moq_pq_send_queue_budget_full(q));
+    CHECK(moq_pq_send_queue_would_block_count(q) == 1);
+    CHECK(push_n(q, 7, 30000, retained) == 1);
+    CHECK(push_n(q, 11, 40000, retained) == 1);        /* first write: whole */
+    CHECK(push_n(q, 11, 1, retained) == 0);
+    CHECK(!moq_pq_send_queue_budget_full(q));
+    CHECK(moq_pq_send_queue_queued_bytes(q) == 102768);
+    take(q, 3, 3000);                                  /* 29768 held */
+    CHECK(push_n(q, 3, 6000, retained) == 1);          /* crosses the share */
+    CHECK(push_n(q, 3, 1, retained) == 0);
+    CHECK(moq_pq_send_queue_push_copy(q, 3, NULL, 0, true) == 1);
+    CHECK(moq_pq_send_queue_queued_bytes(q) == 105768);
+    CHECK(moq_pq_send_queue_would_block_count(q) == 3);
+done:
+    moq_pq_send_queue_destroy(q);
+    CHECK(live_bytes == 0);
+    printf("stream_share retained=%u failures=%u\n", retained, failures - before);
+}
+
+/* A budget of four times the least share or less leaves each stream the
+ * whole of it: one stream fills it, and only the budget refuses. */
+static void row_small_budget_share(bool retained)
+{
+    const unsigned before = failures;
+    moq_pq_send_queue_t *q = moq_pq_send_queue_create(&alloc, 4096);
+    CHECK(q != NULL);
+    if (!q) goto done;
+    CHECK(open_key(q, 3, 20) && open_key(q, 7, 20));
+    CHECK(push_n(q, 3, 2000, retained) == 1);
+    CHECK(push_n(q, 3, 2000, retained) == 1);
+    CHECK(push_n(q, 3, 95, retained) == 1);            /* 4095 */
+    CHECK(push_n(q, 3, 10, retained) == 1);            /* crosses the cap */
+    CHECK(moq_pq_send_queue_budget_full(q));
+    CHECK(push_n(q, 7, 1, retained) == 0);
+    CHECK(moq_pq_send_queue_would_block_count(q) == 1);
+done:
+    moq_pq_send_queue_destroy(q);
+    CHECK(live_bytes == 0);
+    printf("small_budget_share retained=%u failures=%u\n", retained, failures - before);
+}
+
 int main(void)
 {
     for (unsigned retained = 0; retained < 2; ++retained) {
@@ -222,7 +307,9 @@ int main(void)
         }
         row_byte_cap(retained != 0);
         row_fin_capacity(retained != 0);
+        row_stream_share(retained != 0);
+        row_small_budget_share(retained != 0);
     }
-    printf("12 rows, failures=%u, live_bytes=%zu\n", failures, live_bytes);
+    printf("16 rows, failures=%u, live_bytes=%zu\n", failures, live_bytes);
     return failures ? 1 : 0;
 }

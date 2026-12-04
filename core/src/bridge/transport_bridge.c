@@ -4868,10 +4868,12 @@ static bridge_dstream_t *bridge_pump_pick_empty(const moq_transport_bridge_t *b)
  * run, retaining a partial continuation in that same head. Sets *progress if
  * anything went.
  *
- * An endpoint with MOQ_TRANSPORT_CAP_SHARED_ADMISSION refuses a write only
- * when its connection-wide budget is spent, which no other stream's write
- * can change: from that refusal on, only work that adds no bytes is offered,
- * until a reset it accepts may have given capacity back. */
+ * An endpoint with MOQ_TRANSPORT_CAP_SHARED_ADMISSION refuses a write when
+ * its connection-wide budget is spent, which no other stream's write can
+ * change: from that refusal on, only work that adds no bytes is offered,
+ * until a reset it accepts may have given capacity back. With
+ * MOQ_TRANSPORT_CAP_STREAM_SHARE, a refusal while budget_spent() answers
+ * false was that stream's alone. */
 static moq_result_t bridge_pump_data(moq_transport_bridge_t *b,
                                      bool *progress)
 {
@@ -4880,6 +4882,8 @@ static moq_result_t bridge_pump_data(moq_transport_bridge_t *b,
     moq_result_t rc = MOQ_OK;
     const bool shared = (b->ops->capabilities &
                          MOQ_TRANSPORT_CAP_SHARED_ADMISSION) != 0;
+    const bool share = (b->ops->capabilities &
+                        MOQ_TRANSPORT_CAP_STREAM_SHARE) != 0;
     /* A budget already spent refuses every write adding bytes: start where
      * the first such refusal would leave the hand-off. */
     bool spent = b->budget_spent && b->budget_spent(b->endpoint_ctx);
@@ -4919,7 +4923,10 @@ static moq_result_t bridge_pump_data(moq_transport_bridge_t *b,
         b->pump_hand_back = false;
         b->pump_keep_head = false;
         if (rc < 0) break;
-        if (shared && b->pump_refused) spent = true;
+        /* An endpoint with a share per stream may refuse one stream while
+         * the budget has room: then only that stream sits out the pass. */
+        if (shared && b->pump_refused)
+            spent = !share || !b->budget_spent || b->budget_spent(b->endpoint_ctx);
         if (b->pump_handed_back) {
             /* Header acceptance is progress even if the payload was refused.
              * Re-resolve after endpoint hooks before restoring the reserved
