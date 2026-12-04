@@ -158,6 +158,22 @@ bool moq_session_rx_entry_active(const moq_session_t *s, const void *owner,
 void moq_session_set_owner_deadline(moq_session_t *s, const void *owner,
                                     bool has, uint64_t deadline_us);
 
+/*
+ * The registered owner limits how many bytes of one FETCH response may wait
+ * for the transport (0 clears the limit). The owner holds refused data in a
+ * budget all streams of the connection share, and a FETCH response has no
+ * deadline: a receiver that reads it slowly would otherwise fill that budget
+ * and hold back every other stream. With a window set,
+ * moq_session_write_fetch_object and the range writers return
+ * MOQ_ERR_WOULD_BLOCK while the response has that many bytes the owner has
+ * not reported through bridge_session_on_fetch_data_accepted. A response
+ * with nothing unaccepted always takes one more write, so an Object larger
+ * than the window still goes out. Ignored unless `owner` is the registered
+ * owner; unregistering clears it. Not public API.
+ */
+void moq_session_set_owner_fetch_window(moq_session_t *s, const void *owner,
+                                        uint64_t bytes);
+
 
 /*
  * Private suspension sentinel.

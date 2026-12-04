@@ -721,6 +721,12 @@ typedef struct moq_fetch_entry {
     /* Publisher role: bytes of the FETCH_HEADER as encoded on the response
      * data stream, the reliable size of a reset of that stream. */
     uint8_t            data_header_len;
+    /* Publisher role: bytes of Objects and range markers written to the
+     * response stream that the transport owner has not reported accepted.
+     * Compared with the owner's fetch send window (see
+     * moq_session_set_owner_fetch_window); not maintained beyond what that
+     * comparison needs when no window is set. */
+    uint64_t           data_unaccepted;
     bool               control_response_seen;
     bool               control_ok;
     moq_fetch_prior_object_t prior;
@@ -2214,6 +2220,9 @@ struct moq_session {
     /* The one transport owner (a transport bridge) attached to this session,
      * or NULL. Opaque identity only; see moq_session_register_transport_owner. */
     const void              *transport_owner;
+    /* The owner's limit on one FETCH response's unaccepted bytes; 0 = none.
+     * See moq_session_set_owner_fetch_window. */
+    uint64_t                 fetch_send_window;
     /* Capability only; native ownership remains exclusive and takes priority. */
     const void              *virtual_observer;
     bool                     virtual_batch;
@@ -4017,6 +4026,9 @@ moq_result_t session_core_on_fetch_cancel(moq_session_t *s,
 int fetch_resolve_handle(moq_session_t *s, moq_fetch_t h);
 int fetch_find_free(moq_session_t *s);
 void fetch_free_entry(moq_session_t *s, int slot);
+/* The transport owner is leaving: what it held of each FETCH response leaves
+ * with it, so only the bytes still in the action queue stay unaccepted. */
+void fetch_drop_custody(moq_session_t *s);
 moq_result_t fetch_finish_response(moq_session_t *s, int slot);
 moq_result_t fetch_process_buffered_request(moq_session_t *s, int slot);
 

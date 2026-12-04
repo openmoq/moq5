@@ -4562,7 +4562,18 @@ MOQ_API moq_result_t moq_session_cancel_fill(moq_session_t *s, moq_fill_t fill,
  * - On every refusal the session takes no reference: MOQ_ERR_INVAL,
  *   MOQ_ERR_CLOSED, MOQ_ERR_STALE_HANDLE, MOQ_ERR_WRONG_STATE (the fetch is
  *   not accepted), MOQ_ERR_WOULD_BLOCK (the action queue lacks a slot for
- *   each action), or an error from the profile's encoding.
+ *   each action, or the response is at its send window, below), or an error
+ *   from the profile's encoding.
+ *
+ * Send window. Under a transport bridge, one FETCH response may have only a
+ * bounded number of bytes waiting for the transport (a quarter of the
+ * bridge's max_retained_bytes): a response the fetcher reads slowly is then
+ * refused here instead of taking the buffer its connection's other streams
+ * need. A refused write succeeds once the transport has accepted earlier
+ * bytes of the response, so retry it after the bridge was serviced. A
+ * response with nothing waiting always takes one Object, whatever its size.
+ * The range writers below observe the same window; moq_session_end_fetch
+ * does not. A session whose host polls the actions itself has no window.
  */
 MOQ_API moq_result_t moq_session_write_fetch_object(
     moq_session_t *s,
