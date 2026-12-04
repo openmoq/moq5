@@ -2545,7 +2545,7 @@ moq_result_t moq_pq_threaded_wait(moq_pq_threaded_t *t,
         return MOQ_DONE;
     }
 
-    struct timespec deadline;
+    struct timespec deadline = {0};
     bool has_deadline = (timeout_us != UINT64_MAX);
     if (has_deadline) {
         if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {

@@ -2059,7 +2059,7 @@ moq_result_t moq_pico_wt_managed_wait(moq_pico_wt_managed_t *m,
         return MOQ_DONE;
     }
 
-    struct timespec deadline;
+    struct timespec deadline = {0};
     bool has_deadline = (timeout_us != UINT64_MAX);
     if (has_deadline) {
         if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
