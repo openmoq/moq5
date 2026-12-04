@@ -103,6 +103,9 @@ if(_moq_pq_verify_backend STREQUAL "openssl")
     target_compile_definitions(moq-adapter-picoquic
         PRIVATE MOQ_PICOQUIC_VERIFY_OPENSSL)
     set(_adapter_tls_link OpenSSL::SSL OpenSSL::Crypto)
+    if(WIN32)
+        list(APPEND _adapter_tls_link crypt32)
+    endif()
     set(MOQ_ADAPTER_PICOQUIC_NEEDS_OPENSSL ON CACHE INTERNAL
         "adapter-picoquic install-tree dependency on OpenSSL")
 elseif(_moq_pq_verify_backend STREQUAL "mbedtls")
