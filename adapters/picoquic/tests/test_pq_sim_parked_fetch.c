@@ -1,17 +1,23 @@
 /*
- * A FETCH response its fetcher stopped reading, over the REAL picoquic
- * transport in the deterministic simulator: the publisher's live data must
- * still reach the subscriber.
+ * FETCH responses and fills their receivers stopped reading, over the REAL
+ * picoquic transport in the deterministic simulator: the publisher's live
+ * data must still reach the subscriber.
  *
- * The fetcher withholds flow-control credit on the response stream: its
- * picoquic callback keeps the stream from the adapter and holds its window
- * (picoquic_set_app_flow_control), so the publisher's stream stops at the
- * fetcher's per-stream window while the publisher's writer keeps writing
- * the response, every round, until the session refuses it. The publisher's
- * send queue (one budget for the connection, the default) must then hold no
- * more of the response than one stream's share and the write that crossed
- * it, with its budget not spent, and a group published on a live
- * subscription after that must arrive whole. Drafts 16, 18 and 22.
+ * The subscriber withholds flow-control credit on the response streams it
+ * parks: its picoquic callback keeps each such stream from the adapter and
+ * holds its window (picoquic_set_app_flow_control), so the publisher's
+ * streams stop at the subscriber's per-stream window while the publisher's
+ * writer keeps writing every response, every round, until the session
+ * refuses it. The publisher's send queue (one budget for the connection,
+ * the default) must then hold, for one response, no more than one stream's
+ * share and the write that crossed it, and for more, no more than half its
+ * budget and the write that crossed it, with its budget not spent; a group
+ * published on a live subscription after that must arrive whole. Rows, on
+ * drafts 16, 18 and 22: one and six parked FETCH responses; six whose
+ * writers start in the round their FETCHes are accepted, so each stream's
+ * FETCH_HEADER and first Objects, at the header's publisher priority, go out
+ * together; three parked beside a fourth the subscriber reads as it arrives,
+ * with credit to spare, which keeps going. And six parked fills on draft 22.
  */
 
 #include <moq/moq.h>
@@ -45,6 +51,9 @@ static const char *scenario = "parked fetch";
 #define LIVE_OBJECT     1000u
 #define HEADER_SLACK    64u
 #define SHARE           (MOQ_PQ_SEND_QUEUE_CAP_DEFAULT / 4u)
+#define PACED           (MOQ_PQ_SEND_QUEUE_CAP_DEFAULT / 2u)
+#define MAX_PARKED      8
+#define READ_WINDOW     (64u << 20)     /* a stream read as it arrives */
 
 /* -- sim pair (as in test_pq_sim_shared_admission.c) --------------------- */
 
@@ -60,15 +69,47 @@ typedef struct {
     int            server_create_failed;
 } pq_sim_t;
 
-/* The fetcher's picoquic callback: the response stream is recognised by
- * its first byte (the FETCH_HEADER type, 0x05 on every draft here) once a
- * FETCH is accepted, then kept from the adapter with its window held. */
+/* The subscriber's picoquic callback: once responses are expected, a
+ * server stream whose first byte is the FETCH_HEADER type (0x05 on every
+ * draft here, for FETCH responses and fills alike) is kept from the adapter
+ * with its window held. */
 static struct {
     moq_pq_conn_t *conn;
     bool watch;
-    uint64_t parked;          /* UINT64_MAX until recognised */
-    uint64_t parked_bytes;
+    size_t park_max;
+    uint64_t seen[2 * MAX_PARKED + 4];   /* server uni streams with data */
+    size_t nseen;
+    uint64_t parked[MAX_PARKED];
+    uint64_t parked_bytes[MAX_PARKED];
+    size_t nparked;
+    uint64_t read[MAX_PARKED];   /* past park_max: read as they arrive */
+    size_t nread;
+    uint64_t read_bytes;
 } g_fetcher;
+
+static bool is_read(uint64_t sid)
+{
+    for (size_t i = 0; i < g_fetcher.nread; i++)
+        if (g_fetcher.read[i] == sid) return true;
+    return false;
+}
+
+static int parked_index(uint64_t sid)
+{
+    for (size_t i = 0; i < g_fetcher.nparked; i++)
+        if (g_fetcher.parked[i] == sid) return (int)i;
+    return -1;
+}
+
+/* Whether this is the first data of a server uni stream. */
+static bool first_data(uint64_t sid)
+{
+    for (size_t i = 0; i < g_fetcher.nseen; i++)
+        if (g_fetcher.seen[i] == sid) return false;
+    if (g_fetcher.nseen < sizeof(g_fetcher.seen) / sizeof(g_fetcher.seen[0]))
+        g_fetcher.seen[g_fetcher.nseen++] = sid;
+    return true;
+}
 
 static int fetcher_cb(picoquic_cnx_t *cnx, uint64_t stream_id, uint8_t *bytes,
                       size_t length, picoquic_call_back_event_t event,
@@ -77,14 +118,24 @@ static int fetcher_cb(picoquic_cnx_t *cnx, uint64_t stream_id, uint8_t *bytes,
     (void)callback_ctx;
     const bool data = event == picoquic_callback_stream_data ||
                       event == picoquic_callback_stream_fin;
-    if (g_fetcher.parked == UINT64_MAX && g_fetcher.watch && data &&
-        (stream_id & 3u) == 3u && length > 0 && bytes[0] == 0x05 &&
-        picoquic_set_app_flow_control(cnx, stream_id, 1) == 0)
-        g_fetcher.parked = stream_id;
-    if (stream_id == g_fetcher.parked && event != picoquic_callback_close &&
+    if (data && (stream_id & 3u) == 3u && length > 0 && first_data(stream_id) &&
+        g_fetcher.watch && bytes[0] == 0x05) {
+        if (g_fetcher.nparked < g_fetcher.park_max &&
+            picoquic_set_app_flow_control(cnx, stream_id, 1) == 0)
+            g_fetcher.parked[g_fetcher.nparked++] = stream_id;
+        else if (g_fetcher.nread < MAX_PARKED &&
+                 picoquic_open_flow_control(cnx, stream_id, READ_WINDOW) == 0)
+            g_fetcher.read[g_fetcher.nread++] = stream_id;
+    }
+    if (data && is_read(stream_id)) {
+        g_fetcher.read_bytes += length;
+        return 0;
+    }
+    const int at = parked_index(stream_id);
+    if (at >= 0 && event != picoquic_callback_close &&
         event != picoquic_callback_application_close &&
         event != picoquic_callback_stateless_reset) {
-        if (data) g_fetcher.parked_bytes += length;
+        if (data) g_fetcher.parked_bytes[at] += length;
         return 0;
     }
     return moq_pq_callback(cnx, stream_id, bytes, length, event, g_fetcher.conn,
@@ -187,7 +238,6 @@ static int sim_setup(pq_sim_t *s, uint8_t cid_byte, moq_version_t version)
         return -1;
     memset(&g_fetcher, 0, sizeof(g_fetcher));
     g_fetcher.conn = s->client_conn;
-    g_fetcher.parked = UINT64_MAX;
     picoquic_set_callback(s->test_ctx->cnx_client, fetcher_cb, NULL);
     picoquic_set_default_callback(s->test_ctx->qserver, sim_server_cb, s);
     if (picoquic_start_client_cnx(s->test_ctx->cnx_client) != 0) return -1;
@@ -224,13 +274,25 @@ static void sim_cleanup(pq_sim_t *s)
 
 static moq_bytes_t k_ns = { (const uint8_t *)"live", 4 };
 
-/* The subscriber's live subscription, accepted by the publisher. */
-static int subscribe(pq_sim_t *s, moq_subscription_t *pub)
+/* The subscriber's subscription to `track`, accepted by the publisher; with
+ * `fill`, a fill of the past too, whose FILL_REQUEST the publisher holds. */
+static int subscribe(pq_sim_t *s, const char *track, bool fill,
+                     moq_subscription_t *pub)
 {
+    moq_location_filter_cfg_t loc;
+    moq_location_filter_cfg_init(&loc);
+    loc.kind = MOQ_LOCATION_FILTER_ABSOLUTE_START;
+    moq_fill_cfg_t fc;
+    moq_fill_cfg_init(&fc);
+    fc.location = &loc;
     moq_subscribe_cfg_t sc;
     moq_subscribe_cfg_init(&sc);
     sc.track_namespace = (moq_namespace_t){ &k_ns, 1 };
-    sc.track_name = MOQ_BYTES_LITERAL("video");
+    sc.track_name = (moq_bytes_t){ (const uint8_t *)track, strlen(track) };
+    if (fill) {
+        sc.filter = MOQ_SUBSCRIBE_FILTER_LARGEST_OBJECT;
+        sc.fill = &fc;
+    }
     moq_subscription_t sub;
     if (moq_session_subscribe(s->client_session, &sc, s->now, &sub) < 0) return -1;
     sim_pump(s, 200);
@@ -246,6 +308,11 @@ static int subscribe(pq_sim_t *s, moq_subscription_t *pub)
     if (!got) return -1;
     moq_accept_subscribe_cfg_t ac;
     moq_accept_subscribe_cfg_init(&ac);
+    if (fill) {
+        ac.has_largest = true;
+        ac.largest_group = 2;
+        ac.largest_object = 0;
+    }
     if (moq_session_accept_subscribe(s->server_session, *pub, &ac, s->now) < 0)
         return -1;
     sim_pump(s, 200);
@@ -257,8 +324,16 @@ static int subscribe(pq_sim_t *s, moq_subscription_t *pub)
     return ok ? 0 : -1;
 }
 
+/* One response the publisher writes: a FETCH or a fill. */
+typedef struct {
+    bool fill;
+    moq_fetch_t fetch;
+    moq_fill_t child;
+    uint64_t next;
+} resp_t;
+
 /* A FETCH from the subscriber, accepted by the publisher. */
-static int fetch(pq_sim_t *s, moq_fetch_t *pub_fetch)
+static int fetch(pq_sim_t *s, resp_t *r)
 {
     moq_fetch_cfg_t fc;
     moq_fetch_cfg_init(&fc);
@@ -272,7 +347,7 @@ static int fetch(pq_sim_t *s, moq_fetch_t *pub_fetch)
     moq_event_t ev;
     while (moq_session_poll_events(s->server_session, &ev, 1) > 0) {
         if (ev.kind == MOQ_EVENT_FETCH_REQUEST) {
-            *pub_fetch = ev.u.fetch_request.fetch;
+            r->fetch = ev.u.fetch_request.fetch;
             got = true;
         }
         moq_event_cleanup(&ev);
@@ -282,13 +357,69 @@ static int fetch(pq_sim_t *s, moq_fetch_t *pub_fetch)
     moq_accept_fetch_cfg_t ac;
     moq_accept_fetch_cfg_init(&ac);
     ac.end_group = 1000;
-    return moq_session_accept_fetch(s->server_session, *pub_fetch, &ac, s->now) < 0
-        ? -1 : 0;
+    if (moq_session_accept_fetch(s->server_session, r->fetch, &ac, s->now) < 0)
+        return -1;
+    sim_pump(s, 200);
+    return 0;
+}
+
+/* `n` FETCHes from the subscriber, all accepted by the publisher with
+ * nothing sent in between. */
+static int fetch_at_once(pq_sim_t *s, resp_t *r, int n)
+{
+    moq_fetch_cfg_t fc;
+    moq_fetch_cfg_init(&fc);
+    fc.track_namespace = (moq_namespace_t){ &k_ns, 1 };
+    fc.track_name = MOQ_BYTES_LITERAL("past");
+    fc.end_group = 1000;
+    for (int i = 0; i < n; i++) {
+        moq_fetch_t cf;
+        if (moq_session_fetch(s->client_session, &fc, s->now, &cf) < 0) return -1;
+    }
+    sim_pump(s, 200);
+    int got = 0;
+    moq_event_t ev;
+    while (moq_session_poll_events(s->server_session, &ev, 1) > 0) {
+        if (ev.kind == MOQ_EVENT_FETCH_REQUEST && got < n)
+            r[got++].fetch = ev.u.fetch_request.fetch;
+        moq_event_cleanup(&ev);
+    }
+    if (got != n) return -1;
+    g_fetcher.watch = true;
+    moq_accept_fetch_cfg_t ac;
+    moq_accept_fetch_cfg_init(&ac);
+    ac.end_group = 1000;
+    for (int i = 0; i < n; i++)
+        if (moq_session_accept_fetch(s->server_session, r[i].fetch, &ac, s->now) < 0)
+            return -1;
+    return 0;
+}
+
+/* A fill of a new subscription to `track`, opened by the publisher. */
+static int open_fill_response(pq_sim_t *s, const char *track, resp_t *r)
+{
+    moq_subscription_t pub;
+    if (subscribe(s, track, true, &pub) != 0) return -1;
+    bool got = false;
+    moq_event_t ev;
+    while (moq_session_poll_events(s->server_session, &ev, 1) > 0) {
+        if (ev.kind == MOQ_EVENT_FILL_REQUEST) {
+            r->child = ev.u.fill_request.fill;
+            got = true;
+        }
+        moq_event_cleanup(&ev);
+    }
+    if (!got) return -1;
+    r->fill = true;
+    g_fetcher.watch = true;
+    if (moq_session_open_fill(s->server_session, r->child, s->now) < 0) return -1;
+    sim_pump(s, 200);
+    return 0;
 }
 
 /* The publisher's writer: as many Objects of the response as the session
  * takes now. Returns how many it took. */
-static uint32_t write_response(pq_sim_t *s, moq_fetch_t f, uint64_t *next)
+static uint32_t write_response(pq_sim_t *s, resp_t *r)
 {
     static uint8_t payload[FETCH_OBJECT];
     uint32_t n = 0;
@@ -299,18 +430,27 @@ static uint32_t write_response(pq_sim_t *s, moq_fetch_t f, uint64_t *next)
         moq_fetch_object_cfg_t oc;
         moq_fetch_object_cfg_init(&oc);
         oc.group_id = 0;
-        oc.object_id = *next;
+        oc.object_id = r->next;
+        oc.publisher_priority = 128;     /* the FETCH_HEADER's placeholder */
         oc.payload = buf;
-        moq_result_t rc = moq_session_write_fetch_object(s->server_session, f, &oc,
-                                                         s->now);
+        moq_result_t rc = r->fill
+            ? moq_session_write_fill_object(s->server_session, r->child, &oc, s->now)
+            : moq_session_write_fetch_object(s->server_session, r->fetch, &oc, s->now);
         moq_rcbuf_decref(buf);
         if (rc != MOQ_OK) {
             CHECK(rc == MOQ_ERR_WOULD_BLOCK);
             return n;
         }
-        (*next)++;
+        r->next++;
         n++;
     }
+}
+
+static uint32_t write_all(pq_sim_t *s, resp_t *r, int n)
+{
+    uint32_t taken = 0;
+    for (int i = 0; i < n; i++) taken += write_response(s, &r[i]);
+    return taken;
 }
 
 /* Live Objects the subscriber has received; every other event is dropped. */
@@ -327,39 +467,70 @@ static uint32_t live_received(pq_sim_t *s)
     return n;
 }
 
-static void run(moq_version_t version, uint8_t cid)
+/* One row: its responses, how many of them are parked, and whether their
+ * writers start in the round the FETCHes are accepted. */
+typedef struct {
+    moq_version_t version;
+    uint8_t cid;
+    int responses;
+    int parked;
+    bool fills;
+    bool at_once;
+} row_t;
+
+static void run(row_t row)
 {
     const int before = failures;
+    const moq_version_t version = row.version;
+    const int nresp = row.responses;
+    const bool fills = row.fills;
     pq_sim_t s;
     moq_subscription_t pub = MOQ_SUBSCRIPTION_INVALID;
-    moq_fetch_t pf = MOQ_FETCH_INVALID;
-    if (sim_setup(&s, cid, version) != 0 || subscribe(&s, &pub) != 0 ||
-        fetch(&s, &pf) != 0) {
-        CHECK(!"session, subscription and fetch set up");
+    resp_t r[MAX_PARKED];
+    memset(r, 0, sizeof(r));
+    bool ok = sim_setup(&s, row.cid, version) == 0 &&
+              subscribe(&s, "video", false, &pub) == 0;
+    g_fetcher.park_max = (size_t)row.parked;
+    if (ok && row.at_once) ok = fetch_at_once(&s, r, nresp) == 0;
+    for (int i = 0; ok && !row.at_once && i < nresp; i++) {
+        char track[16];
+        snprintf(track, sizeof(track), "f%d", i);
+        ok = (fills ? open_fill_response(&s, track, &r[i]) : fetch(&s, &r[i])) == 0;
+    }
+    if (!ok) {
+        CHECK(!"session, subscription and responses set up");
         sim_cleanup(&s);
-        printf("FAIL: parked fetch d%u (setup)\n", (unsigned)version & 0xff);
+        printf("FAIL: parked %s d%u (setup)\n", fills ? "fills" : "fetch",
+               (unsigned)version & 0xff);
         return;
     }
 
-    /* The writer runs every round while the fetcher withholds credit. */
-    uint64_t next = 0;
+    /* The writer runs every round while the subscriber withholds credit. */
     uint32_t written = 0;
     for (int round = 0; round < 400; round++) {
-        written += write_response(&s, pf, &next);
+        written += write_all(&s, r, nresp);
         int wa = 0;
         if (sim_round(&s, s.now + 5000, &wa) != 0) break;
         (void)live_received(&s);
     }
-    CHECK(g_fetcher.parked != UINT64_MAX);
-    CHECK(g_fetcher.parked_bytes > 0 && g_fetcher.parked_bytes <= STREAM_WINDOW);
-    CHECK(written > 0 && (uint64_t)written * FETCH_OBJECT < (2u << 20));
+    /* A response the writer could not start before the limit has sent
+     * nothing yet; every one that started is parked or read. */
+    CHECK(g_fetcher.nparked == (size_t)row.parked ||
+          (row.at_once && g_fetcher.nparked >= 4 && g_fetcher.nparked <= (size_t)row.parked));
+    uint64_t parked_bytes = 0;
+    for (size_t i = 0; i < g_fetcher.nparked; i++) {
+        CHECK(g_fetcher.parked_bytes[i] > 0 && g_fetcher.parked_bytes[i] <= STREAM_WINDOW);
+        parked_bytes += g_fetcher.parked_bytes[i];
+    }
+    CHECK(written > 0);
+    if (row.parked == nresp) CHECK((uint64_t)written * FETCH_OBJECT < (2u << 20));
     const moq_transport_endpoint_ops_t *ops = NULL;
     void *ctx = NULL;
     moq_pq_test_endpoint(s.server_conn, &ops, &ctx);
     moq_pq_send_queue_t *q = ctx ? ((pq_endpoint_ctx_t *)ctx)->queue : NULL;
     CHECK(q != NULL);
     const uint64_t held = q ? moq_pq_send_queue_queued_bytes(q) : 0;
-    CHECK(held <= SHARE + FETCH_OBJECT + HEADER_SLACK);
+    CHECK(held <= (nresp == 1 ? SHARE : PACED) + FETCH_OBJECT + HEADER_SLACK);
     CHECK(q && !moq_pq_send_queue_budget_full(q));
 
     /* A group on the live subscription. */
@@ -378,24 +549,49 @@ static void run(moq_version_t version, uint8_t cid)
     CHECK(moq_session_close_subgroup(s.server_session, sg, s.now) == MOQ_OK);
     uint32_t got = 0;
     for (int round = 0; round < 400 && got < LIVE_OBJECTS; round++) {
-        written += write_response(&s, pf, &next);
+        written += write_all(&s, r, nresp);
         int wa = 0;
         if (sim_round(&s, s.now + 5000, &wa) != 0) break;
         got += live_received(&s);
     }
     CHECK(got == LIVE_OBJECTS);
-    printf("%s: parked fetch d%u: %u response Objects taken, %llu queued for "
-           "them, %llu bytes at the fetcher, %u of %u live Objects received\n",
-           failures == before ? "PASS" : "FAIL", (unsigned)version & 0xff,
-           written, (unsigned long long)held,
-           (unsigned long long)g_fetcher.parked_bytes, got, LIVE_OBJECTS);
+    /* A response its subscriber reads keeps going beside the parked ones. */
+    if (row.parked < nresp) {
+        const uint64_t read_before = g_fetcher.read_bytes;
+        for (int round = 0; round < 800; round++) {
+            written += write_all(&s, r, nresp);
+            int wa = 0;
+            if (sim_round(&s, s.now + 5000, &wa) != 0) break;
+            (void)live_received(&s);
+        }
+        CHECK(g_fetcher.read_bytes - read_before >= 8u * FETCH_OBJECT);
+    }
+    printf("%s: parked %s d%u%s: %zu of %d parked, %u Objects taken, %llu queued, "
+           "%llu bytes at the subscriber, %llu read, %u of %u live Objects received\n",
+           failures == before ? "PASS" : "FAIL", fills ? "fills" : "fetch",
+           (unsigned)version & 0xff, row.at_once ? " at once" : "", g_fetcher.nparked,
+           nresp, written, (unsigned long long)held, (unsigned long long)parked_bytes,
+           (unsigned long long)g_fetcher.read_bytes, got, LIVE_OBJECTS);
     sim_cleanup(&s);
 }
 
 int main(void)
 {
-    run(MOQ_VERSION_DRAFT_16, 1);
-    run(MOQ_VERSION_DRAFT_18, 2);
-    run(MOQ_VERSION_DRAFT_22, 3);
+    static const row_t rows[] = {
+        { MOQ_VERSION_DRAFT_16, 1, 1, 1, false, false },
+        { MOQ_VERSION_DRAFT_18, 2, 1, 1, false, false },
+        { MOQ_VERSION_DRAFT_22, 3, 1, 1, false, false },
+        { MOQ_VERSION_DRAFT_16, 4, 6, 6, false, false },
+        { MOQ_VERSION_DRAFT_18, 5, 6, 6, false, false },
+        { MOQ_VERSION_DRAFT_22, 6, 6, 6, false, false },
+        { MOQ_VERSION_DRAFT_22, 7, 6, 6, true, false },
+        { MOQ_VERSION_DRAFT_16, 8, 6, 6, false, true },
+        { MOQ_VERSION_DRAFT_18, 9, 6, 6, false, true },
+        { MOQ_VERSION_DRAFT_22, 10, 6, 6, false, true },
+        { MOQ_VERSION_DRAFT_16, 11, 4, 3, false, false },
+        { MOQ_VERSION_DRAFT_18, 12, 4, 3, false, false },
+        { MOQ_VERSION_DRAFT_22, 13, 4, 3, false, false },
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) run(rows[i]);
     return failures ? 1 : 0;
 }

@@ -203,12 +203,14 @@ static bool bridge_dindex_build(moq_transport_bridge_t *b, uint32_t cap)
     ((ops)->struct_size >= offsetof(moq_transport_endpoint_ops_t, field) + \
                            sizeof((ops)->field))
 
-/* The optional budget_spent op of a caller whose ops object may be a smaller
- * historical struct: struct_size and capabilities are copied from the frozen
- * prefix, and the op only when struct_size covers the whole field, all by
- * byte offset, so nothing past the caller's object is read. Gated by the
- * shared-admission capability, which is what gives the answer its meaning. */
-static bool (*bridge_ops_budget_spent(const moq_transport_endpoint_ops_t *ops))(void *)
+/* An optional op at byte offset `at` of a caller whose ops object may be a
+ * smaller historical struct: struct_size and capabilities are copied from
+ * the frozen prefix, and the op into *fn only when struct_size covers the
+ * whole field, all by byte offset, so nothing past the caller's object is
+ * read. Gated by the capability `cap`, which is what gives the op its
+ * meaning. */
+static void bridge_ops_tail(const moq_transport_endpoint_ops_t *ops, uint32_t cap,
+                            size_t at, void *fn, size_t fn_size)
 {
     uint32_t size, caps;
     memcpy(&size, (const uint8_t *)ops +
@@ -217,11 +219,8 @@ static bool (*bridge_ops_budget_spent(const moq_transport_endpoint_ops_t *ops))(
     memcpy(&caps, (const uint8_t *)ops +
                       offsetof(moq_transport_endpoint_ops_t, capabilities),
            sizeof(caps));
-    bool (*fn)(void *) = NULL;
-    const size_t at = offsetof(moq_transport_endpoint_ops_t, budget_spent);
-    if ((caps & MOQ_TRANSPORT_CAP_SHARED_ADMISSION) && size >= at + sizeof(fn))
-        memcpy(&fn, (const uint8_t *)ops + at, sizeof(fn));
-    return fn;
+    if ((caps & cap) && size >= at + fn_size)
+        memcpy(fn, (const uint8_t *)ops + at, fn_size);
 }
 
 static bool ops_valid(const moq_transport_endpoint_ops_t *ops)
@@ -286,7 +285,12 @@ moq_result_t moq_transport_bridge_create(
     b->alloc        = *a;
     b->session      = session;
     b->ops          = ops;
-    b->budget_spent = bridge_ops_budget_spent(ops);
+    bridge_ops_tail(ops, MOQ_TRANSPORT_CAP_SHARED_ADMISSION,
+                    offsetof(moq_transport_endpoint_ops_t, budget_spent),
+                    &b->budget_spent, sizeof(b->budget_spent));
+    bridge_ops_tail(ops, MOQ_TRANSPORT_CAP_STREAM_SHARE,
+                    offsetof(moq_transport_endpoint_ops_t, set_stream_paced),
+                    &b->set_stream_paced, sizeof(b->set_stream_paced));
     b->endpoint_ctx = endpoint_ctx;
     b->is_client    = (moq_session_perspective(session) == MOQ_PERSPECTIVE_CLIENT);
     b->max_streams    = max_s;
@@ -360,10 +364,14 @@ moq_result_t moq_transport_bridge_create(
      * cannot hold a key beside its SEND_DATA: those streams go out with
      * each SEND_DATA's own priority, without the group order. */
     (void)moq_session_set_data_priority_updates(session, true);
-    /* A FETCH response has no deadline and its receiver sets its pace: keep
-     * one slowly read response from filling the budget every stream shares. */
+    /* FETCH responses and fills have no deadline and their receivers set
+     * their pace: keep slowly read ones from filling the budget every stream
+     * shares, each to a window and all of them to a limit. dq_paced counts
+     * what the stream queues hold of them; the rest of a write the endpoint
+     * took in part waits in the pending list, one per stream at most. */
     moq_session_set_owner_fetch_window(
-        session, b, b->max_retained_bytes / BRIDGE_FETCH_WINDOW_DIVISOR);
+        session, b, b->max_retained_bytes / BRIDGE_FETCH_WINDOW_DIVISOR,
+        b->max_retained_bytes / BRIDGE_FETCH_LIMIT_DIVISOR, &b->dq_paced);
 
     *out = b;
     return MOQ_OK;
@@ -672,6 +680,13 @@ static size_t bridge_send_data_bytes(const moq_send_data_action_t *sd)
     return sd->header_len + (sd->payload ? moq_rcbuf_len(sd->payload) : 0);
 }
 
+/* The bytes of a queued item that dq_paced counts. */
+static uint64_t bridge_paced_bytes(const bridge_data_item_t *item)
+{
+    return moq_sched_mode_paced(item->meta.mode)
+        ? bridge_send_data_bytes(&item->action.u.send_data) : 0;
+}
+
 /* -- Ready heaps: binary min-heaps of slots by (hkey, served, slot). -- */
 
 static bool bridge_dheap_less(const moq_transport_bridge_t *b, uint32_t x,
@@ -814,6 +829,7 @@ static void bridge_dstream_release(moq_transport_bridge_t *b,
     for (; d->q_len > 0; d->q_len--) {
         moq_action_t *a = &d->q[d->q_head].action;
         b->dq_bytes -= bridge_send_data_bytes(&a->u.send_data);
+        b->dq_paced -= bridge_paced_bytes(&d->q[d->q_head]);
         b->dq_items--;
         if (d->q[d->q_head].meta.deadline_us != UINT64_MAX) b->dq_timed--;
         moq_action_cleanup(a);
@@ -1240,6 +1256,7 @@ static void bridge_prune_terminal_output(moq_transport_bridge_t *b)
             if (bridge_send_data_obsolete(b, &item->action.u.send_data,
                                          item->meta.subgroup_header)) {
                 b->dq_bytes -= bridge_send_data_bytes(&item->action.u.send_data);
+                b->dq_paced -= bridge_paced_bytes(item);
                 b->dq_items--;
                 if (item->meta.deadline_us != UINT64_MAX) b->dq_timed--;
                 moq_action_cleanup(&item->action);
@@ -2542,7 +2559,7 @@ void moq_transport_bridge_on_stream_drained(moq_transport_bridge_t *b,
     if (d->fin_handed && !d->has_reset)
         (void)bridge_dstream_free(b, d);   /* a failure latches fatal */
     else {
-        d->keyed = false;
+        d->keyed = d->paced = false;
         bridge_dstream_requeue(b, d);
         (void)bridge_dstreams_reorder(b);
     }
@@ -2703,6 +2720,7 @@ static moq_result_t bridge_dstream_push(moq_transport_bridge_t *b,
     d->q_len++;
     bridge_dstream_note(b, d, was_open);
     b->dq_bytes += bridge_send_data_bytes(&act->u.send_data);
+    b->dq_paced += bridge_paced_bytes(item);
     b->dq_items++;
     if (meta->deadline_us != UINT64_MAX) b->dq_timed++;
     if (d->q_len == 1) bridge_dstream_requeue(b, d);
@@ -2719,6 +2737,7 @@ static void bridge_dstream_pop(moq_transport_bridge_t *b, bridge_dstream_t *d,
     d->q_len--;
     bridge_dstream_note(b, d, was_open);
     b->dq_bytes -= bridge_send_data_bytes(&out->action.u.send_data);
+    b->dq_paced -= bridge_paced_bytes(out);
     b->dq_items--;
     if (out->meta.deadline_us != UINT64_MAX) b->dq_timed--;
 }
@@ -2733,6 +2752,7 @@ static void bridge_dstream_unpop(moq_transport_bridge_t *b, bridge_dstream_t *d,
     d->q_len++;
     bridge_dstream_note(b, d, was_open);
     b->dq_bytes += bridge_send_data_bytes(&item->action.u.send_data);
+    b->dq_paced += bridge_paced_bytes(item);
     b->dq_items++;
     if (item->meta.deadline_us != UINT64_MAX) b->dq_timed++;
 }
@@ -2745,6 +2765,7 @@ static void bridge_dstream_truncate(moq_transport_bridge_t *b,
         bridge_data_item_t *item = &d->q[(d->q_head + i) % d->q_cap];
         moq_action_t *a = &item->action;
         b->dq_bytes -= bridge_send_data_bytes(&a->u.send_data);
+        b->dq_paced -= bridge_paced_bytes(item);
         b->dq_items--;
         if (item->meta.deadline_us != UINT64_MAX) b->dq_timed--;
         moq_action_cleanup(a);
@@ -2792,7 +2813,7 @@ static void bridge_count_sent(moq_transport_bridge_t *b,
             (*e)->subgroup_header_len =
                 bridge_session_subgroup_header_size(b->session, &p->act.u.send_data);
         (*e)->bytes_sent += n;
-        if (n > 0 && p->meta.mode == MOQ_SCHED_MODE_FETCH)
+        if (n > 0 && moq_sched_mode_paced(p->meta.mode))
             bridge_session_on_fetch_data_accepted(b->session, p->stream_ref, n);
         /* A pending retry can have entered the heap while its old header
          * was drained. Accepted payload bytes restore the held class now. */
@@ -2876,6 +2897,18 @@ static moq_result_t bridge_try_send_data_impl(moq_transport_bridge_t *b,
             d->applied = key;
             d->keyed = true;
         }
+    }
+    /* A FETCH response or fill is marked before the first write of its own
+     * data (its FETCH_HEADER can go out unmarked) and, like a key, again once
+     * its emptied queue may have dropped the mark. */
+    if (b->set_stream_paced && moq_sched_mode_paced(p->meta.mode) &&
+        (!d || !bridge_drained_cap(b) || !d->paced)) {
+        if (b->set_stream_paced(b->endpoint_ctx, sid) != MOQ_TRANSPORT_OK) {
+            bridge_cleanup_pending_item(&b->alloc, p);
+            bridge_set_fatal(b, 0x1);
+            return MOQ_ERR_INTERNAL;
+        }
+        if (d) d->paced = true;
     }
 
     /* Phase 1: send header (if any) */

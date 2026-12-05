@@ -239,45 +239,55 @@ static uint64_t fetch_send_data_bytes(const moq_send_data_action_t *d)
     return (uint64_t)d->header_len + (d->payload ? moq_rcbuf_len(d->payload) : 0);
 }
 
-/* Whether the owner's window refuses `bytes` more on this response. A
- * response with nothing unaccepted is never refused. */
-static bool fetch_send_window_refuses(const moq_session_t *s,
-                                      const moq_fetch_entry_t *e, uint64_t bytes)
+bool fetch_send_refuses(const moq_session_t *s, uint64_t unaccepted, uint64_t bytes)
 {
-    if (!s->fetch_send_window || !e->data_unaccepted) return false;
-    return e->data_unaccepted >= s->fetch_send_window ||
-           bytes > s->fetch_send_window - e->data_unaccepted;
+    if (!s->fetch_send_window) return false;
+    const uint64_t held = s->action_paced +
+        (s->fetch_owner_held ? *s->fetch_owner_held : 0);
+    if (s->fetch_send_limit && held >= s->fetch_send_limit) return true;
+    if (!unaccepted) return false;
+    return unaccepted >= s->fetch_send_window ||
+           bytes > s->fetch_send_window - unaccepted;
+}
+
+/* The unaccepted-byte count of the FETCH response or fill this session
+ * writes on `ref`, or NULL once it has ended. */
+static uint64_t *paced_unaccepted(moq_session_t *s, moq_stream_ref_t ref)
+{
+    for (int32_t i = s->fetch_occ_head; i >= 0; i = s->fetches[i].occ_next) {
+        moq_fetch_entry_t *f = &s->fetches[i];
+        if (f->role == MOQ_FETCH_ROLE_PUBLISHER && f->data_stream_ref._v == ref._v)
+            return &f->data_unaccepted;
+    }
+    for (size_t i = 0; s->fill_storage && i < s->fill_cap; i++) {
+        const moq_fill_entry_t *f = &s->fill_storage[i];
+        if (f->active && f->role == MOQ_FILL_PUBLISHER && f->stream_bound &&
+            f->stream._v == ref._v)
+            return &s->fill_side[i].data_unaccepted;
+    }
+    return NULL;
 }
 
 void bridge_session_on_fetch_data_accepted(moq_session_t *s, moq_stream_ref_t ref,
                                            uint64_t bytes)
 {
-    for (int32_t i = s->fetch_occ_head; i >= 0; i = s->fetches[i].occ_next) {
-        moq_fetch_entry_t *f = &s->fetches[i];
-        if (f->role != MOQ_FETCH_ROLE_PUBLISHER || f->data_stream_ref._v != ref._v)
-            continue;
-        f->data_unaccepted -= bytes < f->data_unaccepted ? bytes : f->data_unaccepted;
-        return;
-    }
+    uint64_t *u = paced_unaccepted(s, ref);
+    if (u) *u -= bytes < *u ? bytes : *u;
 }
 
 void fetch_drop_custody(moq_session_t *s)
 {
     for (int32_t i = s->fetch_occ_head; i >= 0; i = s->fetches[i].occ_next)
         s->fetches[i].data_unaccepted = 0;
+    for (size_t i = 0; s->fill_storage && i < s->fill_cap; i++)
+        s->fill_side[i].data_unaccepted = 0;
     for (size_t i = s->action_head; i != s->action_tail; ++i) {
         const moq_action_t *a = &s->actions[i % s->action_cap];
         if (a->kind != MOQ_ACTION_SEND_DATA ||
-            s->action_meta[i % s->action_cap].mode != MOQ_SCHED_MODE_FETCH)
+            !moq_sched_mode_paced(s->action_meta[i % s->action_cap].mode))
             continue;
-        for (int32_t j = s->fetch_occ_head; j >= 0; j = s->fetches[j].occ_next) {
-            moq_fetch_entry_t *f = &s->fetches[j];
-            if (f->role != MOQ_FETCH_ROLE_PUBLISHER ||
-                f->data_stream_ref._v != a->u.send_data.stream_ref._v)
-                continue;
-            f->data_unaccepted += fetch_send_data_bytes(&a->u.send_data);
-            break;
-        }
+        uint64_t *u = paced_unaccepted(s, a->u.send_data.stream_ref);
+        if (u) *u += fetch_send_data_bytes(&a->u.send_data);
     }
 }
 
@@ -2989,7 +2999,7 @@ moq_result_t moq_session_write_fetch_object(
     if (action_queue_avail(s) < slots_needed) return MOQ_ERR_WOULD_BLOCK;
 
     moq_fetch_entry_t *entry = &s->fetches[slot];
-    if (fetch_send_window_refuses(s, entry, (uint64_t)payload_len + props_len))
+    if (fetch_send_refuses(s, entry->data_unaccepted, (uint64_t)payload_len + props_len))
         return MOQ_ERR_WOULD_BLOCK;
 
     if (has_props) {
@@ -3136,7 +3146,7 @@ static moq_result_t fetch_range_marker(
     if (action_queue_full(s)) return MOQ_ERR_WOULD_BLOCK;
 
     moq_fetch_entry_t *entry = &s->fetches[slot];
-    if (fetch_send_window_refuses(s, entry, 0)) return MOQ_ERR_WOULD_BLOCK;
+    if (fetch_send_refuses(s, entry->data_unaccepted, 0)) return MOQ_ERR_WOULD_BLOCK;
 
     moq_action_t a;
     memset(&a, 0, sizeof(a));

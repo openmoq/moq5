@@ -4,7 +4,8 @@
  * even level, but must not prevent a more urgent stream from starting.
  *
  * Rows: copy/rcbuf x 126/127 peers x shared/distinct keys, plus byte-cap
- * refusal, bare-FIN controls and one stream's share of the budget. These
+ * refusal, bare-FIN controls, one stream's share of the budget and the part
+ * paced streams share. These
  * exercise the actual adapter queue; they do not model native transport flow
  * control or packet transmission.
  */
@@ -276,8 +277,9 @@ done:
     printf("stream_share retained=%u failures=%u\n", retained, failures - before);
 }
 
-/* A budget of four times the least share or less leaves each stream the
- * whole of it: one stream fills it, and only the budget refuses. */
+/* A budget of four times the least share or less leaves each stream, paced
+ * or not, the whole of it: one stream fills it, and only the budget
+ * refuses. */
 static void row_small_budget_share(bool retained)
 {
     const unsigned before = failures;
@@ -285,6 +287,7 @@ static void row_small_budget_share(bool retained)
     CHECK(q != NULL);
     if (!q) goto done;
     CHECK(open_key(q, 3, 20) && open_key(q, 7, 20));
+    CHECK(moq_pq_send_queue_set_paced(q, 3) == 0);
     CHECK(push_n(q, 3, 2000, retained) == 1);
     CHECK(push_n(q, 3, 2000, retained) == 1);
     CHECK(push_n(q, 3, 95, retained) == 1);            /* 4095 */
@@ -298,6 +301,48 @@ done:
     printf("small_budget_share retained=%u failures=%u\n", retained, failures - before);
 }
 
+/* Streams marked paced (FETCH responses and fills) hold at most half the
+ * budget together, and one of them a quarter of that half. A paced stream's
+ * write adding bytes is refused once it holds its share, or, even its
+ * first, once paced streams hold their half; the budget is not spent then,
+ * and an unmarked stream, whose share is larger, is still admitted. A mark
+ * counts the bytes the stream already holds; bytes the transport takes and
+ * a drop leave the half, and three paced streams at their share leave room
+ * for a fourth. The default budget: 128 KiB, so 64 KiB for paced streams
+ * and 16 KiB for one of them. */
+static void row_paced_part(bool retained)
+{
+    const unsigned before = failures;
+    moq_pq_send_queue_t *q = moq_pq_send_queue_create(&alloc, 0);
+    CHECK(q != NULL);
+    if (!q) goto done;
+    for (uint64_t sid = 3; sid <= 23; sid += 4) CHECK(open_key(q, sid, 20));
+    CHECK(push_n(q, 3, 16000, retained) == 1);
+    CHECK(moq_pq_send_queue_set_paced(q, 3) == 0);     /* 16000 paced */
+    CHECK(push_n(q, 3, 1000, retained) == 1);          /* crosses its share */
+    CHECK(push_n(q, 3, 1, retained) == 0);
+    CHECK(!moq_pq_send_queue_budget_full(q));
+    CHECK(push_n(q, 19, 17000, retained) == 1);        /* unmarked */
+    CHECK(push_n(q, 19, 1, retained) == 1);
+    for (uint64_t sid = 7; sid <= 15; sid += 4) {
+        CHECK(moq_pq_send_queue_set_paced(q, sid) == 0);
+        CHECK(push_n(q, sid, 17000, retained) == 1);   /* 68000: crosses half */
+    }
+    CHECK(moq_pq_send_queue_set_paced(q, 23) == 0);
+    CHECK(push_n(q, 23, 1, retained) == 0);            /* the half refuses */
+    CHECK(!moq_pq_send_queue_budget_full(q));
+    CHECK(push_n(q, 19, 1000, retained) == 1);
+    take(q, 7, 17000);                                 /* three at 51000 */
+    CHECK(push_n(q, 23, 1, retained) == 1);
+    moq_pq_send_queue_drop(q, 11);                     /* 34001 */
+    CHECK(moq_pq_send_queue_queued_bytes(q) == 17000 + 18001 + 17000 + 1);
+    CHECK(moq_pq_send_queue_would_block_count(q) == 2);
+done:
+    moq_pq_send_queue_destroy(q);
+    CHECK(live_bytes == 0);
+    printf("paced_part retained=%u failures=%u\n", retained, failures - before);
+}
+
 int main(void)
 {
     for (unsigned retained = 0; retained < 2; ++retained) {
@@ -309,7 +354,8 @@ int main(void)
         row_fin_capacity(retained != 0);
         row_stream_share(retained != 0);
         row_small_budget_share(retained != 0);
+        row_paced_part(retained != 0);
     }
-    printf("16 rows, failures=%u, live_bytes=%zu\n", failures, live_bytes);
+    printf("18 rows, failures=%u, live_bytes=%zu\n", failures, live_bytes);
     return failures ? 1 : 0;
 }

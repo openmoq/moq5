@@ -27,9 +27,11 @@ extern unsigned long long moq_bridge_map_lookups;
 
 #define BRIDGE_DEFAULT_MAX_STREAMS    128
 #define BRIDGE_DEFAULT_MAX_PENDING     64
-/* One FETCH response may hold this part of max_retained_bytes while its
- * stream refuses writes (the fetch send window). */
-#define BRIDGE_FETCH_WINDOW_DIVISOR    4
+/* One FETCH response or fill may hold this part of max_retained_bytes while
+ * its stream refuses writes (the fetch send window), and all of them
+ * together this part (the limit; see moq_session_set_owner_fetch_window). */
+#define BRIDGE_FETCH_WINDOW_DIVISOR    8
+#define BRIDGE_FETCH_LIMIT_DIVISOR     2
 /* Actions one service pass will drain. Replaces the bound that the old
  * "stop draining once anything is pending" rule provided implicitly, so a
  * pass is still hard-bounded now that per-stream ordering is enforced at
@@ -382,6 +384,7 @@ typedef struct {
     bool                active;
     bool                has_sid;
     bool                keyed;      /* the endpoint holds `applied` */
+    bool                paced;      /* and the set_stream_paced mark */
     bool                prefix_only; /* only the FETCH preamble was handed over */
     bool                fin_handed;
     /* A reset waiting behind the queued prefix its reliable size covers. */
@@ -431,10 +434,11 @@ struct moq_transport_bridge {
      * STOP): set wherever one is marked, cleared only by the walk that
      * visits every entry, so a clear flag means the walk would find none. */
     bool     inbound_due;
-    /* The endpoint's budget_spent op, copied at create when the endpoint
-     * advertises MOQ_TRANSPORT_CAP_SHARED_ADMISSION and its struct_size
-     * covers the op; NULL otherwise. */
+    /* The endpoint's budget_spent and set_stream_paced ops, copied at
+     * create when the endpoint advertises the capability each needs and its
+     * struct_size covers the op; NULL otherwise. */
     bool   (*budget_spent)(void *ctx);
+    moq_transport_result_t (*set_stream_paced)(void *ctx, uint64_t stream_id);
     uint64_t needs_close_code;
     uint64_t now_us;            /* time supplied to the current service pass */
     bool     done_waiting;      /* a core terminal waited for bridge output */
@@ -525,6 +529,8 @@ struct moq_transport_bridge {
      * of it went). */
     bool                   pump_refused;
     uint64_t               dq_bytes;       /* bytes queued across dstreams */
+    uint64_t               dq_paced;       /* of them, FETCH response and fill
+                                            * bytes */
     uint32_t               dq_items;       /* actions queued across dstreams */
     uint32_t               dq_timed;       /* of those, with a delivery deadline */
     uint32_t               dopen_heads;    /* active dstreams with nothing
@@ -671,9 +677,10 @@ bool bridge_session_take_data_timeout(moq_session_t *s, moq_stream_ref_t ref,
  * terminal, an owed reset and a negotiated subgroup timer are unaffected. */
 void bridge_session_on_data_fin_accepted(moq_session_t *s, moq_stream_ref_t ref);
 /* The endpoint accepted `bytes` of an Object or range marker of the FETCH
- * response on local data stream `ref`: they leave the response's unaccepted
+ * response or fill on local data stream `ref`: they leave its unaccepted
  * count, which the fetch send window is compared with (see
- * moq_session_set_owner_fetch_window). A ref no live FETCH serves is ignored. */
+ * moq_session_set_owner_fetch_window). A ref no live FETCH or fill serves is
+ * ignored. */
 void bridge_session_on_fetch_data_accepted(moq_session_t *s, moq_stream_ref_t ref,
                                            uint64_t bytes);
 /* The bridge is dropping its storage (destroy, fatal or close) while the

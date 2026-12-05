@@ -824,6 +824,7 @@ static moq_result_t open_stream(moq_session_t *s, size_t slot)
     count_stream_opened(parent_streams_opened(s, e->parent));
     memset(&s->fill_side[slot].prior, 0, sizeof(s->fill_side[slot].prior));
     s->fill_side[slot].header_len = hdr_len;
+    s->fill_side[slot].data_unaccepted += hdr_len;
     return MOQ_OK;
 }
 
@@ -936,6 +937,8 @@ moq_result_t moq_session_write_fill_object(moq_session_t *s, moq_fill_t fill,
         return MOQ_ERR_INVAL;
     bool has_props = props_len > 0;
     if (action_queue_avail(s) < (has_props ? 2u : 1u)) return MOQ_ERR_WOULD_BLOCK;
+    if (fetch_send_refuses(s, side->data_unaccepted, (uint64_t)payload_len + props_len))
+        return MOQ_ERR_WOULD_BLOCK;
 
     uint64_t sched = UINT64_C(0x10000) |
         ((uint64_t)e->delivery.subscriber_priority << 8) | cfg->publisher_priority;
@@ -968,6 +971,7 @@ moq_result_t moq_session_write_fill_object(moq_session_t *s, moq_fill_t fill,
         (moq_group_order_t)e->delivery.group_order, &args, &side->prior);
     if (rc < 0) return rc;
     a1.u.send_data.header_len = (uint8_t)moq_buf_writer_offset(&hw);
+    uint64_t sent = (uint64_t)a1.u.send_data.header_len + props_len + payload_len;
     if (has_props) {
         /* Two actions: the header with the properties block as its payload,
          * then the payload-length prefix with the object payload. */
@@ -983,6 +987,7 @@ moq_result_t moq_session_write_fill_object(moq_session_t *s, moq_fill_t fill,
         rc = s->profile->encode_object_payload_prefix(s, &hw2, payload_len, false);
         if (rc < 0) return rc;
         a2.u.send_data.header_len = (uint8_t)moq_buf_writer_offset(&hw2);
+        sent += a2.u.send_data.header_len;
         a2.u.send_data.payload = cfg->payload;
         moq_rcbuf_incref(cfg->properties);
         if (cfg->payload) moq_rcbuf_incref(cfg->payload);
@@ -993,6 +998,7 @@ moq_result_t moq_session_write_fill_object(moq_session_t *s, moq_fill_t fill,
         if (cfg->payload) moq_rcbuf_incref(cfg->payload);
         (void)push_action_ex(s, &a1, &meta, UINT64_MAX);
     }
+    side->data_unaccepted += sent;
     side->prior.has_prev = true;
     side->prior.has_actual = true;
     side->prior.group_id = cfg->group_id;
@@ -1017,7 +1023,9 @@ moq_result_t moq_session_write_fill_range(moq_session_t *s, moq_fill_t fill,
     moq_result_t rc = writable_entry(s, fill, &slot);
     if (rc != MOQ_OK) return rc;
     moq_fill_entry_t *e = &s->fill_storage[slot];
-    if (action_queue_full(s)) return MOQ_ERR_WOULD_BLOCK;
+    moq_fill_side_t *side = &s->fill_side[slot];
+    if (action_queue_full(s) || fetch_send_refuses(s, side->data_unaccepted, 0))
+        return MOQ_ERR_WOULD_BLOCK;
     moq_action_t a;
     memset(&a, 0, sizeof(a));
     a.kind = MOQ_ACTION_SEND_DATA;
@@ -1033,7 +1041,7 @@ moq_result_t moq_session_write_fill_range(moq_session_t *s, moq_fill_t fill,
     a.u.send_data.scheduling_priority = UINT64_C(0x10000) |
         ((uint64_t)e->delivery.subscriber_priority << 8) | 128;
     (void)push_action(s, &a);
-    moq_fill_side_t *side = &s->fill_side[slot];
+    side->data_unaccepted += a.u.send_data.header_len;
     side->prior.has_prev = true;
     side->prior.group_id = group_id;
     side->prior.object_id = object_id;

@@ -31,6 +31,14 @@
  * stream's first write goes in whole whatever its size. A cap of four times
  * the minimum or less leaves each stream the whole budget.
  *
+ * Streams marked paced (FETCH responses and fills, whose receivers set their
+ * pace) hold at most half the cap together, and one of them a quarter of
+ * that half, neither less than MOQ_PQ_SEND_QUEUE_STREAM_MIN: a push adding
+ * bytes to a paced stream is refused once it holds its share or they hold
+ * their half. However many of them their peers stop reading, the other half
+ * stays for live data and control, and three of them leave room for the
+ * others. These limits too are low-water marks.
+ *
  * Transport-agnostic (no picoquic dependency): the endpoint owns the picoquic
  * glue (mark_active_stream / provide_stream_data_buffer). Single-threaded:
  * confined to the network thread like the rest of the adapter.
@@ -74,6 +82,14 @@ __attribute__((visibility("hidden")))
 int moq_pq_send_queue_set_key(moq_pq_send_queue_t *q, uint64_t sid,
                               uint32_t key);
 
+/* Mark `sid` paced: its bytes count towards the limit paced streams share.
+ * The mark lasts while the queue holds a record of the stream, as the key
+ * does. Returns 0, or -1 on allocation failure. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+int moq_pq_send_queue_set_paced(moq_pq_send_queue_t *q, uint64_t sid);
+
 /* Rank the recorded keys once and apply each changed transport priority.
  * Equal keys round-robin. Data ranks start at level 2; keys with 126 or more
  * distinct better keys share the last level (254), without reversing order.
@@ -103,9 +119,10 @@ moq_pq_send_queue_t *moq_pq_send_queue_create(const moq_alloc_t *alloc,
 void moq_pq_send_queue_destroy(moq_pq_send_queue_t *q);
 
 /* Append a copy of `data[0..len)` to stream `sid`. `fin` marks it as the
- * stream's final chunk. Returns 1 if accepted, 0 if the aggregate cap or the
- * stream's share is reached (the caller returns WOULD_BLOCK;
- * moq_pq_send_queue_budget_full tells which), -1 on allocation failure. */
+ * stream's final chunk. Returns 1 if accepted, 0 if the aggregate cap, the
+ * stream's share or the paced streams' limit is reached (the caller returns
+ * WOULD_BLOCK; moq_pq_send_queue_budget_full tells the cap from the others),
+ * -1 on allocation failure. */
 int moq_pq_send_queue_push_copy(moq_pq_send_queue_t *q, uint64_t sid,
                                 const uint8_t *data, size_t len, bool fin);
 

@@ -159,20 +159,26 @@ void moq_session_set_owner_deadline(moq_session_t *s, const void *owner,
                                     bool has, uint64_t deadline_us);
 
 /*
- * The registered owner limits how many bytes of one FETCH response may wait
- * for the transport (0 clears the limit). The owner holds refused data in a
- * budget all streams of the connection share, and a FETCH response has no
- * deadline: a receiver that reads it slowly would otherwise fill that budget
- * and hold back every other stream. With a window set,
- * moq_session_write_fetch_object and the range writers return
- * MOQ_ERR_WOULD_BLOCK while the response has that many bytes the owner has
- * not reported through bridge_session_on_fetch_data_accepted. A response
- * with nothing unaccepted always takes one more write, so an Object larger
- * than the window still goes out. Ignored unless `owner` is the registered
- * owner; unregistering clears it. Not public API.
+ * The registered owner limits the bytes of FETCH responses and fills that
+ * wait for the transport (a zero window clears both limits). The owner holds
+ * refused data in a budget all streams of the connection share, and these
+ * responses have no deadline: receivers that read them slowly would
+ * otherwise fill that budget and hold back every other stream. With limits
+ * set, moq_session_write_fetch_object, moq_session_write_fill_object and the
+ * range writers return MOQ_ERR_WOULD_BLOCK while
+ *   - their response has `window` bytes the owner has not reported through
+ *     bridge_session_on_fetch_data_accepted (a response with nothing
+ *     unaccepted takes one more write, so an Object larger than the window
+ *     still goes out), or
+ *   - all such responses together, ended ones included, hold `limit` bytes:
+ *     those in the action queue and *held, the owner's count of those it
+ *     holds. `held` must stay valid while the owner is registered.
+ * Ignored unless `owner` is the registered owner; unregistering clears the
+ * limits. Not public API.
  */
 void moq_session_set_owner_fetch_window(moq_session_t *s, const void *owner,
-                                        uint64_t bytes);
+                                        uint64_t window, uint64_t limit,
+                                        const uint64_t *held);
 
 
 /*

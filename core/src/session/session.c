@@ -998,7 +998,8 @@ void moq_session_unregister_transport_owner(moq_session_t *s,
         bridge_session_drop_custody(s);
         fetch_drop_custody(s);
         s->transport_owner = NULL;
-        s->fetch_send_window = 0;
+        s->fetch_send_window = s->fetch_send_limit = 0;
+        s->fetch_owner_held = NULL;
         s->has_owner_deadline = false;
         s->owner_deadline_us = 0;
     }
@@ -1013,10 +1014,13 @@ void moq_session_set_owner_deadline(moq_session_t *s, const void *owner,
 }
 
 void moq_session_set_owner_fetch_window(moq_session_t *s, const void *owner,
-                                        uint64_t bytes)
+                                        uint64_t window, uint64_t limit,
+                                        const uint64_t *held)
 {
     if (!s || !owner || s->transport_owner != owner) return;
-    s->fetch_send_window = bytes;
+    s->fetch_send_window = window;
+    s->fetch_send_limit = limit;
+    s->fetch_owner_held = held;
 }
 
 moq_uni_class_t moq_session_classify_peer_uni(const moq_session_t *s,
@@ -1501,11 +1505,20 @@ static bool action_is_data(const moq_action_t *a)
     return a->kind == MOQ_ACTION_SEND_DATAGRAM || action_data_stream(a, &ref);
 }
 
+/* The bytes a queued action adds to a FETCH response or fill. */
+static uint64_t action_paced_bytes(const moq_action_t *a, const moq_action_meta_t *m)
+{
+    if (a->kind != MOQ_ACTION_SEND_DATA || !moq_sched_mode_paced(m->mode)) return 0;
+    return (uint64_t)a->u.send_data.header_len +
+           (a->u.send_data.payload ? moq_rcbuf_len(a->u.send_data.payload) : 0);
+}
+
 void session_action_enqueued(moq_session_t *s, const moq_action_t *a,
                              const moq_action_meta_t *m)
 {
     if (m->deadline_us != UINT64_MAX) s->action_timed++;
     if (!action_is_data(a)) s->action_nondata++;
+    s->action_paced += action_paced_bytes(a, m);
 }
 
 void session_action_dequeued(moq_session_t *s, const moq_action_t *a,
@@ -1519,6 +1532,8 @@ void session_action_dequeued(moq_session_t *s, const moq_action_t *a,
         assert(s->action_nondata > 0);
         s->action_nondata--;
     }
+    const uint64_t paced = action_paced_bytes(a, m);
+    s->action_paced -= paced < s->action_paced ? paced : s->action_paced;
 }
 
 static int sched_compare(const moq_action_meta_t *x, const moq_action_meta_t *y)
@@ -2727,6 +2742,7 @@ moq_result_t close_with_error(moq_session_t *s,
     free_rx_stream_bufs(s);
     s->action_head = s->action_tail = 0;
     s->action_timed = s->action_nondata = 0;
+    s->action_paced = 0;
     s->send_len = 0;
     s->event_head = s->event_tail = 0;
 
@@ -4641,6 +4657,7 @@ moq_result_t moq_session_on_transport_close(moq_session_t *s,
     free_rx_stream_bufs(s);
     s->action_head = s->action_tail = 0;
     s->action_timed = s->action_nondata = 0;
+    s->action_paced = 0;
     s->send_len = 0;
     s->event_head = s->event_tail = 0;
 

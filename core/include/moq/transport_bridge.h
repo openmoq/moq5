@@ -64,13 +64,14 @@
  * normal flow-control state: it never drops queued work and never
  * escalates to a connection error on its own.
  *
- * A FETCH response is the one kind of data whose receiver sets its pace and
- * which no deadline ever removes, so it gets a limit of its own inside that
- * storage: the session refuses further Objects of a response
- * (MOQ_ERR_WOULD_BLOCK from moq_session_write_fetch_object) while a quarter
- * of max_retained_bytes of it waits for the endpoint. One response whose
- * stream is flow-control blocked therefore leaves the control channel and
- * the other streams of the connection running.
+ * FETCH responses and fills are the data whose receiver sets its pace and
+ * which no deadline ever removes, so they get limits of their own inside
+ * that storage: the session refuses further Objects of one
+ * (MOQ_ERR_WOULD_BLOCK from moq_session_write_fetch_object and
+ * moq_session_write_fill_object) while an eighth of max_retained_bytes of it
+ * waits for the endpoint, or half of it of all of them together. However
+ * many of them are flow-control blocked, the control channel and the other
+ * streams of the connection keep running.
  *
  * -- Buffer ownership (outbound) --
  *
@@ -319,7 +320,10 @@ typedef enum moq_transport_cap {
  * to a stream that already holds its share of the budget, so that a stream
  * its peer gives no flow-control credit cannot hold the whole budget. Asked
  * after such a refusal, budget_spent() answers false, and the bridge holds
- * back that stream alone, as without shared admission.
+ * back that stream alone, as without shared admission. Such an endpoint may
+ * also keep the streams set_stream_paced() marks to a part of the budget
+ * together, refusing them the same way, so that several such streams cannot
+ * hold it either.
  *
  * -- Reset/stop/close contract --
  *
@@ -430,6 +434,18 @@ typedef struct moq_transport_endpoint_ops {
      * smaller struct keeps the old behavior.
      */
     bool (*budget_spent)(void *ctx);
+    /*
+     * OPTIONAL, read only with MOQ_TRANSPORT_CAP_STREAM_SHARE: `stream_id`
+     * carries a FETCH response or a fill, which has no deadline and whose
+     * receiver sets its pace (see "Shared admission" above). Called before
+     * the first write of the response's own data (its stream header may
+     * precede the mark), and again before the next one each time
+     * moq_transport_bridge_on_stream_drained() reports the stream drained;
+     * without MOQ_TRANSPORT_CAP_STREAM_DRAINED, before every such write. OK
+     * or ERROR only; ERROR is fatal. Must not consume bytes. Appended after
+     * budget_spent and read by byte offset like it.
+     */
+    moq_transport_result_t (*set_stream_paced)(void *ctx, uint64_t stream_id);
 } moq_transport_endpoint_ops_t;
 
 #ifdef __cplusplus
@@ -468,8 +484,8 @@ typedef struct moq_transport_bridge_cfg {
     uint32_t           max_tombstones; /* 0 = default 64 */
     /* Appended: the most data bytes the bridge holds back for the endpoint,
      * to hand over in priority order; at the limit the application sees
-     * backpressure. One FETCH response may hold a quarter of it.
-     * 0 = MOQ_TRANSPORT_BRIDGE_RETAINED_DEFAULT. */
+     * backpressure. One FETCH response or fill may hold an eighth of it, and
+     * all of them together half. 0 = MOQ_TRANSPORT_BRIDGE_RETAINED_DEFAULT. */
     uint64_t           max_retained_bytes;
 } moq_transport_bridge_cfg_t;
 

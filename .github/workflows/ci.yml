@@ -653,8 +653,8 @@ jobs:
       # creation without starting a transport, including allocation failures.
       # pq_sim_shared_admission and pico_wt_shared_admission pin shared send
       # admission over picoquic-test's simulated link; pq_sim_parked_fetch and
-      # pico_wt_parked_fetch pin a stream's share of it when its peer stops
-      # reading.
+      # pico_wt_parked_fetch pin a stream's share of it, and the half FETCH
+      # responses and fills share, when their peers stop reading.
       # pico_wt_managed_drain_retained runs over real loopback; its
       # _port_control, _port_guards and _port_guards_setup_failure rows check
       # its server-port handling. endpoint_tls_group_forwarding_0/_1 check that

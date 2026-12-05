@@ -4524,7 +4524,9 @@ MOQ_API void moq_fetch_object_cfg_init_sized(
  * encoding error, the session takes none; either way the caller keeps its
  * own and releases them); write_fill_range marks
  * a gap; end_fill finishes the stream with a FIN; abort_fill resets it (an
- * unopened child is opened with its header first, then reset).
+ * unopened child is opened with its header first, then reset). Under a
+ * transport bridge, write_fill_object and write_fill_range observe the send
+ * window described at moq_session_write_fetch_object.
  *
  * Subscriber side: cancel_fill stops one fill's stream without touching the
  * subscription. Cancelling or ending the subscription resets every open fill.
@@ -4566,14 +4568,16 @@ MOQ_API moq_result_t moq_session_cancel_fill(moq_session_t *s, moq_fill_t fill,
  *   from the profile's encoding.
  *
  * Send window. Under a transport bridge, one FETCH response may have only a
- * bounded number of bytes waiting for the transport (a quarter of the
- * bridge's max_retained_bytes): a response the fetcher reads slowly is then
- * refused here instead of taking the buffer its connection's other streams
- * need. A refused write succeeds once the transport has accepted earlier
- * bytes of the response, so retry it after the bridge was serviced. A
- * response with nothing waiting always takes one Object, whatever its size.
- * The range writers below observe the same window; moq_session_end_fetch
- * does not. A session whose host polls the actions itself has no window.
+ * bounded number of bytes waiting for the transport (an eighth of the
+ * bridge's max_retained_bytes), and all FETCH responses and fills of the
+ * connection together, ended ones included, half of it: responses their
+ * receivers read slowly are then refused here instead of taking the buffer
+ * the connection's other streams need. A refused write succeeds once the
+ * transport has accepted earlier bytes, so retry it after the bridge was
+ * serviced. A response with nothing waiting takes one Object, whatever its
+ * size, unless all of them together are at their half. The range writers
+ * below observe the same window; moq_session_end_fetch does not. A session
+ * whose host polls the actions itself has no window.
  */
 MOQ_API moq_result_t moq_session_write_fetch_object(
     moq_session_t *s,

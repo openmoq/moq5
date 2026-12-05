@@ -53,4 +53,11 @@ typedef struct moq_action_meta {
     bool     has_location;
 } moq_action_meta_t;
 
+/* A FETCH response or a fill: no deadline, and its receiver sets its pace.
+ * See moq_session_set_owner_fetch_window. */
+static inline bool moq_sched_mode_paced(uint8_t mode)
+{
+    return mode == MOQ_SCHED_MODE_FETCH || mode == MOQ_SCHED_MODE_FILL;
+}
+
 #endif

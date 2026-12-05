@@ -13,21 +13,29 @@
  * stream except the response's, for which its peer gives no flow-control
  * credit.
  *
- * Pinned on drafts 16, 18 and 22:
+ * Pinned on drafts 16, 18 and 22, for an endpoint that leaves the response
+ * unmarked (no set_stream_paced) and for one that marks it paced:
  * - the queue holds no more of the response than one stream's share of its
- *   budget and the write that crossed it, and the budget is not spent;
+ *   budget and the write that crossed it (a paced stream's share when it is
+ *   marked), and the budget is not spent;
  * - the session refuses the response at its send window, with the action
  *   queue far from full: the bridge holds the rest;
  * - a subgroup opened, written and closed after that reaches the queue,
  *   although the response's stream is offered first in every hand-off;
  * - once the transport takes the response's bytes again, the writer is
  *   admitted again, and the response ends with every byte taken.
+ * And for set_stream_paced, appended after budget_spent: an ops object that
+ * ends at budget_spent, followed by a poisoned set_stream_paced, is read as
+ * f9b76bb1's struct (the op is never called and the response is unmarked);
+ * with the op present but MOQ_TRANSPORT_CAP_STREAM_SHARE absent the op is
+ * not read either.
  */
 #include <moq/moq.h>
 #include <moq/transport_bridge.h>
 #include "test_support.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdlib.h>
 
 static int failures = 0;
@@ -41,6 +49,13 @@ static int failures = 0;
 #define HEADER_SLACK 64u
 #define SHARE (MOQ_PQ_SEND_QUEUE_CAP_DEFAULT / 4u)
 #define MAX_SIDS 16
+/* What the endpoint offers its bridge for marking paced streams. */
+typedef enum {
+    OPS_UNMARKED,   /* set_stream_paced NULL: the response is not marked */
+    OPS_PACED,      /* set_stream_paced marking the stream in the queue */
+    OPS_OLD_SIZE,   /* struct_size ends at budget_spent, a poisoned op after it */
+    OPS_NO_CAP,     /* a poisoned op, MOQ_TRANSPORT_CAP_STREAM_SHARE absent */
+} ops_mode_t;
 
 static moq_bytes_t ns_part = { (const uint8_t *)"live", 4 };
 
@@ -52,6 +67,9 @@ static struct {
     size_t nsids;
     uint64_t unread;           /* the stream its peer gives no credit; 0 none */
     uint8_t out[1 << 16];
+    ops_mode_t mode;
+    uint8_t *ops_copy;         /* the bridge's ops object in OPS_OLD_SIZE */
+    uint32_t paced_calls, poison_calls;
 } g_ep;
 
 static void note_sid(uint64_t sid)
@@ -107,6 +125,23 @@ static bool q_budget_spent(void *ctx)
 {
     (void)ctx;
     return moq_pq_send_queue_budget_full(g_ep.q);
+}
+
+static moq_transport_result_t q_set_paced(void *ctx, uint64_t sid)
+{
+    (void)ctx;
+    g_ep.paced_calls++;
+    return moq_pq_send_queue_set_paced(g_ep.q, sid) == 0 ? MOQ_TRANSPORT_OK
+                                                         : MOQ_TRANSPORT_ERROR;
+}
+
+/* An op the bridge must never call: fatal if it does. */
+static moq_transport_result_t q_paced_poison(void *ctx, uint64_t sid)
+{
+    (void)ctx;
+    (void)sid;
+    g_ep.poison_calls++;
+    return MOQ_TRANSPORT_ERROR;
 }
 
 /* The transport sends: every queued byte of every stream with credit. */
@@ -165,11 +200,30 @@ static bool open_pair(rl_pair_t *p, moq_version_t ver)
     p->sep.vtable.write = q_write;
     p->sep.vtable.write_payload = q_write_payload;
     p->sep.vtable.budget_spent = q_budget_spent;
+    const moq_transport_endpoint_ops_t *ops = &p->sep.vtable;
+    if (g_ep.mode == OPS_PACED) p->sep.vtable.set_stream_paced = q_set_paced;
+    if (g_ep.mode == OPS_NO_CAP) {
+        p->sep.vtable.set_stream_paced = q_paced_poison;
+        p->sep.vtable.capabilities &= ~(uint32_t)MOQ_TRANSPORT_CAP_STREAM_SHARE;
+    }
+    if (g_ep.mode == OPS_OLD_SIZE) {
+        /* Exactly the struct as it ended at budget_spent, then a pointer to
+         * the poisoned op where set_stream_paced now lies. */
+        const size_t old = offsetof(moq_transport_endpoint_ops_t, set_stream_paced);
+        moq_transport_result_t (*poison)(void *, uint64_t) = q_paced_poison;
+        g_ep.ops_copy = malloc(old + sizeof(poison));
+        if (!g_ep.ops_copy) return false;
+        moq_transport_endpoint_ops_t prefix = p->sep.vtable;
+        prefix.struct_size = (uint32_t)old;
+        memcpy(g_ep.ops_copy, &prefix, old);
+        memcpy(g_ep.ops_copy + old, &poison, sizeof(poison));
+        ops = (const moq_transport_endpoint_ops_t *)(void *)g_ep.ops_copy;
+    }
     moq_transport_bridge_cfg_t bc, sbc;
     moq_transport_bridge_cfg_init(&bc, &p->calloc);
     moq_transport_bridge_cfg_init(&sbc, &p->salloc);
     if (moq_transport_bridge_create(&bc, p->c, &p->cep.vtable, &p->cep, &p->cb) < 0) return false;
-    if (moq_transport_bridge_create(&sbc, p->s, &p->sep.vtable, &p->sep, &p->sb) < 0) return false;
+    if (moq_transport_bridge_create(&sbc, p->s, ops, &p->sep, &p->sb) < 0) return false;
     if (test_bind_if_required(p->c) != MOQ_OK || test_bind_if_required(p->s) != MOQ_OK) return false;
     if (moq_session_start(p->c, p->now) < 0) return false;
     if (moq_session_uses_uni_control(p->s) && moq_session_start(p->s, p->now) < 0) return false;
@@ -300,7 +354,11 @@ static size_t writes_to_other_streams(const rl_pair_t *p, uint64_t sid)
     return n;
 }
 
-static void run(moq_version_t ver)
+static const char *const k_mode_name[] = {
+    "unmarked", "marked paced", "ops ending at budget_spent", "op without the cap",
+};
+
+static void run(moq_version_t ver, ops_mode_t mode)
 {
     int before = failures;
     rl_pair_t p;
@@ -308,6 +366,7 @@ static void run(moq_version_t ver)
     moq_fetch_t sfetch = MOQ_FETCH_INVALID;
     uint64_t data_sid = 0;
     memset(&g_ep, 0, sizeof(g_ep));
+    g_ep.mode = mode;
     g_ep.q = moq_pq_send_queue_create(moq_alloc_default(), 0);
     MOQ_TEST_CHECK(g_ep.q != NULL);
     if (!g_ep.q) goto report;
@@ -342,28 +401,44 @@ static void run(moq_version_t ver)
                           MOQ_ERR_WOULD_BLOCK);
     MOQ_TEST_CHECK(moq_session_action_capacity(p.s) > 8);
     /* What the queue holds is the response's alone: no more than one
-     * stream's share and the write that crossed it. */
-    MOQ_TEST_CHECK(moq_pq_send_queue_queued_bytes(g_ep.q) <=
-                   SHARE + OBJECT_BYTES + HEADER_SLACK);
+     * stream's share and the write that crossed it. Marked paced, the share
+     * is a quarter of the paced streams' half, which one Object crosses;
+     * unmarked, it takes the second Object too. */
+    const uint64_t held = moq_pq_send_queue_queued_bytes(g_ep.q);
+    MOQ_TEST_CHECK(held <= SHARE + OBJECT_BYTES + HEADER_SLACK);
     MOQ_TEST_CHECK(!moq_pq_send_queue_budget_full(g_ep.q));
-
-    /* Another stream of the connection still goes out. */
-    moq_subgroup_cfg_t sgc;
-    moq_subgroup_cfg_init(&sgc);
-    sgc.group_id = 7;
-    moq_subgroup_handle_t sg;
-    MOQ_TEST_CHECK_EQ_INT(moq_session_open_subgroup(p.s, ssub, &sgc, p.now, &sg), MOQ_OK);
-    static const uint8_t live[] = { 1, 2, 3, 4 };
-    moq_rcbuf_t *lb = NULL;
-    MOQ_TEST_CHECK_EQ_INT(moq_rcbuf_create(moq_alloc_default(), live, sizeof(live), &lb),
-                          MOQ_OK);
-    MOQ_TEST_CHECK_EQ_INT(moq_session_write_object(p.s, sg, 0, lb, p.now), MOQ_OK);
-    moq_rcbuf_decref(lb);
-    MOQ_TEST_CHECK_EQ_INT(moq_session_close_subgroup(p.s, sg, p.now), MOQ_OK);
-    serve(&p);
-    MOQ_TEST_CHECK(writes_to_other_streams(&p, data_sid) >= 1);
-    MOQ_TEST_CHECK_EQ_INT((int)writes_to_stream(&p, data_sid), 0);
-    MOQ_TEST_CHECK(!moq_session_has_pending_output(p.s));
+    if (mode == OPS_PACED) {
+        MOQ_TEST_CHECK(g_ep.paced_calls > 0);
+        MOQ_TEST_CHECK(held < 2u * OBJECT_BYTES);
+    } else {
+        MOQ_TEST_CHECK(held >= 2u * OBJECT_BYTES);
+    }
+    /* An op past the caller's struct, or one its capability does not
+     * declare, is never read. */
+    MOQ_TEST_CHECK_EQ_INT((int)g_ep.poison_calls, 0);
+    MOQ_TEST_CHECK(!moq_transport_bridge_is_fatal(p.sb));
+    /* Another stream of the connection still goes out. Without
+     * MOQ_TRANSPORT_CAP_STREAM_SHARE a stream's refusal reads as a spent
+     * budget, as before the capability, so that is not this mode's case. */
+    if (mode != OPS_NO_CAP) {
+        moq_subgroup_cfg_t sgc;
+        moq_subgroup_cfg_init(&sgc);
+        sgc.group_id = 7;
+        moq_subgroup_handle_t sg;
+        MOQ_TEST_CHECK_EQ_INT(moq_session_open_subgroup(p.s, ssub, &sgc, p.now, &sg),
+                              MOQ_OK);
+        static const uint8_t live[] = { 1, 2, 3, 4 };
+        moq_rcbuf_t *lb = NULL;
+        MOQ_TEST_CHECK_EQ_INT(moq_rcbuf_create(moq_alloc_default(), live, sizeof(live),
+                                               &lb), MOQ_OK);
+        MOQ_TEST_CHECK_EQ_INT(moq_session_write_object(p.s, sg, 0, lb, p.now), MOQ_OK);
+        moq_rcbuf_decref(lb);
+        MOQ_TEST_CHECK_EQ_INT(moq_session_close_subgroup(p.s, sg, p.now), MOQ_OK);
+        serve(&p);
+        MOQ_TEST_CHECK(writes_to_other_streams(&p, data_sid) >= 1);
+        MOQ_TEST_CHECK_EQ_INT((int)writes_to_stream(&p, data_sid), 0);
+        MOQ_TEST_CHECK(!moq_session_has_pending_output(p.s));
+    }
 
     /* The fetcher reads again: the transport takes the response's bytes, the
      * bridge hands over what it held, and the writer is admitted. */
@@ -376,19 +451,25 @@ static void run(moq_version_t ver)
     for (int i = 0; i < 8; i++) serve(&p);
     MOQ_TEST_CHECK_EQ_INT((int)moq_pq_send_queue_queued_bytes(g_ep.q), 0);
 
+    MOQ_TEST_CHECK_EQ_INT((int)g_ep.poison_calls, 0);
     pair_close(&p);
 out:
     moq_pq_send_queue_destroy(g_ep.q);
     g_ep.q = NULL;
 report:
-    printf("%s: bridge fetch over a shared send queue draft=%llu\n",
-           failures == before ? "PASS" : "FAIL", (unsigned long long)ver);
+    free(g_ep.ops_copy);
+    g_ep.ops_copy = NULL;
+    printf("%s: bridge fetch over a shared send queue, %s draft=%llu\n",
+           failures == before ? "PASS" : "FAIL", k_mode_name[mode],
+           (unsigned long long)ver);
 }
 
 int main(void)
 {
-    run(MOQ_VERSION_DRAFT_16);
-    run(MOQ_VERSION_DRAFT_18);
-    run(MOQ_VERSION_DRAFT_22);
+    static const moq_version_t k_versions[] = {
+        MOQ_VERSION_DRAFT_16, MOQ_VERSION_DRAFT_18, MOQ_VERSION_DRAFT_22,
+    };
+    for (int m = OPS_UNMARKED; m <= OPS_NO_CAP; m++)
+        for (size_t v = 0; v < 3; v++) run(k_versions[v], (ops_mode_t)m);
     return failures ? 1 : 0;
 }

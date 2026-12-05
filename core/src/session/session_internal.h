@@ -2220,9 +2220,11 @@ struct moq_session {
     /* The one transport owner (a transport bridge) attached to this session,
      * or NULL. Opaque identity only; see moq_session_register_transport_owner. */
     const void              *transport_owner;
-    /* The owner's limit on one FETCH response's unaccepted bytes; 0 = none.
-     * See moq_session_set_owner_fetch_window. */
+    /* The owner's limits on FETCH responses and fills, 0 = none, and its
+     * count of their bytes it holds. See moq_session_set_owner_fetch_window. */
     uint64_t                 fetch_send_window;
+    uint64_t                 fetch_send_limit;
+    const uint64_t          *fetch_owner_held;
     /* Capability only; native ownership remains exclusive and takes priority. */
     const void              *virtual_observer;
     bool                     virtual_batch;
@@ -2307,9 +2309,11 @@ struct moq_session {
      * queue that cannot hold what they look for. An action entering or
      * leaving the ring, or a queued action whose kind or deadline changes in
      * place, goes through session_action_enqueued/_dequeued; a ring emptied
-     * wholesale zeroes both. */
+     * wholesale zeroes both. The same goes for the bytes of FETCH responses
+     * and fills the ring holds (moq_session_set_owner_fetch_window). */
     size_t        action_timed;
     size_t        action_nondata;
+    uint64_t      action_paced;
     /* Scratch of the scheduler's selection passes. A pass is handed this
      * set explicitly; nothing else reads or writes it. */
     moq_seen_set_t action_seen;
@@ -4026,9 +4030,13 @@ moq_result_t session_core_on_fetch_cancel(moq_session_t *s,
 int fetch_resolve_handle(moq_session_t *s, moq_fetch_t h);
 int fetch_find_free(moq_session_t *s);
 void fetch_free_entry(moq_session_t *s, int slot);
-/* The transport owner is leaving: what it held of each FETCH response leaves
- * with it, so only the bytes still in the action queue stay unaccepted. */
+/* The transport owner is leaving: what it held of each FETCH response and
+ * fill leaves with it, so only the bytes still in the action queue stay
+ * unaccepted. */
 void fetch_drop_custody(moq_session_t *s);
+/* Whether the owner's limits refuse `bytes` more on a FETCH response or fill
+ * with `unaccepted` bytes (see moq_session_set_owner_fetch_window). */
+bool fetch_send_refuses(const moq_session_t *s, uint64_t unaccepted, uint64_t bytes);
 moq_result_t fetch_finish_response(moq_session_t *s, int slot);
 moq_result_t fetch_process_buffered_request(moq_session_t *s, int slot);
 
@@ -4044,6 +4052,7 @@ typedef struct moq_fill_side {
     moq_fetch_prior_object_t prior;      /* publisher write cursor */
     uint8_t           header_len;        /* publisher: FETCH_HEADER bytes on the
                                             bound stream (reset reliable size) */
+    uint64_t          data_unaccepted;   /* publisher: as a FETCH response's */
 } moq_fill_side_t;
 
 /* Pool lifecycle: init records the capacity (0 admits nothing); the storage

@@ -32,6 +32,7 @@ typedef struct {
     uint8_t     level;        /* transport priority last applied */
     bool        level_applied;
     bool        unstarted;    /* opened, no byte accepted yet */
+    bool        paced;        /* moq_pq_send_queue_set_paced */
     size_t      next_free;
 } pq_stream_t;
 
@@ -68,7 +69,10 @@ struct moq_pq_send_queue {
     size_t       offs_cap;
     uint64_t     cap;
     uint64_t     stream_cap;  /* one stream's share of cap */
+    uint64_t     paced_cap;   /* what paced streams hold together */
+    uint64_t     paced_stream_cap; /* one paced stream's share of it */
     uint64_t     queued;      /* aggregate remaining bytes across streams */
+    uint64_t     paced_queued; /* of those, on paced streams */
     uint64_t     fin_markers; /* standalone FIN chunks; one budget unit each */
     pq_stream_t *streams;
     size_t       nstreams;    /* allocated slots */
@@ -113,6 +117,10 @@ moq_pq_send_queue_t *moq_pq_send_queue_create(const moq_alloc_t *alloc,
     q->cap = pq_env_cap(cap ? cap : MOQ_PQ_SEND_QUEUE_CAP_DEFAULT);
     q->stream_cap = q->cap / 4u > MOQ_PQ_SEND_QUEUE_STREAM_MIN
         ? q->cap / 4u : MOQ_PQ_SEND_QUEUE_STREAM_MIN;
+    q->paced_cap = q->cap / 2u > MOQ_PQ_SEND_QUEUE_STREAM_MIN
+        ? q->cap / 2u : MOQ_PQ_SEND_QUEUE_STREAM_MIN;
+    q->paced_stream_cap = q->paced_cap / 4u > MOQ_PQ_SEND_QUEUE_STREAM_MIN
+        ? q->paced_cap / 4u : MOQ_PQ_SEND_QUEUE_STREAM_MIN;
     return q;
 }
 
@@ -166,6 +174,7 @@ static void pq_index_remove(moq_pq_send_queue_t *q, uint64_t sid);
 
 static void pq_stream_clear(moq_pq_send_queue_t *q, pq_stream_t *s)
 {
+    if (s->paced) q->paced_queued -= s->remaining;
     pq_chunk_t *c = s->head;
     while (c) {
         pq_chunk_t *n = c->next;
@@ -303,6 +312,16 @@ int moq_pq_send_queue_opened(moq_pq_send_queue_t *q, uint64_t sid)
     return 0;
 }
 
+int moq_pq_send_queue_set_paced(moq_pq_send_queue_t *q, uint64_t sid)
+{
+    if (!q) return -1;
+    pq_stream_t *s = pq_find_or_create(q, sid);
+    if (!s) return -1;
+    if (!s->paced) q->paced_queued += s->remaining;
+    s->paced = true;
+    return 0;
+}
+
 int moq_pq_send_queue_set_key(moq_pq_send_queue_t *q, uint64_t sid,
                               uint32_t key)
 {
@@ -400,13 +419,17 @@ static bool pq_budget_full(const moq_pq_send_queue_t *q)
     return q->queued >= q->cap || q->fin_markers >= q->cap - q->queued;
 }
 
-/* A push adding bytes to `s` is refused once it holds its share, a
- * low-water mark as for the aggregate: the transport may be unable to send
- * it (no flow-control credit from its peer), and its bytes must not take
- * the budget every other stream shares. */
+/* A push adding bytes to `s` is refused once it holds its share (a paced
+ * stream's is smaller), or, when it is paced, once paced streams hold their
+ * part: low-water marks, as for the aggregate. The transport may be unable
+ * to send them (no flow-control credit from their peer), and their bytes
+ * must not take the budget every other stream shares. */
 static bool pq_refuses(const moq_pq_send_queue_t *q, const pq_stream_t *s)
 {
-    return pq_budget_full(q) || (s && s->remaining >= q->stream_cap);
+    if (pq_budget_full(q)) return true;
+    if (!s) return false;
+    if (!s->paced) return s->remaining >= q->stream_cap;
+    return s->remaining >= q->paced_stream_cap || q->paced_queued >= q->paced_cap;
 }
 
 /* Enqueue `c`; a stream's first bytes give it a rank. */
@@ -476,6 +499,7 @@ int moq_pq_send_queue_push_copy(moq_pq_send_queue_t *q, uint64_t sid,
     c->fin = fin;
     pq_append(q, s, c);
     s->remaining += len;
+    if (s->paced) q->paced_queued += len;
     q->queued += len;
     pq_note_high_water(q);
     return 1;
@@ -514,6 +538,7 @@ int moq_pq_send_queue_push_rcbuf(moq_pq_send_queue_t *q, uint64_t sid,
     c->fin = fin;
     pq_append(q, s, c);
     s->remaining += len;
+    if (s->paced) q->paced_queued += len;
     q->queued += len;
     pq_note_high_water(q);
     return 1;
@@ -568,6 +593,7 @@ void moq_pq_send_queue_commit(moq_pq_send_queue_t *q, uint64_t sid,
             need -= take;
             rem -= take;
             s->remaining -= take;
+            if (s->paced) q->paced_queued -= take;
             q->queued = (q->queued >= take) ? q->queued - take : 0;
             if (o) o->provided += take;
         }
@@ -630,6 +656,7 @@ uint64_t moq_pq_send_queue_truncate(moq_pq_send_queue_t *q, uint64_t sid,
             size_t cut = rem - (size_t)left;
             c->len -= cut;
             s->remaining -= cut;
+            if (s->paced) q->paced_queued -= cut;
             q->queued = q->queued >= cut ? q->queued - cut : 0;
             left = 0;
         } else {
@@ -644,6 +671,7 @@ uint64_t moq_pq_send_queue_truncate(moq_pq_send_queue_t *q, uint64_t sid,
         pq_chunk_t *n = c->next;
         size_t rem = c->len - c->offset;
         s->remaining -= rem;
+        if (s->paced) q->paced_queued -= rem;
         q->queued = q->queued >= rem ? q->queued - rem : 0;
         pq_chunk_free(q, c);
         c = n;

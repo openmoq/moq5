@@ -94,6 +94,13 @@ static moq_transport_result_t ep_priority(void *ctx, uint64_t sid, uint32_t key)
         ? MOQ_TRANSPORT_OK : MOQ_TRANSPORT_ERROR;
 }
 
+static moq_transport_result_t ep_paced(void *ctx, uint64_t sid)
+{
+    pico_wt_endpoint_ctx_t *ep = ctx;
+    return moq_pq_send_queue_set_paced(ep->queue, sid) == 0
+        ? MOQ_TRANSPORT_OK : MOQ_TRANSPORT_ERROR;
+}
+
 int pico_wt_endpoint_apply_priorities(pico_wt_endpoint_ctx_t *ctx)
 {
     if (!ctx->cnx) return 0;
@@ -102,8 +109,9 @@ int pico_wt_endpoint_apply_priorities(pico_wt_endpoint_ctx_t *ctx)
 }
 
 /* Map a queue push result to the bridge write contract: a refusal is the
- * queue's one cap for the connection (MOQ_TRANSPORT_CAP_SHARED_ADMISSION) or
- * the stream's share of it (MOQ_TRANSPORT_CAP_STREAM_SHARE). On
+ * queue's one cap for the connection (MOQ_TRANSPORT_CAP_SHARED_ADMISSION),
+ * the stream's share of it (MOQ_TRANSPORT_CAP_STREAM_SHARE) or the part
+ * paced streams share (set_stream_paced). On
  * accept, mark the stream active with its h3zero stream context so h3zero
  * routes prepare_to_send back to our provide_data path. */
 static moq_transport_result_t wt_push_result(pico_wt_endpoint_ctx_t *ep,
@@ -597,6 +605,7 @@ int pico_wt_endpoint_init(moq_transport_endpoint_ops_t *ops,
         .close_transport = ep_close,
         .reset_stream_at = ep_reset_at,
         .budget_spent    = ep_budget_spent,
+        .set_stream_paced = ep_paced,
     };
 #if defined(PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION) && PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION >= 1
     ops->capabilities |= MOQ_TRANSPORT_CAP_COMMIT_REPORT;

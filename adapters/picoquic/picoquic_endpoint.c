@@ -11,8 +11,9 @@
  * write returns WOULD_BLOCK when the queue's byte cap, one for the whole
  * connection, is reached (MOQ_TRANSPORT_CAP_SHARED_ADMISSION), so the bridge
  * retains and retries, and offers no other stream's bytes meanwhile; or when
- * the stream holds its share of the cap (MOQ_TRANSPORT_CAP_STREAM_SHARE), so
- * the bridge holds back that stream alone.
+ * the stream holds its share of the cap (MOQ_TRANSPORT_CAP_STREAM_SHARE), or
+ * the FETCH responses and fills it marks paced hold theirs, so the bridge
+ * holds back that stream alone.
  * reset_stream and stop_sending return codes are checked — non-zero maps to
  * ERROR (the bridge treats this as fatal).
  *
@@ -78,6 +79,13 @@ static moq_transport_result_t pq_priority(void *ctx, uint64_t sid, uint32_t key)
 {
     pq_endpoint_ctx_t *ep = ctx;
     return moq_pq_send_queue_set_key(ep->queue, sid, key) == 0
+        ? MOQ_TRANSPORT_OK : MOQ_TRANSPORT_ERROR;
+}
+
+static moq_transport_result_t pq_paced(void *ctx, uint64_t sid)
+{
+    pq_endpoint_ctx_t *ep = ctx;
+    return moq_pq_send_queue_set_paced(ep->queue, sid) == 0
         ? MOQ_TRANSPORT_OK : MOQ_TRANSPORT_ERROR;
 }
 
@@ -407,6 +415,7 @@ int pq_endpoint_init(moq_transport_endpoint_ops_t *ops,
         .set_stream_priority = pq_priority,
         .reset_stream_at = pq_reset_at,
         .budget_spent    = pq_budget_spent,
+        .set_stream_paced = pq_paced,
     };
 #if defined(PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION) && PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION >= 1
     ops->capabilities |= MOQ_TRANSPORT_CAP_COMMIT_REPORT;
