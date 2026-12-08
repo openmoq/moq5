@@ -9,7 +9,8 @@
  * bitstream. This example demonstrates the service SEND LIFECYCLE -- connect,
  * attach, add track, write in decode order with typed timing, clean teardown
  * -- and the service generates the companion's LOC property block from the
- * typed fields (LOC-01 on drafts 16/18, LOC-04 on draft-22 under AUTO).
+ * typed fields (LOC-01 on drafts 16/18; LOC-05 on draft 22 under AUTO, the
+ * same bytes as LOC-04 when no Codec String is supplied).
  * A real sender supplies encoded access units (e.g. H.264 AUs) as the
  * payload; everything else stays the same.
  *
@@ -244,12 +245,18 @@ int main(int argc, char **argv)
 
     printf("wrote %llu objects\n", sent);
 
-    /* 5. Teardown: child first, then a bounded local stream flush before the
-     * endpoint's abrupt stop. The drain waits for bytes already queued in the
-     * transport to leave local stream queues; it is not an ACK or peer-consumed
-     * guarantee. */
-    moq_media_sender_destroy(tx);
+    /* 5. Teardown. End the finite track, then drain while the sender is still
+     * attached: destroying it first would discard what it still has queued,
+     * the end-of-track marker included. The drain returns once the sender's
+     * owed output has been handed to the transport and flushed (and, on the
+     * picoquic backends, acknowledged by the peer); it is not proof that the
+     * peer application consumed it. Only then destroy the sender and stop the
+     * endpoint. */
+    moq_result_t er = moq_media_sender_end_track(tx, trk);
+    if (er != MOQ_OK && er != MOQ_ERR_CLOSED && er != MOQ_ERR_INTERRUPTED)
+        fprintf(stderr, "end_track failed: %d\n", (int)er);
     drain_before_stop(ep);
+    moq_media_sender_destroy(tx);
     moq_endpoint_stop(ep);
     moq_endpoint_destroy(ep);
     return 0;

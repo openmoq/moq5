@@ -307,7 +307,7 @@ unsafe extern "C" {
     pub fn moq_endpoint_stop(ep: *mut moq_endpoint_t) -> moq_result_t;
 }
 unsafe extern "C" {
-    #[doc = " void, like every libmoq destroy. Precondition: no live attachments and\n stopped. Violation is a programming error: debug builds assert; release\n builds force-stop first (join the thread, drain the task queue) and\n then destroy normally -- a live thread aimed at freed children would be\n UAF, never the release behavior. Canonical teardown: child _destroy ->\n optional moq_endpoint_drain (for graceful send-side flush) ->\n moq_endpoint_stop -> moq_endpoint_destroy."]
+    #[doc = " void, like every libmoq destroy. Precondition: no live attachments and\n stopped. Violation is a programming error: debug builds assert; release\n builds force-stop first (join the thread, drain the task queue) and\n then destroy normally -- a live thread aimed at freed children would be\n UAF, never the release behavior. Canonical teardown: optional\n moq_endpoint_drain while the children are still attached (for a graceful\n send-side flush) -> child _destroy -> moq_endpoint_stop ->\n moq_endpoint_destroy."]
     pub fn moq_endpoint_destroy(ep: *mut moq_endpoint_t);
 }
 unsafe extern "C" {

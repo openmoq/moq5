@@ -595,9 +595,10 @@ MOQ_API moq_result_t moq_endpoint_stop(moq_endpoint_t *ep);
  * stopped. Violation is a programming error: debug builds assert; release
  * builds force-stop first (join the thread, drain the task queue) and
  * then destroy normally -- a live thread aimed at freed children would be
- * UAF, never the release behavior. Canonical teardown: child _destroy ->
- * optional moq_endpoint_drain (for graceful send-side flush) ->
- * moq_endpoint_stop -> moq_endpoint_destroy. */
+ * UAF, never the release behavior. Canonical teardown: optional
+ * moq_endpoint_drain while the children are still attached (for a graceful
+ * send-side flush) -> child _destroy -> moq_endpoint_stop ->
+ * moq_endpoint_destroy. */
 MOQ_API void moq_endpoint_destroy(moq_endpoint_t *ep);
 
 /* Block until the endpoint changes state / wakes, or timeout_us elapses.

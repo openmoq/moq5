@@ -252,10 +252,12 @@ int main(int argc, char **argv)
         moq_media_track_event_t tev;
         while (moq_media_receiver_poll_track(rx, &tev, sizeof(tev)) == MOQ_OK) {
             if (tev.kind == MOQ_MEDIA_TRACK_ADDED && tev.desc) {
-                /* Two distinct config bytes (both borrowed for the event --
-                 * copy if retaining beyond this handler):
+                /* Two distinct config bytes (both owned by the track handle and
+                 * valid until the receiver is destroyed, across catalog
+                 * updates):
                  *   - desc.codec_config: DECODER EXTRADATA (SPS/PPS/VPS,
-                 *     AAC ASC), for every packaging. Feed this to the decoder.
+                 *     AAC ASC), for every packaging except MPEG-TS, where it
+                 *     is empty. Feed this to the decoder.
                  *   - desc.init_data: the full container/init segment (for CMAF
                  *     the ftyp+moov). Muxers/recorders want this, not decoders.
                  * desc.init_data is the *resolved* bytes regardless of how the
