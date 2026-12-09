@@ -19,7 +19,7 @@ locmaf = ["moq5-sys/locmaf"]
 
 [dependencies]
 moq5-core = { version = "0.1.0", path = "../moq5-core" }
-# The media tier of the bindings: libmoq-media.pc, the parsers and the core.
+# The media tier of the bindings: libmoq5-media.pc, the parsers and the core.
 moq5-sys = { version = "0.1.0", path = "../moq5-sys", features = ["media"] }
 
 [lints.rust]

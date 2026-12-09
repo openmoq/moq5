@@ -199,7 +199,7 @@ DEPS_PINNED="libssl.a libpicoquic-log.a"
 # The LibMoQ archives the one-DSO closure requires. codec-signaling is among
 # them because the JNI codec rows call its builder and formatter; it
 # PUBLIC-links only core, so it adds nothing outside this closure.
-MOQS="libmoq-core.a libmoq-service.a libmoq-msf.a libmoq-media-object.a libmoq-loc.a libmoq-cmaf.a libmoq-adapter-picoquic.a libmoq-adapter-picoquic-threaded.a libmoq-adapter-pico-wt.a libmoq-adapter-pico-wt-managed.a libmoq-codec-signaling.a"
+MOQS="libmoq5-core.a libmoq5-service.a libmoq5-msf.a libmoq5-media-object.a libmoq5-loc.a libmoq5-cmaf.a libmoq5-adapter-picoquic.a libmoq5-adapter-picoquic-threaded.a libmoq5-adapter-pico-wt.a libmoq5-adapter-pico-wt-managed.a libmoq5-codec-signaling.a"
 TARGETS="moq-core moq-service moq-msf moq-media-object moq-loc moq-cmaf moq-adapter-picoquic moq-adapter-picoquic-threaded moq-adapter-pico-wt moq-adapter-pico-wt-managed moq-codec-signaling"
 jni_src="$root/jni/moq5_jni.c"
 [ -f "$jni_src" ] || die "the JNI substrate source is absent: $jni_src"

@@ -350,25 +350,25 @@ dump and compares it with the published file, and
 transports, media, joins, interruption, publisher loss, decoder pressure)
 against a relay.
 
-### Consuming an installed libmoq (Meson / pkg-config)
+### Consuming an installed libmoq5 (Meson / pkg-config)
 
 After `cmake --install`, the service tier ships its own pkg-config file, so a
 non-CMake build consumes it without `find_package` COMPONENTS:
 
 ```
-pkg-config --cflags --libs libmoq-service
+pkg-config --cflags --libs libmoq5-service
 ```
 
 In Meson:
 
 ```meson
-moq_service = dependency('libmoq-service')
+moq_service = dependency('libmoq5-service')
 executable('player', 'player.c', dependencies: moq_service)
 ```
 
-`libmoq-service.pc` `Requires: libmoq` (and `libmoq-pico-wt-managed` when the
+`libmoq5-service.pc` `Requires: libmoq5` (and `libmoq5-pico-wt-managed` when the
 WebTransport facade was built), so the core/codec and transport link chain comes
-through in one `pkg-config` call. It is a separate package from `libmoq.pc` —
+through in one `pkg-config` call. It is a separate package from `libmoq5.pc` —
 the service tier is optional and not folded into the core `.pc`.
 
 ## Note on `media_send.c`

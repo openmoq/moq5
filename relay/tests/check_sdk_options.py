@@ -73,9 +73,9 @@ def main():
         consumer.mkdir()
         (consumer / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.20)\nproject(consumer C)\n"
-            "find_package(libmoq CONFIG REQUIRED COMPONENTS relay-core)\n")
+            "find_package(libmoq5 CONFIG REQUIRED COMPONENTS relay-core)\n")
         proc = subprocess.run([args.cmake, "-S", str(consumer), "-B", str(root / "missing"),
-                               f"-Dlibmoq_DIR={root / 'base'}"],
+                               f"-Dlibmoq5_DIR={root / 'base'}"],
                               capture_output=True, text=True, timeout=60)
         require(proc.returncode != 0 and "relay-core" in proc.stderr, proc.stdout + proc.stderr)
         print("PASS: absent engine component")
@@ -87,9 +87,9 @@ def main():
             require(proc.returncode == 0, proc.stdout + proc.stderr)
             (consumer / "CMakeLists.txt").write_text(
                 "cmake_minimum_required(VERSION 3.20)\nproject(consumer C)\n"
-                f"find_package(libmoq CONFIG REQUIRED COMPONENTS {component})\n")
+                f"find_package(libmoq5 CONFIG REQUIRED COMPONENTS {component})\n")
             proc = subprocess.run([args.cmake, "-S", str(consumer), "-B", str(root / ("disabled-" + label)),
-                                   f"-Dlibmoq_DIR={root / label}"],
+                                   f"-Dlibmoq5_DIR={root / label}"],
                                   capture_output=True, text=True, timeout=60)
             require(proc.returncode != 0 and component in proc.stderr,
                     "disabled component accepted through stale export files\n" + proc.stdout + proc.stderr)

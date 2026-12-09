@@ -2,9 +2,9 @@
 if("relay-core" IN_LIST ${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS OR
    "relay" IN_LIST ${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)
     if(@MOQ_BUILD_RELAY_CORE@ AND
-       EXISTS "${CMAKE_CURRENT_LIST_DIR}/libmoqRelayCoreTargets.cmake")
+       EXISTS "${CMAKE_CURRENT_LIST_DIR}/libmoq5RelayCoreTargets.cmake")
         if(NOT TARGET moq::relay-core)
-            include("${CMAKE_CURRENT_LIST_DIR}/libmoqRelayCoreTargets.cmake")
+            include("${CMAKE_CURRENT_LIST_DIR}/libmoq5RelayCoreTargets.cmake")
         endif()
         set(${CMAKE_FIND_PACKAGE_NAME}_relay-core_FOUND TRUE)
     else()
@@ -13,10 +13,10 @@ if("relay-core" IN_LIST ${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS OR
 endif()
 if("relay" IN_LIST ${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)
     if(@MOQ_BUILD_RELAY_RUNTIME@ AND TARGET moq::relay-core AND
-       EXISTS "${CMAKE_CURRENT_LIST_DIR}/libmoqRelayTargets.cmake")
+       EXISTS "${CMAKE_CURRENT_LIST_DIR}/libmoq5RelayTargets.cmake")
         find_dependency(Threads)
         if(NOT TARGET moq::relay)
-            include("${CMAKE_CURRENT_LIST_DIR}/libmoqRelayTargets.cmake")
+            include("${CMAKE_CURRENT_LIST_DIR}/libmoq5RelayTargets.cmake")
         endif()
         set(${CMAKE_FIND_PACKAGE_NAME}_relay_FOUND TRUE)
     else()

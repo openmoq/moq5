@@ -88,9 +88,9 @@
  *
  * Experimental. Installed as component adapter-pico-wt-managed when
  * libmoq is built with MOQ_BUILD_PICO_WT_MANAGED=ON. Consume via CMake
- * (find_package(libmoq COMPONENTS adapter-pico-wt-managed)) or pkg-config
- * (libmoq-pico-wt-managed) — a standalone .pc that is NOT folded into the
- * libmoq.pc package. Requires picoquic with BUILD_HTTP=ON.
+ * (find_package(libmoq5 COMPONENTS adapter-pico-wt-managed)) or pkg-config
+ * (libmoq5-pico-wt-managed) — a standalone .pc that is NOT folded into the
+ * libmoq5.pc package. Requires picoquic with BUILD_HTTP=ON.
  */
 
 #include <moq/pico_wt.h>

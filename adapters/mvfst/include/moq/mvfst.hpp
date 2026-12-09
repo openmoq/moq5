@@ -19,7 +19,7 @@
  * transport, session, and network thread).
  *
  * Packaging: installed as CMake component adapter-mvfst
- *   (find_package(libmoq COMPONENTS adapter-mvfst); link
+ *   (find_package(libmoq5 COMPONENTS adapter-mvfst); link
  *   moq::adapter-mvfst). CMake-only — no pkg-config (.pc). Consuming this
  *   attach header additionally requires mvfst's own headers (for
  *   quic::QuicSocket) and a C++ toolchain. See <moq/mvfst.h> packaging

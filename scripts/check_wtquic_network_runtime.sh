@@ -119,7 +119,7 @@ openssl req -x509 -newkey rsa:2048 -sha256 -days 2 -nodes \
 # SwiftPM does NOT track external static archives: a proof binary
 # linked against an older wtquic/libmoq install would be silently
 # reused and judged. Key the scratch path on THE shared dependency
-# fingerprint (the resolved libmoq-service pkg-config closure: flags
+# fingerprint (the resolved libmoq5-service pkg-config closure: flags
 # plus every resolved archive's contents — see
 # scripts/wtquic_network_dep_fingerprint.sh, the single implementation), so
 # replacing any link input forces a fresh link (and stale scratch

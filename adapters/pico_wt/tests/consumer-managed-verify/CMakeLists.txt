@@ -13,7 +13,7 @@ endif()
 # which the managed component now depends on transitively. Requesting BOTH
 # explicitly is redundant but must still compose — that is what this test
 # pins (a consumer that names adapter-picoquic directly keeps working).
-find_package(libmoq REQUIRED
+find_package(libmoq5 REQUIRED
     COMPONENTS adapter-pico-wt-managed adapter-picoquic)
 
 add_executable(moq_pico_wt_managed_verify_consumer_test main.c)

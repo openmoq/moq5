@@ -29,17 +29,17 @@ if(NOT EXISTING)
         message(FATAL_ERROR "staging the SDK emitted a diagnostic:${_diag}\n(full output: ${PREFIX}-install.log)")
     endif()
 endif()
-if(NOT EXISTS "${PREFIX}/lib/pkgconfig/libmoq-service.pc" AND
-   NOT EXISTS "${PREFIX}/lib64/pkgconfig/libmoq-service.pc")
+if(NOT EXISTS "${PREFIX}/lib/pkgconfig/libmoq5-service.pc" AND
+   NOT EXISTS "${PREFIX}/lib64/pkgconfig/libmoq5-service.pc")
     message(FATAL_ERROR
-        "the staged SDK has no libmoq-service.pc: the service was built with a backend "
+        "the staged SDK has no libmoq5-service.pc: the service was built with a backend "
         "that has no pkg-config representation (mvfst, proxygen or the direct MsQuic "
         "managed backend), which the Rust binding does not link")
 endif()
-if(NOT EXISTS "${PREFIX}/lib/pkgconfig/libmoq-core.pc" AND
-   NOT EXISTS "${PREFIX}/lib64/pkgconfig/libmoq-core.pc")
+if(NOT EXISTS "${PREFIX}/lib/pkgconfig/libmoq5-core.pc" AND
+   NOT EXISTS "${PREFIX}/lib64/pkgconfig/libmoq5-core.pc")
     message(FATAL_ERROR
-        "the staged SDK has no libmoq-core.pc: the core tier, which moq5-sys links by "
+        "the staged SDK has no libmoq5-core.pc: the core tier, which moq5-sys links by "
         "default, has no package (an SDK older than the tier packages)")
 endif()
 message(STATUS "staged SDK: ${PREFIX}")

@@ -2,7 +2,7 @@
 #define MOQ_CORE_SPI_H
 
 /*
- * Same-build interface between libmoq-core and the relay, media service and virtual transport
+ * Same-build interface between libmoq5-core and the relay, media service and virtual transport
  * built with it. Each symbol here is exported from the core library so a
  * shared sibling library can call it, which makes it a private
  * same-build ABI: a binary dependency between components built together, not

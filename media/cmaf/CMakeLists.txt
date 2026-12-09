@@ -15,13 +15,13 @@ target_compile_features(moq-cmaf PUBLIC c_std_11)
 
 set_target_properties(moq-cmaf PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-cmaf
+    OUTPUT_NAME moq5-cmaf
     EXPORT_NAME cmaf
 )
 
 moq_set_library_version(moq-cmaf)
 install(TARGETS moq-cmaf
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

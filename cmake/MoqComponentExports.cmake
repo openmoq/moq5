@@ -19,6 +19,6 @@ function(moq_export_component target export_name module)
         export(EXPORT "${module}" NAMESPACE moq::
             FILE "${PROJECT_BINARY_DIR}/${module}.cmake")
         install(EXPORT "${module}" NAMESPACE moq:: FILE "${module}.cmake"
-            DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/libmoq")
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5")
     endif()
 endfunction()

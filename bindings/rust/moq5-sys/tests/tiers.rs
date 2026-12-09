@@ -24,7 +24,7 @@ fn tier_names(features: Features) -> Vec<&'static str> {
 fn the_core_alone_links_the_core_package() {
     let core = features(&[]);
     assert_eq!(tier_names(core), ["core"]);
-    assert_eq!(core.packages(), ["libmoq-core"]);
+    assert_eq!(core.packages(), ["libmoq5-core"]);
     assert_eq!(core.describe(), "core");
     assert_eq!(core.enabled(), "none: the default core");
 }
@@ -33,14 +33,14 @@ fn the_core_alone_links_the_core_package() {
 fn the_simulator_links_its_package_and_the_core_it_requires() {
     let sim = features(&["sim"]);
     assert_eq!(tier_names(sim), ["core", "sim"]);
-    assert_eq!(sim.packages(), ["libmoq-sim"]);
+    assert_eq!(sim.packages(), ["libmoq5-sim"]);
 }
 
 #[test]
 fn the_media_tier_links_its_package_and_the_core_it_requires() {
     let media = features(&["media"]);
     assert_eq!(tier_names(media), ["core", "media"]);
-    assert_eq!(media.packages(), ["libmoq-media"]);
+    assert_eq!(media.packages(), ["libmoq5-media"]);
 }
 
 #[test]
@@ -51,14 +51,14 @@ fn the_service_links_through_its_own_closure() {
         ["core", "media", "service"],
         "service implies media"
     );
-    assert_eq!(service.packages(), ["libmoq-service"]);
+    assert_eq!(service.packages(), ["libmoq5-service"]);
     let player = features(&["player"]);
     assert_eq!(
         tier_names(player),
         ["core", "media", "service", "player"],
         "player implies service"
     );
-    assert_eq!(player.packages(), ["libmoq-service"]);
+    assert_eq!(player.packages(), ["libmoq5-service"]);
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn the_locmaf_tier_links_its_package_beside_the_media_tier() {
         ["core", "media", "locmaf"],
         "locmaf implies media"
     );
-    assert_eq!(locmaf.packages(), ["libmoq-media", "libmoq-locmaf"]);
+    assert_eq!(locmaf.packages(), ["libmoq5-media", "libmoq5-locmaf"]);
     assert_eq!(locmaf.describe(), "core + media + locmaf");
     assert_eq!(locmaf.enabled(), "media, locmaf");
     let with_service = features(&["locmaf", "service", "sim"]);
@@ -79,22 +79,22 @@ fn the_locmaf_tier_links_its_package_beside_the_media_tier() {
     );
     assert_eq!(
         with_service.packages(),
-        ["libmoq-service", "libmoq-locmaf", "libmoq-sim"],
+        ["libmoq5-service", "libmoq5-locmaf", "libmoq5-sim"],
         "after the service closure that requires the parsers"
     );
-    assert!(!features(&["player"]).packages().contains(&"libmoq-locmaf"));
+    assert!(!features(&["player"]).packages().contains(&"libmoq5-locmaf"));
     let closure = tiers::owned_closure(&locmaf.packages(), |package| {
         Ok(match package {
-            "libmoq-media" | "libmoq-locmaf" => vec!["libmoq-core".to_owned()],
+            "libmoq5-media" | "libmoq5-locmaf" => vec!["libmoq5-core".to_owned()],
             _ => Vec::new(),
         })
     })
     .expect("every package resolves");
-    assert_eq!(closure, ["libmoq-media", "libmoq-core", "libmoq-locmaf"]);
-    let text = tiers::missing_package("libmoq-locmaf", locmaf, "(unset)", false);
+    assert_eq!(closure, ["libmoq5-media", "libmoq5-core", "libmoq5-locmaf"]);
+    let text = tiers::missing_package("libmoq5-locmaf", locmaf, "(unset)", false);
     for phrase in [
         "the graph asks for the core + media + locmaf tiers (features: media, locmaf)",
-        "pkg-config finds no `libmoq-locmaf.pc`",
+        "pkg-config finds no `libmoq5-locmaf.pc`",
         "MOQ_BUILD_LOCMAF=ON",
     ] {
         assert!(text.contains(phrase), "{phrase:?} is missing from: {text}");
@@ -105,13 +105,13 @@ fn the_locmaf_tier_links_its_package_beside_the_media_tier() {
 fn tiers_unify_into_one_set_of_packages() {
     let both = features(&["sim", "media"]);
     assert_eq!(tier_names(both), ["core", "sim", "media"]);
-    assert_eq!(both.packages(), ["libmoq-media", "libmoq-sim"]);
+    assert_eq!(both.packages(), ["libmoq5-media", "libmoq5-sim"]);
     let everything = features(&["sim", "media", "service", "player"]);
     assert_eq!(
         tier_names(everything),
         ["core", "sim", "media", "service", "player"]
     );
-    assert_eq!(everything.packages(), ["libmoq-service", "libmoq-sim"]);
+    assert_eq!(everything.packages(), ["libmoq5-service", "libmoq5-sim"]);
     assert_eq!(
         everything.describe(),
         "core + sim + media + service + player"
@@ -131,8 +131,8 @@ fn no_probe_is_ever_the_whole_sdk_file() {
     ] {
         let set = features(names);
         assert!(
-            !set.packages().contains(&"libmoq"),
-            "{names:?} links libmoq.pc"
+            !set.packages().contains(&"libmoq5"),
+            "{names:?} links libmoq5.pc"
         );
     }
 }
@@ -141,16 +141,16 @@ fn no_probe_is_ever_the_whole_sdk_file() {
 /// managed adapter and a WTQuic one, as its `.pc` files state them.
 fn sdk_requires(package: &str) -> Result<Vec<String>, String> {
     let names: &[&str] = match package {
-        "libmoq-service" => &[
-            "libmoq",
-            "libmoq-pico-wt-managed",
-            "libmoq-wtquic-msquic-managed",
+        "libmoq5-service" => &[
+            "libmoq5",
+            "libmoq5-pico-wt-managed",
+            "libmoq5-wtquic-msquic-managed",
         ],
-        "libmoq-pico-wt-managed" => &["libmoq-pico-wt"],
-        "libmoq-pico-wt" => &["libmoq"],
-        "libmoq-wtquic-msquic-managed" => &["wtquic-msquic"],
-        "libmoq-sim" | "libmoq-media" => &["libmoq-core"],
-        "libmoq" | "libmoq-core" => &[],
+        "libmoq5-pico-wt-managed" => &["libmoq5-pico-wt"],
+        "libmoq5-pico-wt" => &["libmoq5"],
+        "libmoq5-wtquic-msquic-managed" => &["wtquic-msquic"],
+        "libmoq5-sim" | "libmoq5-media" => &["libmoq5-core"],
+        "libmoq5" | "libmoq5-core" => &[],
         other => return Err(format!("{other} is not an SDK-owned package of this SDK")),
     };
     Ok(names.iter().map(|name| (*name).to_owned()).collect())
@@ -159,17 +159,17 @@ fn sdk_requires(package: &str) -> Result<Vec<String>, String> {
 #[test]
 fn the_core_closure_is_the_core_package() {
     let closure = tiers::owned_closure(&features(&[]).packages(), sdk_requires);
-    assert_eq!(closure, Ok(vec!["libmoq-core".to_owned()]));
+    assert_eq!(closure, Ok(vec!["libmoq5-core".to_owned()]));
 }
 
 #[test]
 fn a_tier_package_closure_holds_the_core_it_requires() {
     for (names, expected) in [
-        (&["sim"][..], &["libmoq-sim", "libmoq-core"][..]),
-        (&["media"], &["libmoq-media", "libmoq-core"]),
+        (&["sim"][..], &["libmoq5-sim", "libmoq5-core"][..]),
+        (&["media"], &["libmoq5-media", "libmoq5-core"]),
         (
             &["sim", "media"],
-            &["libmoq-media", "libmoq-core", "libmoq-sim"],
+            &["libmoq5-media", "libmoq5-core", "libmoq5-sim"],
         ),
     ] {
         let closure = tiers::owned_closure(&features(names).packages(), sdk_requires)
@@ -188,49 +188,49 @@ fn the_service_closure_holds_its_aggregate_and_adapter_packages() {
     assert_eq!(
         closure,
         [
-            "libmoq-service",
-            "libmoq",
-            "libmoq-pico-wt-managed",
-            "libmoq-pico-wt",
-            "libmoq-wtquic-msquic-managed",
+            "libmoq5-service",
+            "libmoq5",
+            "libmoq5-pico-wt-managed",
+            "libmoq5-pico-wt",
+            "libmoq5-wtquic-msquic-managed",
         ]
     );
     assert!(!closure.iter().any(|name| name == "wtquic-msquic"));
     let with_sim = tiers::owned_closure(&features(&["player", "sim"]).packages(), sdk_requires)
         .expect("every package resolves");
     assert!(with_sim.starts_with(&closure));
-    assert_eq!(&with_sim[closure.len()..], ["libmoq-sim", "libmoq-core"]);
+    assert_eq!(&with_sim[closure.len()..], ["libmoq5-sim", "libmoq5-core"]);
     // A service SDK without MPEG-TS has no media package, and its closure
     // never asks for one.
-    assert!(!with_sim.iter().any(|name| name == "libmoq-media"));
+    assert!(!with_sim.iter().any(|name| name == "libmoq5-media"));
 }
 
 #[test]
 fn a_closure_walk_stops_at_cycles_and_reports_failures() {
     let cyclic = |package: &str| -> Result<Vec<String>, String> {
         Ok(match package {
-            "libmoq-a" => vec!["libmoq-b".to_owned()],
-            _ => vec!["libmoq-a".to_owned()],
+            "libmoq5-a" => vec!["libmoq5-b".to_owned()],
+            _ => vec!["libmoq5-a".to_owned()],
         })
     };
     assert_eq!(
-        tiers::owned_closure(&["libmoq-a"], cyclic),
-        Ok(vec!["libmoq-a".to_owned(), "libmoq-b".to_owned()])
+        tiers::owned_closure(&["libmoq5-a"], cyclic),
+        Ok(vec!["libmoq5-a".to_owned(), "libmoq5-b".to_owned()])
     );
     let failing = |_: &str| -> Result<Vec<String>, String> { Err("no such package".to_owned()) };
     assert_eq!(
-        tiers::owned_closure(&["libmoq-service"], failing),
+        tiers::owned_closure(&["libmoq5-service"], failing),
         Err("no such package".to_owned())
     );
-    assert!(tiers::is_sdk_owned("libmoq") && tiers::is_sdk_owned("libmoq-wtquic"));
+    assert!(tiers::is_sdk_owned("libmoq5") && tiers::is_sdk_owned("libmoq5-wtquic"));
     assert!(!tiers::is_sdk_owned("libmoqx") && !tiers::is_sdk_owned("wtquic"));
 }
 
 #[test]
 fn requirement_lines_name_their_packages() {
     assert_eq!(
-        tiers::required_names("libmoq\nlibmoq-pico-wt >= 0.1\n\nwtquic-msquic = 2.5\n"),
-        ["libmoq", "libmoq-pico-wt", "wtquic-msquic"]
+        tiers::required_names("libmoq5\nlibmoq5-pico-wt >= 0.1\n\nwtquic-msquic = 2.5\n"),
+        ["libmoq5", "libmoq5-pico-wt", "wtquic-msquic"]
     );
     assert!(tiers::required_names("").is_empty());
 }
@@ -238,29 +238,29 @@ fn requirement_lines_name_their_packages() {
 #[test]
 fn a_missing_package_names_what_was_asked_and_the_remedy() {
     let text = tiers::missing_package(
-        "libmoq-media",
+        "libmoq5-media",
         features(&["media"]),
         "/sdk/lib/pkgconfig",
         true,
     );
     for phrase in [
         "the graph asks for the core + media tiers (features: media)",
-        "pkg-config finds no `libmoq-media.pc` (searched: /sdk/lib/pkgconfig)",
+        "pkg-config finds no `libmoq5-media.pc` (searched: /sdk/lib/pkgconfig)",
         "MOQ_BUILD_MPEG2TS",
-        "`libmoq.pc` resolves on that path, but it is not used in its place",
+        "`libmoq5.pc` resolves on that path, but it is not used in its place",
         "Set MOQ_PREFIX",
     ] {
         assert!(text.contains(phrase), "{phrase:?} is missing from: {text}");
     }
-    let text = tiers::missing_package("libmoq-core", features(&[]), "(unset)", false);
+    let text = tiers::missing_package("libmoq5-core", features(&[]), "(unset)", false);
     assert!(
         text.contains("the core tier (features: none: the default core)"),
         "{text}"
     );
-    assert!(!text.contains("libmoq.pc` resolves"), "{text}");
-    let text = tiers::missing_package("libmoq-sim", features(&["sim"]), "(unset)", false);
+    assert!(!text.contains("libmoq5.pc` resolves"), "{text}");
+    let text = tiers::missing_package("libmoq5-sim", features(&["sim"]), "(unset)", false);
     assert!(text.contains("MOQ_BUILD_SIM=ON"), "{text}");
-    let text = tiers::missing_package("libmoq-service", features(&["player"]), "(unset)", true);
+    let text = tiers::missing_package("libmoq5-service", features(&["player"]), "(unset)", true);
     assert!(
         text.contains("core + media + service + player tiers"),
         "{text}"
@@ -274,13 +274,13 @@ fn a_missing_package_names_what_was_asked_and_the_remedy() {
 #[test]
 fn a_package_whose_requirements_fail_says_so() {
     let text = tiers::unresolved_requirements(
-        "libmoq-service",
+        "libmoq5-service",
         features(&["service"]),
-        "/sdk/lib/pkgconfig/libmoq-service.pc",
+        "/sdk/lib/pkgconfig/libmoq5-service.pc",
     );
     for phrase in [
         "the graph asks for the core + media + service tiers (features: media, service)",
-        "/sdk/lib/pkgconfig/libmoq-service.pc is on the search path",
+        "/sdk/lib/pkgconfig/libmoq5-service.pc is on the search path",
         "pkg-config cannot resolve what it requires",
         "needs its pkg-config directory on PKG_CONFIG_PATH",
     ] {
@@ -291,8 +291,8 @@ fn a_package_whose_requirements_fail_says_so() {
 #[test]
 fn a_graph_split_across_sdks_is_refused_with_both_sources() {
     let resolved = [
-        ("libmoq-media".to_owned(), "/a/lib/pkgconfig".to_owned()),
-        ("libmoq-core".to_owned(), "/b/lib/pkgconfig".to_owned()),
+        ("libmoq5-media".to_owned(), "/a/lib/pkgconfig".to_owned()),
+        ("libmoq5-core".to_owned(), "/b/lib/pkgconfig".to_owned()),
     ];
     let text = tiers::mixed_provenance(features(&["media"]), &resolved);
     assert!(
@@ -300,20 +300,20 @@ fn a_graph_split_across_sdks_is_refused_with_both_sources() {
         "{text}"
     );
     assert!(
-        text.contains("libmoq-media.pc from /a/lib/pkgconfig"),
+        text.contains("libmoq5-media.pc from /a/lib/pkgconfig"),
         "{text}"
     );
     assert!(
-        text.contains("libmoq-core.pc from /b/lib/pkgconfig"),
+        text.contains("libmoq5-core.pc from /b/lib/pkgconfig"),
         "{text}"
     );
     let versions = [
-        ("libmoq-service".to_owned(), "0.1.0".to_owned()),
-        ("libmoq-sim".to_owned(), "0.2.0".to_owned()),
+        ("libmoq5-service".to_owned(), "0.1.0".to_owned()),
+        ("libmoq5-sim".to_owned(), "0.2.0".to_owned()),
     ];
     let text = tiers::mixed_versions(features(&["service", "sim"]), &versions);
     assert!(
-        text.contains("libmoq-service 0.1.0, libmoq-sim 0.2.0"),
+        text.contains("libmoq5-service 0.1.0, libmoq5-sim 0.2.0"),
         "{text}"
     );
 }

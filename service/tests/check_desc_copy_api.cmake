@@ -23,7 +23,7 @@
 # the header alone, or a missing library, is a tool failure (tool.*). Only
 # api.* failures report the contract as not met.
 #
-#   cmake -DHEADER=<media_receiver.h> -DLIB=<libmoq-service.a> -DNM=<nm>
+#   cmake -DHEADER=<media_receiver.h> -DLIB=<libmoq5-service.a> -DNM=<nm>
 #         -DCC=<c compiler> -DINCLUDES=<;-list> -DWORK=<scratch dir>
 #         -P check_desc_copy_api.cmake
 foreach(v HEADER LIB NM CC INCLUDES WORK)

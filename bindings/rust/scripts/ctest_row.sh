@@ -87,8 +87,8 @@ build_done_peer() {   # the relay rows' native publisher peer, as $W/done-peer: 
         *) echo "ctest_row.sh: MOQ5_RELAY_PEER_SANITIZE must be empty or thread" >&2; exit 2 ;;
     esac
     # The closure's flags are read first, so a failing lookup fails the row.
-    peer_cflags=$(sdk_pc "$sdk" --cflags libmoq-service)
-    peer_libs=$(sdk_pc "$sdk" --libs libmoq-service)
+    peer_cflags=$(sdk_pc "$sdk" --cflags libmoq5-service)
+    peer_libs=$(sdk_pc "$sdk" --libs libmoq5-service)
     # shellcheck disable=SC2086  # pkg-config output and the flags are word-split on purpose
     "$CC" -std=c11 -Wall -Wextra -Werror -O1 -g ${peer_flags[@]+"${peer_flags[@]}"} \
         $peer_cflags ${MOQ5_RELAY_PEER_CFLAGS:-} \
@@ -156,7 +156,7 @@ stated() {   # stated <variable>: its value, which must be 1 or 0
 }
 carries() {   # carries <prefix> <header>: 1 when the SDK installed moq/<header>, else 0
     local includedir
-    includedir=$(sdk_pc "$1" --variable=includedir libmoq-service)
+    includedir=$(sdk_pc "$1" --variable=includedir libmoq5-service)
     if [ -n "$includedir" ] && [ -f "$includedir/moq/$2" ]; then echo 1; else echo 0; fi
 }
 check_statement() {   # check_statement <prefix>: the stated player, MPEG-TS, simulator and LOCMAF against what the SDK installed
@@ -213,7 +213,7 @@ moq5_sdk_export_loader "$MOQ_PREFIX"
 # WTQuic managed SDK: msquic) links only when the static closure is asked for.
 moq5_sdk_export_link_mode "$MOQ_PREFIX"
 echo "ctest_row.sh: SDK $MOQ_PREFIX, link mode $MOQ5_SDK_LINK_MODE" \
-    "(LIBMOQ_SERVICE_STATIC=${LIBMOQ_SERVICE_STATIC:-unset}, LIBMOQ_SERVICE_DYNAMIC=${LIBMOQ_SERVICE_DYNAMIC:-unset})"
+    "(LIBMOQ5_SERVICE_STATIC=${LIBMOQ5_SERVICE_STATIC:-unset}, LIBMOQ5_SERVICE_DYNAMIC=${LIBMOQ5_SERVICE_DYNAMIC:-unset})"
 # What the SDK carries, as the configuration states it: a stated player or
 # MPEG-TS the SDK lacks, or a refusal of MPEG-TS it carries, fails the row.
 PLAYER=$(stated MOQ5_RUST_PLAYER)
@@ -438,7 +438,7 @@ cross_refusal)
         "MOQ_PREFIX_$TARGET=$MOQ_PREFIX" "MOQ_SYSROOT_$TARGET=/" "BINDGEN_EXTRA_CLANG_ARGS_$TARGET=--sysroot=$W"
     # A target search configuration holding no SDK, with the host SDK on
     # every inherited spelling pkg-config could read: no host fallback.
-    refused "$W/cross-refusal-no-host-fallback.log" "has no libmoq-core.pc" \
+    refused "$W/cross-refusal-no-host-fallback.log" "has no libmoq5-core.pc" \
         "PKG_CONFIG_LIBDIR_$TARGET=$empty/lib/pkgconfig" "MOQ_SYSROOT_$TARGET=/" \
         "TARGET_PKG_CONFIG_PATH=$host_pc" "PKG_CONFIG_PATH=$host_pc" "HOST_PKG_CONFIG_PATH=$host_pc" \
         "MOQ_PREFIX=$MOQ_PREFIX" PKG_CONFIG_ALLOW_CROSS=1
@@ -620,7 +620,7 @@ EOF
             echo "ctest_row.sh: the target build of the simulator tier was accepted by an SDK stated without it" >&2
             exit 1
         fi
-        grep -q -F 'has no libmoq-sim.pc' "$W/cross-check-sim-refusal.log" ||
+        grep -q -F 'has no libmoq5-sim.pc' "$W/cross-check-sim-refusal.log" ||
             { echo "ctest_row.sh: the simulator tier was refused for another reason (see $W/cross-check-sim-refusal.log)" >&2; exit 1; }
         echo "the simulator stated absent: the target SDK refused its tier (see $W/cross-check-sim-refusal.log)"
     fi ;;

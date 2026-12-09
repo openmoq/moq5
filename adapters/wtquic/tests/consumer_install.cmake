@@ -1,7 +1,7 @@
 include(${CMAKE_CURRENT_LIST_DIR}/loader_images.cmake)
 # Install the configured libmoq build to a scratch prefix, then build
 # and run a standalone consumer that does
-#     find_package(libmoq REQUIRED COMPONENTS adapter-wtquic)
+#     find_package(libmoq5 REQUIRED COMPONENTS adapter-wtquic)
 # against it. Pins that the installed package re-resolves the wtquic
 # dependency through normal package search.
 #
@@ -118,11 +118,11 @@ if(DEFINED NETWORK_MANAGED AND NETWORK_MANAGED)
             COMMAND ${CMAKE_COMMAND} -E env
                 "PKG_CONFIG_PATH=${_moved}/lib/pkgconfig:${WTQUIC_PREFIX}/lib/pkgconfig"
                 ${_pkgconf} --static --cflags --libs
-                libmoq-wtquic-network-managed
+                libmoq5-wtquic-network-managed
             RESULT_VARIABLE _rc OUTPUT_VARIABLE _flags ERROR_VARIABLE _err)
         if(NOT _rc EQUAL 0)
             message(FATAL_ERROR
-                "pkg-config libmoq-wtquic-network-managed failed:\n${_err}")
+                "pkg-config libmoq5-wtquic-network-managed failed:\n${_err}")
         endif()
         string(STRIP "${_flags}" _flags)
         separate_arguments(_flags_list UNIX_COMMAND "${_flags}")
@@ -158,7 +158,7 @@ if(DEFINED NETWORK_MANAGED AND NETWORK_MANAGED)
     # --- missing component fails loudly ---------------------------------------
     set(_cbuild_missing "${WORK}/consumer-build-missing")
     file(REMOVE_RECURSE "${_cbuild_missing}")
-    file(REMOVE "${_moved}/lib/cmake/libmoq/libmoqWtquicNetworkManagedTargets.cmake")
+    file(REMOVE "${_moved}/lib/cmake/libmoq5/libmoq5WtquicNetworkManagedTargets.cmake")
     moq_consumer_execute(
         COMMAND ${CMAKE_COMMAND} -S "${SRC}" -B "${_cbuild_missing}"
             -DWITH_NETWORK_MANAGED=ON
@@ -278,11 +278,11 @@ if(DEFINED MSQUIC_MANAGED AND MSQUIC_MANAGED)
             COMMAND ${CMAKE_COMMAND} -E env
                 "PKG_CONFIG_PATH=${_mmoved}/lib/pkgconfig:${WTQUIC_PREFIX}/lib/pkgconfig"
                 ${_pkgconf} --static --cflags --libs
-                libmoq-wtquic-msquic-managed
+                libmoq5-wtquic-msquic-managed
             RESULT_VARIABLE _rc OUTPUT_VARIABLE _flags ERROR_VARIABLE _err)
         if(NOT _rc EQUAL 0)
             message(FATAL_ERROR
-                "pkg-config libmoq-wtquic-msquic-managed failed:\n${_err}")
+                "pkg-config libmoq5-wtquic-msquic-managed failed:\n${_err}")
         endif()
         string(STRIP "${_flags}" _flags)
         separate_arguments(_flags_list UNIX_COMMAND "${_flags}")
@@ -316,8 +316,8 @@ if(DEFINED MSQUIC_MANAGED AND MSQUIC_MANAGED)
         set(_expect "")
         set(_private_prefix_shared 0)
         if(SHARED)
-            set(_moq_names libmoq-adapter-wtquic-msquic-managed
-                           libmoq-adapter-wtquic libmoq-core)
+            set(_moq_names libmoq5-adapter-wtquic-msquic-managed
+                           libmoq5-adapter-wtquic libmoq5-core)
             foreach(_n IN LISTS _moq_names)
                 file(GLOB _f "${_mmoved}/lib/${_n}.dylib"
                              "${_mmoved}/lib/${_n}.so")
@@ -495,7 +495,7 @@ if(DEFINED MSQUIC_MANAGED AND MSQUIC_MANAGED)
         moq_consumer_execute(
             COMMAND ${CMAKE_COMMAND} -E env
                 "PKG_CONFIG_PATH=${_mmoved}/lib/pkgconfig:${WTQUIC_PREFIX}/lib/pkgconfig"
-                ${_pkgconf} --cflags --libs libmoq-wtquic-msquic-managed
+                ${_pkgconf} --cflags --libs libmoq5-wtquic-msquic-managed
             RESULT_VARIABLE _rc OUTPUT_VARIABLE _pubflags ERROR_VARIABLE _err)
         if(NOT _rc EQUAL 0)
             message(FATAL_ERROR "pkg-config --libs failed:\n${_err}")
@@ -636,7 +636,7 @@ if(DEFINED MSQUIC_MANAGED AND MSQUIC_MANAGED)
     # missing component fails loudly
     set(_mbuild_missing "${WORK}/consumer-build-msquic-missing")
     file(REMOVE_RECURSE "${_mbuild_missing}")
-    file(REMOVE "${_mmoved}/lib/cmake/libmoq/libmoqWtquicMsquicManagedTargets.cmake")
+    file(REMOVE "${_mmoved}/lib/cmake/libmoq5/libmoq5WtquicMsquicManagedTargets.cmake")
     moq_consumer_execute(
         COMMAND ${CMAKE_COMMAND} -S "${SRC}" -B "${_mbuild_missing}"
             -DWITH_MSQUIC_MANAGED=ON

@@ -48,14 +48,14 @@
  *
  * Packaging (cold consumers): installed as CMake component
  *   adapter-picoquic-threaded —
- *     find_package(libmoq COMPONENTS adapter-picoquic-threaded)
+ *     find_package(libmoq5 COMPONENTS adapter-picoquic-threaded)
  *     target_link_libraries(app PRIVATE moq::adapter-picoquic-threaded)
  *   That component transitively provides moq::adapter-picoquic, which
  *   carries the certificate-verifier helper (<moq/picoquic_verify.h>).
  *   There is no standalone .pc for this adapter; pkg-config consumers
  *   use the single `libmoq` package (it links the threaded + base
  *   picoquic adapters and the verifier helper):
- *     pkg-config --cflags --libs libmoq
+ *     pkg-config --cflags --libs libmoq5
  *
  * Certificate policy: a CLIENT verifies the peer certificate by default
  *   (fail-closed -- _create fails if the configured backend verifier cannot

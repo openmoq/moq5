@@ -53,8 +53,8 @@ for component in loc cmaf object msf playback; do
     native_flags+=(-Xcc -I"$root/media/$component/include")
 done
 native_flags+=(-Xcc -I"$root/service/include")
-for archive in service/libmoq-service.a media/msf/libmoq-msf.a media/playback/libmoq-playback.a \
-    media/object/libmoq-media-object.a media/loc/libmoq-loc.a media/cmaf/libmoq-cmaf.a; do
+for archive in service/libmoq5-service.a media/msf/libmoq5-msf.a media/playback/libmoq5-playback.a \
+    media/object/libmoq5-media-object.a media/loc/libmoq5-loc.a media/cmaf/libmoq5-cmaf.a; do
     native_flags+=(-Xlinker "$native/$archive")
 done
 # SwiftPM does not track the external archives passed through -Xlinker.
@@ -66,7 +66,7 @@ swift test --package-path "$package" --scratch-path "$build/swift-$lane" \
     --security-path "$build/security" --disable-sandbox -j 2 \
     -Xswiftc -warnings-as-errors -Xcc -Werror -Xcc -I"$root/core/include" \
     "${native_flags[@]}" \
-    -Xlinker "$native/sim/libmoq-sim.a" -Xlinker "$native/core/libmoq-core.a" \
+    -Xlinker "$native/sim/libmoq5-sim.a" -Xlinker "$native/core/libmoq5-core.a" \
     "$@" > "$build/swift-test.log" 2>&1
 if rg -i 'warning:|CMake Warning' "$build/configure.log" "$build/native-build.log" "$build/swift-clean.log" "$build/swift-test.log"; then
     exit 1

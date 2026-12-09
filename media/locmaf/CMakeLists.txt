@@ -21,13 +21,13 @@ target_compile_features(moq-locmaf PUBLIC c_std_11)
 
 set_target_properties(moq-locmaf PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-locmaf
+    OUTPUT_NAME moq5-locmaf
     EXPORT_NAME locmaf
 )
 
 moq_set_library_version(moq-locmaf)
 install(TARGETS moq-locmaf
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

@@ -47,10 +47,10 @@ With both options OFF (the default) nothing discovers or links MsQuic.
 ## Consuming
 
 Build tree: link `moq::adapter-msquic` / `moq::adapter-msquic-managed`
-directly, or point `libmoq_DIR` at the build dir. Installed:
+directly, or point `libmoq5_DIR` at the build dir. Installed:
 
 ```cmake
-find_package(libmoq REQUIRED COMPONENTS adapter-msquic-managed)
+find_package(libmoq5 REQUIRED COMPONENTS adapter-msquic-managed)
 target_link_libraries(app PRIVATE moq::adapter-msquic-managed)
 ```
 
@@ -320,7 +320,7 @@ and they share one committed test-only loopback identity (see
 
 `msquic_public_compile` / `_cxx` pin the standalone headers;
 `msquic_adapter_consumer` / `msquic_install_consumer` build the
-`find_package(libmoq COMPONENTS adapter-msquic-managed)` consumer against
+`find_package(libmoq5 COMPONENTS adapter-msquic-managed)` consumer against
 the build tree and a scratch install prefix; `msquic_managed_shared_link`
 configures a fresh `BUILD_SHARED_LIBS=ON` tree and builds + runs the
 managed component through the shared base dylib (a static build cannot

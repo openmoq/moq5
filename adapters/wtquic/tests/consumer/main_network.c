@@ -1,6 +1,6 @@
 /*
  * Installed-consumer smoke for the managed Network.framework client:
- * find_package(libmoq COMPONENTS adapter-wtquic-network-managed) must
+ * find_package(libmoq5 COMPONENTS adapter-wtquic-network-managed) must
  * resolve the facade AND its transitive deps (moq::adapter-wtquic,
  * wtq::network, Network.framework). Linking this binary forces real
  * symbol resolution across all three installed archives; the calls

@@ -37,7 +37,7 @@ endif()
 set_target_properties(moq_cpp PROPERTIES EXPORT_NAME cpp)
 
 install(TARGETS moq_cpp
-    EXPORT libmoqTargets)
+    EXPORT libmoq5Targets)
 
 install(DIRECTORY include/moq
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
@@ -76,7 +76,7 @@ endif()
 
 # <moq/media_player.hpp> wraps the service tier's player. It is opt-in, not
 # part of moq::cpp's link interface: a consumer links moq::service next to
-# moq::cpp (find_package(libmoq COMPONENTS service)), so core-only moq::cpp
+# moq::cpp (find_package(libmoq5 COMPONENTS service)), so core-only moq::cpp
 # users never take on the service tier.
 if(TARGET moq::service AND TARGET moq::playback)
     install(FILES include/moq/media_player.hpp

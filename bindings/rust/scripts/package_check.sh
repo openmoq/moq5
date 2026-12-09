@@ -159,8 +159,8 @@ cp "$HERE/consumer/core/src/main.rs" "$WORK/core-consumer/src/main.rs"
     tail -40 "$WORK/core-consumer.build.log" >&2; exit 1; }
 classify "$WORK/core-consumer.build.json" "$WORK/core-consumer.build.log" "$WORK/core-consumer.diagnostics.txt" \
     "package core consumer"
-grep -q 'moq5-sys: native source: .*packages for these tiers: libmoq-core$' "$WORK/core-consumer.build.json" ||
-    { echo "package_check.sh: the packaged core graph did not probe libmoq-core alone" >&2; exit 1; }
+grep -q 'moq5-sys: native source: .*packages for these tiers: libmoq5-core$' "$WORK/core-consumer.build.json" ||
+    { echo "package_check.sh: the packaged core graph did not probe libmoq5-core alone" >&2; exit 1; }
 env -i "PATH=$PATH" "LD_LIBRARY_PATH=$closure" "DYLD_LIBRARY_PATH=$closure" \
     "$WORK/core-consumer-target/debug/moq5-package-core-consumer" | tee "$WORK/core-consumer.run.log"
 grep -q '^moq5-core consumer: OK$' "$WORK/core-consumer.run.log"

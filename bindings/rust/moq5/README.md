@@ -86,7 +86,7 @@ and `wake`.
 
 ## Building
 
-`moq5-sys` finds the installed SDK through pkg-config (`libmoq-service`); see
+`moq5-sys` finds the installed SDK through pkg-config (`libmoq5-service`); see
 its README for `MOQ_PREFIX`, static/shared selection, cross builds and the
 supported SDK configurations. bindgen needs libclang. The `player` feature
 needs an SDK built with the player (`MOQ_BUILD_PLAYBACK=ON`); MPEG-TS

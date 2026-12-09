@@ -1,7 +1,7 @@
 #ifndef MOQ_SERVICE_SHIM_H
 #define MOQ_SERVICE_SHIM_H
 
-/* The installed C service tier (pkg-config: libmoq-service), built with
+/* The installed C service tier (pkg-config: libmoq5-service), built with
  * the playback engine (the media player). The service headers pull
  * types.h/session.h/media_object.h/cmaf.h/msf.h/playback.h transitively;
  * rcbuf.h is included for the sender's payload buffers. */

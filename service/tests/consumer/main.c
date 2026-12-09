@@ -1,8 +1,8 @@
 /*
- * pkg-config consumer for the libmoq service tier.
+ * pkg-config consumer for the libmoq5 service tier.
  *
  * The install gate builds this with ONLY `pkg-config --cflags --libs
- * libmoq-service`, as a Meson/autotools/VLC-style downstream would. The same
+ * libmoq5-service`, as a Meson/autotools/VLC-style downstream would. The same
  * source also runs against the in-tree shipping target. Public headers and
  * init-only APIs only (no network, no certs, no connect).
  */

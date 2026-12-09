@@ -2,7 +2,7 @@
 ///
 /// The public model (endpoint, receiver, sender, tracks, objects, streams)
 /// lives in MoQServiceCore and is re-exported here; this product adds the
-/// real backends over the installed C service tier (`libmoq-service`) and
+/// real backends over the installed C service tier (`libmoq5-service`) and
 /// the `connect`/`attach` factories.
 ///
 /// BINARY EXCLUSIVITY: one app binary links EITHER this product OR the

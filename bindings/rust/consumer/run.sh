@@ -21,11 +21,11 @@
 # imported by a shared one, like the endpoint's.
 #
 # The core consumer is the link proof of the core tier: moq5-sys must probe
-# libmoq-core alone and emit one link library, moq-core; the binary must
+# libmoq5-core alone and emit one link library, moq5-core; the binary must
 # define (static) or import (shared) the core's entry points and hold no
 # symbol, defined or undefined, that the SDK's other libmoq libraries (the
 # simulator, the media parsers, the service tier, the player, an adapter)
-# define and the core does not; a shared binary must load libmoq-core and
+# define and the core does not; a shared binary must load libmoq5-core and
 # no other libmoq library.
 #
 # Environment: MOQ5_RUST_PLAYER (1 or 0, default 0), CARGO (default cargo),
@@ -97,12 +97,12 @@ if grep -qi 'fake' "$JSON" "$LOG"; then
 fi
 if [ "$TIER" = core ]; then
     # moq5-sys probed the core package alone and linked one library.
-    grep -q 'moq5-sys: native source: .*packages for these tiers: libmoq-core$' "$JSON" ||
-        { echo "run.sh: the core graph did not probe libmoq-core alone (see $JSON)" >&2; exit 1; }
+    grep -q 'moq5-sys: native source: .*packages for these tiers: libmoq5-core$' "$JSON" ||
+        { echo "run.sh: the core graph did not probe libmoq5-core alone (see $JSON)" >&2; exit 1; }
     links=$(grep -o 'cargo:rustc-link-lib=[^ "]*' "$JSON" | sed 's/^cargo:rustc-link-lib=//' | sort -u | paste -sd' ' -)
     case $links in
-        moq-core|static=moq-core|dylib=moq-core) ;;
-        *) echo "run.sh: the core graph linked [$links], not moq-core alone" >&2; exit 1 ;;
+        moq5-core|static=moq5-core|dylib=moq5-core) ;;
+        *) echo "run.sh: the core graph linked [$links], not moq5-core alone" >&2; exit 1 ;;
     esac
 fi
 
@@ -125,11 +125,11 @@ if [ "$TIER" = core ]; then
             *) nm -g --defined-only "$1" ;;
         esac 2>/dev/null | awk 'NF >= 3 { print $3 }' | sed 's/^_//' | sort -u
     }
-    core_defined=$(for lib in "$libdir"/libmoq-core.*; do
+    core_defined=$(for lib in "$libdir"/libmoq5-core.*; do
                        if [ -f "$lib" ]; then defined "$lib"; fi
                    done | sort -u)
-    above=$(for lib in "$libdir"/libmoq-*; do
-                case ${lib##*/} in (libmoq-core.*) continue ;; esac
+    above=$(for lib in "$libdir"/libmoq5-*; do
+                case ${lib##*/} in (libmoq5-core.*) continue ;; esac
                 if [ -f "$lib" ]; then defined "$lib"; fi
             done | { grep '^moq' || true; } | sort -u | comm -23 - <(printf '%s\n' "$core_defined"))
     binary=$(awk '{ print $NF }' <<<"$symbols" | sed 's/^_//' | sort -u)
@@ -141,12 +141,12 @@ if [ "$TIER" = core ]; then
     echo "run.sh: none of the $(grep -c . <<<"$above" || true) symbols the SDK's other libmoq libraries define is in the core consumer"
     if [ "$MODE" = shared ]; then
         case $(uname -s) in
-            Darwin) loaded=$(otool -L "$BIN" | sed -n 's#^[[:space:]]*\(.*libmoq[^ ]*\) .*#\1#p') ;;
-            *) loaded=$(readelf -d "$BIN" | sed -n 's#.*(NEEDED).*\[\(libmoq[^]]*\)\].*#\1#p') ;;
+            Darwin) loaded=$(otool -L "$BIN" | sed -n 's#^[[:space:]]*\(.*libmoq5[^ ]*\) .*#\1#p') ;;
+            *) loaded=$(readelf -d "$BIN" | sed -n 's#.*(NEEDED).*\[\(libmoq5[^]]*\)\].*#\1#p') ;;
         esac
         names=$(for lib in $loaded; do basename "$lib" | sed 's/[.].*//'; done | sort -u | paste -sd' ' -)
-        [ "$names" = libmoq-core ] ||
-            { echo "run.sh: the shared core consumer loads [$names], not libmoq-core alone" >&2; exit 1; }
+        [ "$names" = libmoq5-core ] ||
+            { echo "run.sh: the shared core consumer loads [$names], not libmoq5-core alone" >&2; exit 1; }
     fi
 fi
 for symbol in "${symbols_proved[@]}"; do

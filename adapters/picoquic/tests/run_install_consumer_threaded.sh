@@ -6,9 +6,9 @@
 # Installs picoquic and libmoq to a temp prefix, then consumes the threaded
 # facade + verifier helper against THAT prefix — not the build tree — two
 # ways:
-#   (A) CMake: find_package(libmoq COMPONENTS adapter-picoquic-threaded)
+#   (A) CMake: find_package(libmoq5 COMPONENTS adapter-picoquic-threaded)
 #              + link moq::adapter-picoquic-threaded
-#   (B) pkg-config: pkg-config --cflags --libs libmoq
+#   (B) pkg-config: pkg-config --cflags --libs libmoq5
 # The consumer source includes only <moq/picoquic_threaded.h> +
 # <moq/picoquic_verify.h>, with no source-tree include paths.
 #
@@ -112,17 +112,17 @@ echo "== 3A. CMake consumer (find_package adapter-picoquic-threaded) =="
 LD_LIBRARY_PATH="$P/$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$CONB/moq_adapter_threaded_install_consumer_test"
 LD_LIBRARY_PATH="$P/$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$CONB/moq_adapter_threaded_install_consumer_cxx_test"
 
-echo "== 3B. pkg-config consumer (libmoq) =="
+echo "== 3B. pkg-config consumer (libmoq5) =="
 if ! command -v pkg-config >/dev/null 2>&1; then
     echo "SKIP: pkg-config not found (CMake consumer already passed)"
 else
     export PKG_CONFIG_PATH="$P/$LIBDIR/pkgconfig"
-    if ! pkg-config --exists libmoq; then
-        echo "FAIL: pkg-config could not find libmoq in $PKG_CONFIG_PATH"
+    if ! pkg-config --exists libmoq5; then
+        echo "FAIL: pkg-config could not find libmoq5 in $PKG_CONFIG_PATH"
         exit 1
     fi
-    PC_CFLAGS="$(pkg-config --cflags libmoq)"
-    PC_LIBS="$(pkg-config --libs libmoq)"
+    PC_CFLAGS="$(pkg-config --cflags libmoq5)"
+    PC_LIBS="$(pkg-config --libs libmoq5)"
     echo "   cflags: $PC_CFLAGS"
     echo "   libs:   $PC_LIBS"
     # Guard: no source-tree include must leak through pkg-config cflags.

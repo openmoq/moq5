@@ -84,9 +84,9 @@ if(DEFINED TIER_CONTROL)
     elseif(TIER_CONTROL STREQUAL "hidden-link-warning")
         set(sdk "${MOQ_WORK}/hidden-link-warning-sdk")
         file(MAKE_DIRECTORY "${sdk}")
-        file(WRITE "${sdk}/libmoq-core.a" "")
-        tier_hidden_link(libmoq-core moq-core "${sdk}/libmoq-core.a"
-            "/bin/sh;${fake_linker};--warn;-L${sdk};-lmoq-core" why)
+        file(WRITE "${sdk}/libmoq5-core.a" "")
+        tier_hidden_link(libmoq5-core moq5-core "${sdk}/libmoq5-core.a"
+            "/bin/sh;${fake_linker};--warn;-L${sdk};-lmoq5-core" why)
         message(STATUS "hidden link verdict=[${why}]")
     else()
         message(FATAL_ERROR "unknown control ${TIER_CONTROL}")
@@ -249,8 +249,8 @@ set(CMAKE_INSTALL_LIBDIR "/opt/moq/lib")
 set(CMAKE_INSTALL_INCLUDEDIR "include")
 set(PROJECT_VERSION "0.0.0")
 set(MOQ_VERSION_FULL "0.0.0-control.1")
-set(rendered "${MOQ_WORK}/libmoq-sim.pc")
-moq_configure_tier_pc(libmoq-sim "control" "libmoq-core" "-lmoq-sim"
+set(rendered "${MOQ_WORK}/libmoq5-sim.pc")
+moq_configure_tier_pc(libmoq5-sim "control" "libmoq5-core" "-lmoq5-sim"
     "${rendered}" needs)
 control_equal("rendered: install-time prefix" "${needs}" "TRUE")
 # Version: stays numeric for range checks; the full string is a variable.
@@ -259,7 +259,7 @@ control_equal("rendered: versions" "${lines}"
     "moq_version_string=0.0.0-control.1;Version: 0.0.0")
 file(STRINGS "${rendered}" lines REGEX "^(prefix|libdir|includedir|Requires|Libs|Cflags)[=:]")
 control_equal("rendered: before install" "${lines}"
-    "prefix=${MOQ_TIER_PC_PREFIX_TOKEN};libdir=/opt/moq/lib;includedir=\${prefix}/include;Requires: libmoq-core;Libs: -L\${libdir} -lmoq-sim;Cflags: -I\${includedir}")
+    "prefix=${MOQ_TIER_PC_PREFIX_TOKEN};libdir=/opt/moq/lib;includedir=\${prefix}/include;Requires: libmoq5-core;Libs: -L\${libdir} -lmoq5-sim;Cflags: -I\${includedir}")
 moq_tier_pc_resolve_prefix("${rendered}" "/usr/local")
 file(STRINGS "${rendered}" lines REGEX "^(prefix|libdir|includedir)=")
 control_equal("rendered: installed for /usr/local" "${lines}"
@@ -275,7 +275,7 @@ file(WRITE "${scripts}/cmake_install.cmake"
     "endif()\n"
     "file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/share/doc/libmoq\" TYPE FILE FILES \"/src/LICENSE.txt\")\n")
 file(WRITE "${scripts}/core/cmake_install.cmake"
-    "file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/lib\" TYPE STATIC_LIBRARY FILES \"/build/libmoq-core.a\")\n"
+    "file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/lib\" TYPE STATIC_LIBRARY FILES \"/build/libmoq5-core.a\")\n"
     "file(INSTALL DESTINATION \"\${CMAKE_INSTALL_PREFIX}/include\" TYPE DIRECTORY FILES \"/src/core/include/moq\")\n"
     "include(\"${scripts}/cmake_install.cmake\")\n")
 tier_install_destinations("${scripts}" dests why)
@@ -310,7 +310,7 @@ control_equal("destinations: unresolved" "${why}"
 # == 3. An install that wrote outside its prefix anyway ========================
 set(stage "${MOQ_WORK}/stage")
 set(staged_prefix "${stage}/work/sdk")
-file(WRITE "${staged_prefix}/lib/pkgconfig/libmoq-core.pc" "")
+file(WRITE "${staged_prefix}/lib/pkgconfig/libmoq5-core.pc" "")
 tier_stage_escapes("${stage}" "${staged_prefix}" escaped)
 control_equal("stage confined" "${escaped}" "")
 file(WRITE "${stage}/opt/moq/include/moq/session.h" "")
@@ -347,13 +347,13 @@ control_equal("context link, selected configuration" "${link_flags}"
     "-Wl,-dead_strip;-Wl,-tier_debug")
 # The C++ consumer is given the C++ flags and no C flag.
 tier_consumer_command(CXX "c++" "${cxx_flags}" "-I/sdk/include" "main.cpp"
-    "main" "-L/sdk/lib;-lmoq-core" "${link_flags}" "/sdk/lib" command)
+    "main" "-L/sdk/lib;-lmoq5-core" "${link_flags}" "/sdk/lib" command)
 control_equal("C++ command" "${command}"
-    "c++;-std=c++17;-Wall;-Wextra;-Werror;-DTIER_CXX_ONLY;-arch;x86_64;-g;-DTIER_CXX_DEBUG;-I/sdk/include;main.cpp;-o;main;-L/sdk/lib;-lmoq-core;-Wl,-dead_strip;-Wl,-tier_debug;-Wl,-rpath,/sdk/lib")
+    "c++;-std=c++17;-Wall;-Wextra;-Werror;-DTIER_CXX_ONLY;-arch;x86_64;-g;-DTIER_CXX_DEBUG;-I/sdk/include;main.cpp;-o;main;-L/sdk/lib;-lmoq5-core;-Wl,-dead_strip;-Wl,-tier_debug;-Wl,-rpath,/sdk/lib")
 tier_consumer_command(C "cc" "${c_flags}" "-I/sdk/include" "main.c" "main"
-    "-L/sdk/lib;-lmoq-core" "${link_flags}" "/sdk/lib" command)
+    "-L/sdk/lib;-lmoq5-core" "${link_flags}" "/sdk/lib" command)
 control_equal("C command" "${command}"
-    "cc;-std=c11;-Wall;-Wextra;-Wpedantic;-Werror;-DTIER_C_ONLY;-arch;x86_64;-g;-DTIER_C_DEBUG;-I/sdk/include;main.c;-o;main;-L/sdk/lib;-lmoq-core;-Wl,-dead_strip;-Wl,-tier_debug;-Wl,-rpath,/sdk/lib")
+    "cc;-std=c11;-Wall;-Wextra;-Wpedantic;-Werror;-DTIER_C_ONLY;-arch;x86_64;-g;-DTIER_C_DEBUG;-I/sdk/include;main.c;-o;main;-L/sdk/lib;-lmoq5-core;-Wl,-dead_strip;-Wl,-tier_debug;-Wl,-rpath,/sdk/lib")
 set(CMAKE_C_FLAGS_DEBUG "")
 set(CMAKE_CXX_FLAGS_DEBUG "")
 set(CMAKE_EXE_LINKER_FLAGS_DEBUG "")
@@ -452,143 +452,143 @@ control_equal("inspection native: made" "${inspect}" "TRUE")
 control_equal("inspection native: note" "${note}" "")
 
 # == 7. The link line, in order ================================================
-tier_expected(libmoq-media expected source)
+tier_expected(libmoq5-media expected source)
 control_equal("media sequence" "${expected}"
-    "-lmoq-msf;-lmoq-media-object;-lmoq-cmaf;-lmoq-mpeg2ts;-lmoq-loc;-lmoq-core")
-tier_check_link_line(libmoq-media "--static" "${expected}" "${expected}" why)
+    "-lmoq5-msf;-lmoq5-media-object;-lmoq5-cmaf;-lmoq5-mpeg2ts;-lmoq5-loc;-lmoq5-core")
+tier_check_link_line(libmoq5-media "--static" "${expected}" "${expected}" why)
 control_equal("link line as expected" "${why}" "")
 # The same names with a dependency ahead of its dependent.
-tier_check_link_line(libmoq-media "--static"
-    "-lmoq-core;-lmoq-msf;-lmoq-media-object;-lmoq-cmaf;-lmoq-mpeg2ts;-lmoq-loc"
+tier_check_link_line(libmoq5-media "--static"
+    "-lmoq5-core;-lmoq5-msf;-lmoq5-media-object;-lmoq5-cmaf;-lmoq5-mpeg2ts;-lmoq5-loc"
     "${expected}" why)
 control_equal("link line out of order" "${why}"
-    "libmoq-media: static link line names [-lmoq-core;-lmoq-msf;-lmoq-media-object;-lmoq-cmaf;-lmoq-mpeg2ts;-lmoq-loc], expected [${expected}]")
-tier_expected(libmoq-sim expected source)
-tier_check_link_line(libmoq-sim "" "-lmoq-sim;-lmoq-core;-lmoq-core"
+    "libmoq5-media: static link line names [-lmoq5-core;-lmoq5-msf;-lmoq5-media-object;-lmoq5-cmaf;-lmoq5-mpeg2ts;-lmoq5-loc], expected [${expected}]")
+tier_expected(libmoq5-sim expected source)
+tier_check_link_line(libmoq5-sim "" "-lmoq5-sim;-lmoq5-core;-lmoq5-core"
     "${expected}" why)
 control_equal("link line repeats a name" "${why}"
-    "libmoq-sim: link line names [-lmoq-sim;-lmoq-core;-lmoq-core], expected [-lmoq-sim;-lmoq-core]")
-tier_check_link_line(libmoq-sim "--static" "-lmoq-sim;-lmoq-extra;-lmoq-core"
+    "libmoq5-sim: link line names [-lmoq5-sim;-lmoq5-core;-lmoq5-core], expected [-lmoq5-sim;-lmoq5-core]")
+tier_check_link_line(libmoq5-sim "--static" "-lmoq5-sim;-lmoq5-extra;-lmoq5-core"
     "${expected}" why)
 control_equal("link line names another library" "${why}"
-    "libmoq-sim: static link line names [-lmoq-sim;-lmoq-extra;-lmoq-core], expected [-lmoq-sim;-lmoq-core]")
+    "libmoq5-sim: static link line names [-lmoq5-sim;-lmoq5-extra;-lmoq5-core], expected [-lmoq5-sim;-lmoq5-core]")
 
 # == 8. Where the returned flags point ========================================
 set(sdk "${MOQ_WORK}/relocated sdk")
 file(MAKE_DIRECTORY "${sdk}/include" "${sdk}/lib" "${MOQ_WORK}/elsewhere/lib"
     "${MOQ_WORK}/relocated sdk-other/lib")
-tier_check_flags(libmoq-sim "--libs" "-L${sdk}/lib;-lmoq-sim;-lmoq-core"
+tier_check_flags(libmoq5-sim "--libs" "-L${sdk}/lib;-lmoq5-sim;-lmoq5-core"
     "${sdk}" "${expected}" why)
 control_equal("flags inside the SDK" "${why}" "")
-tier_check_flags(libmoq-sim "--libs"
-    "-L${MOQ_WORK}/elsewhere/lib;-lmoq-sim;-lmoq-core" "${sdk}" "${expected}"
+tier_check_flags(libmoq5-sim "--libs"
+    "-L${MOQ_WORK}/elsewhere/lib;-lmoq5-sim;-lmoq5-core" "${sdk}" "${expected}"
     why)
 control_equal("flags outside the SDK" "${why}"
-    "libmoq-sim: --libs names a path outside the installed SDK: -L${MOQ_WORK}/elsewhere/lib")
-tier_check_flags(libmoq-sim "--libs"
-    "-L${MOQ_WORK}/relocated sdk-other/lib;-lmoq-sim;-lmoq-core" "${sdk}"
+    "libmoq5-sim: --libs names a path outside the installed SDK: -L${MOQ_WORK}/elsewhere/lib")
+tier_check_flags(libmoq5-sim "--libs"
+    "-L${MOQ_WORK}/relocated sdk-other/lib;-lmoq5-sim;-lmoq5-core" "${sdk}"
     "${expected}" why)
 control_equal("flags in a sibling of the SDK" "${why}"
-    "libmoq-sim: --libs names a path outside the installed SDK: -L${MOQ_WORK}/relocated sdk-other/lib")
-tier_check_flags(libmoq-sim "--libs"
-    "-L${sdk}/lib;${sdk}/lib/libmoq-core.a" "${sdk}" "${expected}" why)
+    "libmoq5-sim: --libs names a path outside the installed SDK: -L${MOQ_WORK}/relocated sdk-other/lib")
+tier_check_flags(libmoq5-sim "--libs"
+    "-L${sdk}/lib;${sdk}/lib/libmoq5-core.a" "${sdk}" "${expected}" why)
 control_equal("flags name an archive by path" "${why}"
-    "libmoq-sim: --libs names an unexpected flag: ${sdk}/lib/libmoq-core.a")
-tier_check_flags(libmoq-sim "--cflags" "-I${sdk}/include;-DMOQ_OTHER"
+    "libmoq5-sim: --libs names an unexpected flag: ${sdk}/lib/libmoq5-core.a")
+tier_check_flags(libmoq5-sim "--cflags" "-I${sdk}/include;-DMOQ_OTHER"
     "${sdk}" "" why)
 control_equal("flags carry a definition" "${why}"
-    "libmoq-sim: --cflags names an unexpected flag: -DMOQ_OTHER")
+    "libmoq5-sim: --cflags names an unexpected flag: -DMOQ_OTHER")
 
 # == 9. The link with one library hidden: its transcript ======================
 set(clang_summary
     "clang: error: linker command failed with exit code 1 (use -v to see invocation)")
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "ld: library 'moq-sim' not found\n${clang_summary}\n" why)
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "ld: library 'moq5-sim' not found\n${clang_summary}\n" why)
 control_equal("hidden link: missing library, ld64" "${why}" "")
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "/usr/bin/ld: cannot find -lmoq-sim: No such file or directory\ncollect2: error: ld returned 1 exit status\n"
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "/usr/bin/ld: cannot find -lmoq5-sim: No such file or directory\ncollect2: error: ld returned 1 exit status\n"
     why)
 control_equal("hidden link: missing library, GNU ld" "${why}" "")
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "ld.lld: error: unable to find library -lmoq-sim\n${clang_summary}\n" why)
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "ld.lld: error: unable to find library -lmoq5-sim\n${clang_summary}\n" why)
 control_equal("hidden link: missing library, lld" "${why}" "")
 # The expected failure with an unrelated warning beside it.
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "ld: warning: deliberate tier control warning\nld: library 'moq-sim' not found\n${clang_summary}\n"
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "ld: warning: deliberate tier control warning\nld: library 'moq5-sim' not found\n${clang_summary}\n"
     why)
 control_equal("hidden link: unrelated warning beside the failure" "${why}"
-    "libmoq-sim: unexpected output from the link with moq-sim hidden: ld: warning: deliberate tier control warning")
+    "libmoq5-sim: unexpected output from the link with moq5-sim hidden: ld: warning: deliberate tier control warning")
 # Another library reported missing than the one hidden.
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "ld: library 'moq-core' not found\n${clang_summary}\n" why)
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "ld: library 'moq5-core' not found\n${clang_summary}\n" why)
 control_equal("hidden link: another library missing" "${why}"
-    "libmoq-sim: unexpected output from the link with moq-sim hidden: ld: library 'moq-core' not found")
-tier_hidden_link_verdict(libmoq-sim moq-sim 1 "${clang_summary}\n" why)
+    "libmoq5-sim: unexpected output from the link with moq5-sim hidden: ld: library 'moq5-core' not found")
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1 "${clang_summary}\n" why)
 control_equal("hidden link: no missing library reported" "${why}"
-    "libmoq-sim: the link with moq-sim hidden failed without reporting moq-sim missing (1):\n${clang_summary}\n")
-tier_hidden_link_verdict(libmoq-sim moq-sim 0 "" why)
+    "libmoq5-sim: the link with moq5-sim hidden failed without reporting moq5-sim missing (1):\n${clang_summary}\n")
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 0 "" why)
 control_equal("hidden link: link still succeeds" "${why}"
-    "libmoq-sim: the consumer still links with the SDK's moq-sim hidden, so moq-sim came from outside the installed SDK")
+    "libmoq5-sim: the consumer still links with the SDK's moq5-sim hidden, so moq5-sim came from outside the installed SDK")
 # The expected records, but the link did not end as a driver does when its
 # linker fails: a crash, by name or by number.
-set(ld64_pair "ld: library 'moq-sim' not found\n${clang_summary}\n")
-tier_hidden_link_verdict(libmoq-sim moq-sim "Segmentation fault" "${ld64_pair}"
+set(ld64_pair "ld: library 'moq5-sim' not found\n${clang_summary}\n")
+tier_hidden_link_verdict(libmoq5-sim moq5-sim "Segmentation fault" "${ld64_pair}"
     why)
 control_equal("hidden link: abnormal status" "${why}"
-    "libmoq-sim: the link with moq-sim hidden ended with status Segmentation fault, not the driver's normal failure status 1:\n${ld64_pair}")
-tier_hidden_link_verdict(libmoq-sim moq-sim 139 "${ld64_pair}" why)
+    "libmoq5-sim: the link with moq5-sim hidden ended with status Segmentation fault, not the driver's normal failure status 1:\n${ld64_pair}")
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 139 "${ld64_pair}" why)
 control_equal("hidden link: abnormal numeric status" "${why}"
-    "libmoq-sim: the link with moq-sim hidden ended with status 139, not the driver's normal failure status 1:\n${ld64_pair}")
+    "libmoq5-sim: the link with moq5-sim hidden ended with status 139, not the driver's normal failure status 1:\n${ld64_pair}")
 # An unrelated error whose line only ends like a missing-library record.
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "ld: error: unrelated input failure; cannot find -lmoq-sim\ncollect2: error: ld returned 1 exit status\n"
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "ld: error: unrelated input failure; cannot find -lmoq5-sim\ncollect2: error: ld returned 1 exit status\n"
     why)
 control_equal("hidden link: polluted prefix" "${why}"
-    "libmoq-sim: unexpected output from the link with moq-sim hidden: ld: error: unrelated input failure_ cannot find -lmoq-sim")
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "/usr/bin/ld: cannot open output file main: cannot find -lmoq-sim\ncollect2: error: ld returned 1 exit status\n"
+    "libmoq5-sim: unexpected output from the link with moq5-sim hidden: ld: error: unrelated input failure_ cannot find -lmoq5-sim")
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "/usr/bin/ld: cannot open output file main: cannot find -lmoq5-sim\ncollect2: error: ld returned 1 exit status\n"
     why)
 control_equal("hidden link: polluted record" "${why}"
-    "libmoq-sim: unexpected output from the link with moq-sim hidden: /usr/bin/ld: cannot open output file main: cannot find -lmoq-sim")
+    "libmoq5-sim: unexpected output from the link with moq5-sim hidden: /usr/bin/ld: cannot open output file main: cannot find -lmoq5-sim")
 # A summary whose linker exit code does not match a missing library.
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "ld: library 'moq-sim' not found\nclang: error: linker command failed with exit code 2 (use -v to see invocation)\n"
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "ld: library 'moq5-sim' not found\nclang: error: linker command failed with exit code 2 (use -v to see invocation)\n"
     why)
 control_equal("hidden link: inconsistent summary status" "${why}"
-    "libmoq-sim: the driver reports linker exit code 2 for the link with moq-sim hidden, not the 1 a missing library gives")
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "/usr/bin/ld: cannot find -lmoq-sim\ncollect2: error: ld returned 2 exit status\n"
+    "libmoq5-sim: the driver reports linker exit code 2 for the link with moq5-sim hidden, not the 1 a missing library gives")
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "/usr/bin/ld: cannot find -lmoq5-sim\ncollect2: error: ld returned 2 exit status\n"
     why)
 control_equal("hidden link: inconsistent summary status, GNU" "${why}"
-    "libmoq-sim: the driver reports linker exit code 2 for the link with moq-sim hidden, not the 1 a missing library gives")
-tier_hidden_link_verdict(libmoq-sim moq-sim 1
-    "ld: library 'moq-sim' not found\n${clang_summary}\n${clang_summary}\n" why)
+    "libmoq5-sim: the driver reports linker exit code 2 for the link with moq5-sim hidden, not the 1 a missing library gives")
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1
+    "ld: library 'moq5-sim' not found\n${clang_summary}\n${clang_summary}\n" why)
 control_equal("hidden link: two summaries" "${why}"
-    "libmoq-sim: the link with moq-sim hidden gave 2 driver summaries, not one:\nld: library 'moq-sim' not found\n${clang_summary}\n${clang_summary}\n")
-tier_hidden_link_verdict(libmoq-sim moq-sim 1 "ld: library 'moq-sim' not found\n"
+    "libmoq5-sim: the link with moq5-sim hidden gave 2 driver summaries, not one:\nld: library 'moq5-sim' not found\n${clang_summary}\n${clang_summary}\n")
+tier_hidden_link_verdict(libmoq5-sim moq5-sim 1 "ld: library 'moq5-sim' not found\n"
     why)
 control_equal("hidden link: no summary" "${why}"
-    "libmoq-sim: the link with moq-sim hidden gave 0 driver summaries, not one:\nld: library 'moq-sim' not found\n")
+    "libmoq5-sim: the link with moq5-sim hidden gave 0 driver summaries, not one:\nld: library 'moq5-sim' not found\n")
 
 # == 10. Each library proven, against a partial fallback ======================
 # The SDK supplies the simulator and the core; another directory, ahead of it
 # on the link line as a producer flag would be, supplies a simulator only.
 set(proof_sdk "${MOQ_WORK}/proof-sdk")
 set(proof_other "${MOQ_WORK}/proof-other")
-file(WRITE "${proof_sdk}/libmoq-sim.a" "")
-file(WRITE "${proof_sdk}/libmoq-core.a" "")
-set(names "moq-sim;moq-core")
-set(files "${proof_sdk}/libmoq-sim.a;${proof_sdk}/libmoq-core.a")
-tier_prove_each_library(libmoq-sim "${names}" "${files}"
-    "${clean_env};/bin/sh;${fake_linker};-L${proof_other};-L${proof_sdk};-lmoq-sim;-lmoq-core"
+file(WRITE "${proof_sdk}/libmoq5-sim.a" "")
+file(WRITE "${proof_sdk}/libmoq5-core.a" "")
+set(names "moq5-sim;moq5-core")
+set(files "${proof_sdk}/libmoq5-sim.a;${proof_sdk}/libmoq5-core.a")
+tier_prove_each_library(libmoq5-sim "${names}" "${files}"
+    "${clean_env};/bin/sh;${fake_linker};-L${proof_other};-L${proof_sdk};-lmoq5-sim;-lmoq5-core"
     why)
 control_equal("each library from the SDK" "${why}" "")
-file(WRITE "${proof_other}/libmoq-sim.a" "")
-tier_prove_each_library(libmoq-sim "${names}" "${files}"
-    "${clean_env};/bin/sh;${fake_linker};-L${proof_other};-L${proof_sdk};-lmoq-sim;-lmoq-core"
+file(WRITE "${proof_other}/libmoq5-sim.a" "")
+tier_prove_each_library(libmoq5-sim "${names}" "${files}"
+    "${clean_env};/bin/sh;${fake_linker};-L${proof_other};-L${proof_sdk};-lmoq5-sim;-lmoq5-core"
     why)
 control_equal("partial fallback" "${why}"
-    "libmoq-sim: the consumer still links with the SDK's moq-sim hidden, so moq-sim came from outside the installed SDK")
+    "libmoq5-sim: the consumer still links with the SDK's moq5-sim hidden, so moq5-sim came from outside the installed SDK")
 foreach(file IN LISTS files)
     if(NOT EXISTS "${file}")
         message(FATAL_ERROR "control partial fallback: a hidden file was not put back: ${file}")
@@ -602,15 +602,15 @@ message(STATUS "control partial fallback restores the hidden files: expected ver
 # refused.
 set(fake_driver "/bin/sh;${fake_linker}")
 tier_prove_consumer(C "${fake_driver}" "" "-I${proof_sdk}" "main.c"
-    "${MOQ_WORK}/proof-main-c" "-L${proof_sdk};-lmoq-sim;-lmoq-core" ""
-    "${proof_sdk}" libmoq-sim "${names}" "${files}" "${clean_env}" why)
+    "${MOQ_WORK}/proof-main-c" "-L${proof_sdk};-lmoq5-sim;-lmoq5-core" ""
+    "${proof_sdk}" libmoq5-sim "${names}" "${files}" "${clean_env}" why)
 control_equal("C context, C++-only fallback" "${why}" "")
 tier_prove_consumer(CXX "${fake_driver}" "-L${proof_other}" "-I${proof_sdk}"
     "main.cpp" "${MOQ_WORK}/proof-main-cxx"
-    "-L${proof_sdk};-lmoq-sim;-lmoq-core" "" "${proof_sdk}" libmoq-sim
+    "-L${proof_sdk};-lmoq5-sim;-lmoq5-core" "" "${proof_sdk}" libmoq5-sim
     "${names}" "${files}" "${clean_env}" why)
 control_equal("C++ context partial fallback" "${why}"
-    "libmoq-sim: the consumer still links with the SDK's moq-sim hidden, so moq-sim came from outside the installed SDK")
+    "libmoq5-sim: the consumer still links with the SDK's moq5-sim hidden, so moq5-sim came from outside the installed SDK")
 foreach(file IN LISTS files)
     if(NOT EXISTS "${file}")
         message(FATAL_ERROR "control C++ context partial fallback: a hidden file was not put back: ${file}")
@@ -635,7 +635,7 @@ if(NOT EXISTS "${log}")
 endif()
 file(READ "${log}" kept)
 if(NOT kept MATCHES "deliberate tier control warning" OR
-   NOT kept MATCHES "ld: library 'moq-core' not found")
+   NOT kept MATCHES "ld: library 'moq5-core' not found")
     message(FATAL_ERROR
         "control hidden link with extra output: the kept transcript is incomplete:\n${kept}")
 endif()

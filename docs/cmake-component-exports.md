@@ -1,7 +1,7 @@
 # CMake component export ownership
 
 The service and optional adapters retain their existing
-`find_package(libmoq CONFIG REQUIRED COMPONENTS ...)` entry points, module entry
+`find_package(libmoq5 CONFIG REQUIRED COMPONENTS ...)` entry points, module entry
 filenames and `moq::...` imported names. Each component has its own native CMake
 export set; foreign dependencies stay in their provider's namespace and sets.
 `cmake/MoqComponentExports.cmake` registers the actual owned target for both
@@ -21,7 +21,7 @@ package or promise that pkg-config replaces its dependency closure.
 
 Embedded builds also defaulted to ON in earlier revisions. An embedding project
 that ships or imports the LibMoQ CMake package from its own build (an install
-step that includes `libmoqConfig.cmake`, or a consumer pointing `libmoq_DIR` at
+step that includes `libmoq5Config.cmake`, or a consumer pointing `libmoq5_DIR` at
 the embedded build tree) now selects it before adding LibMoQ, either with
 `-DMOQ_BUILD_PACKAGE_EXPORTS=ON` or with `set(MOQ_BUILD_PACKAGE_EXPORTS ON)`
 before `add_subdirectory()` or `FetchContent_MakeAvailable()`. An option keeps a
@@ -122,7 +122,7 @@ The permanent regression remains `tests/cmake/ManualComponentExportsTest.cmake`:
 Parent-package consumer tests register only with package exports enabled.
 In-tree/native/unit tests, independent regressions that create their own packages,
 and pkg-config-only checks keep their own capability scopes. Rust installed-SDK
-rows use libmoq-service.pc and retain their existing backend/SDK requirements;
+rows use libmoq5-service.pc and retain their existing backend/SDK requirements;
 disabling CMake exports alone does not disable them. No tests are marked Not Run
 or disabled to represent the absent package capability.
 

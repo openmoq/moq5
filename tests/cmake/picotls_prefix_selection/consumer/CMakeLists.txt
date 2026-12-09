@@ -1,7 +1,7 @@
 # Resolves picoquic through libmoq's FindPicoquic, either in source-tree mode
 # against the stand-in provider or through a stand-in installed CONFIG
 # package, then records the header and library selections FindPicoquic
-# publishes for libmoq's own use (cache entries and the pkg-config link
+# publishes for libmoq5's own use (cache entries and the pkg-config link
 # closure) and the project-hook state around it. Options shape the
 # surroundings:
 #   MOQ_TEST_UNRELATED_FETCH  populate a picotls through FetchContent first,

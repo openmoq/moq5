@@ -149,6 +149,7 @@ target_link_libraries(moq-adapter-picoquic
 set_target_properties(moq-adapter-picoquic PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
+    OUTPUT_NAME moq5-adapter-picoquic
 )
 
 # Owned-code warning baseline (PRIVATE; never reaches picoquic/picotls
@@ -171,7 +172,7 @@ install(FILES moq_picoquic.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 # Native cross-export references keep provider ownership in picoquic::.
-moq_export_component(moq-adapter-picoquic adapter-picoquic libmoqAdapterTargets)
+moq_export_component(moq-adapter-picoquic adapter-picoquic libmoq5AdapterTargets)
 
 # -- Threaded helper (optional) ------------------------------------------
 
@@ -232,7 +233,8 @@ if(MOQ_BUILD_PQ_THREADED)
     moq_pq_threaded_backend(moq-adapter-picoquic-threaded)
     set_target_properties(moq-adapter-picoquic-threaded PROPERTIES
         C_STANDARD 11
-        C_STANDARD_REQUIRED ON)
+        C_STANDARD_REQUIRED ON
+        OUTPUT_NAME moq5-adapter-picoquic-threaded)
 
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
         target_compile_options(moq-adapter-picoquic-threaded PRIVATE
@@ -245,7 +247,7 @@ if(MOQ_BUILD_PQ_THREADED)
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/moq)
 
     moq_export_component(moq-adapter-picoquic-threaded
-        adapter-picoquic-threaded libmoqAdapterThreadedTargets)
+        adapter-picoquic-threaded libmoq5AdapterThreadedTargets)
 
 endif()
 
@@ -1404,7 +1406,7 @@ if(MOQ_BUILD_TESTS AND MOQ_BUILD_PQ_THREADED)
     # Install-tree consumer: installs picoquic + libmoq to a temp prefix
     # and consumes raw managed + the verifier helper against THAT prefix
     # both via find_package(adapter-picoquic-threaded) and via
-    # `pkg-config libmoq`. Source includes only <moq/picoquic_threaded.h>
+    # `pkg-config libmoq5`. Source includes only <moq/picoquic_threaded.h>
     # + <moq/picoquic_verify.h>; no source-tree include paths.
     if(MOQ_PICOQUIC_SOURCE_DIR)
         set(_threaded_openssl_root "")

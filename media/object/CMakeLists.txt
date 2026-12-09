@@ -25,13 +25,13 @@ target_compile_features(moq-media-object PUBLIC c_std_11)
 
 set_target_properties(moq-media-object PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-media-object
+    OUTPUT_NAME moq5-media-object
     EXPORT_NAME media-object
 )
 
 moq_set_library_version(moq-media-object)
 install(TARGETS moq-media-object
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

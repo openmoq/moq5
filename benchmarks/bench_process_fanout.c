@@ -9,7 +9,7 @@
  *
  * This measures the application/process-level cost of fan-out with
  * today's session APIs, before a dedicated relay library exists.
- * A future libmoq-relay benchmark will replace the manual forwarding
+ * A future libmoq5-relay benchmark will replace the manual forwarding
  * harness with the relay's own API.
  *
  * No sockets, no threads, no picoquic.

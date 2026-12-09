@@ -18,14 +18,14 @@
 #
 #   consumer <target> <install-prefix> <outdir>
 #       Builds service/tests/consumer/main.c with nothing but
-#       `pkg-config --cflags --libs libmoq-service` from <install-prefix>,
+#       `pkg-config --cflags --libs libmoq5-service` from <install-prefix>,
 #       at -mmacosx-version-min=<target>. Any compiler or linker warning
 #       fails. The binary must declare <target>, link OpenSSL statically
 #       (OpenSSL symbols present, no libssl/libcrypto dylib) and run.
 #
 #   consumer-cmake <target> <install-prefix> <openssl-prefix> <outdir> <abi-preload>
 #       The same consumer through the installed CMake package instead:
-#       find_package(libmoq CONFIG COMPONENTS service), linked against
+#       find_package(libmoq5 CONFIG COMPONENTS service), linked against
 #       moq::service, at CMAKE_OSX_DEPLOYMENT_TARGET=<target> with the
 #       private OpenSSL. The installed picoquic export must name the
 #       OpenSSL::SSL / OpenSSL::Crypto targets, not <openssl-prefix>'s
@@ -131,18 +131,18 @@ check_resolution() {
         esac
     done
     local pc libs
-    for pc in "$inst/lib/pkgconfig/libmoq.pc" "$inst/lib/pkgconfig/libmoq-service.pc"; do
+    for pc in "$inst/lib/pkgconfig/libmoq5.pc" "$inst/lib/pkgconfig/libmoq5-service.pc"; do
         [ -f "$pc" ] || fail "missing $pc"
     done
-    libs=$(sed -n 's/^Libs: //p' "$inst/lib/pkgconfig/libmoq.pc")
+    libs=$(sed -n 's/^Libs: //p' "$inst/lib/pkgconfig/libmoq5.pc")
     case " $libs " in
     *" -L$ossl/lib "*) ;;
-    *) fail "libmoq.pc Libs does not select $ossl/lib: $libs" ;;
+    *) fail "libmoq5.pc Libs does not select $ossl/lib: $libs" ;;
     esac
     case "$libs" in
-    *homebrew*|*Cellar*|*GStreamer*|*/usr/local/*) fail "libmoq.pc Libs names another OpenSSL: $libs" ;;
+    *homebrew*|*Cellar*|*GStreamer*|*/usr/local/*) fail "libmoq5.pc Libs names another OpenSSL: $libs" ;;
     esac
-    log "ok: libmoq.pc Libs: $libs"
+    log "ok: libmoq5.pc Libs: $libs"
 }
 
 check_archives() {
@@ -162,8 +162,8 @@ check_consumer() {
     mkdir -p "$out"
     local pcdir="$inst/lib/pkgconfig" cflags libs exe="$out/service-consumer-c"
     # Only this prefix's .pc files: no inherited or default search path.
-    run_logged "$out/pkg-config-cflags.txt" env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pcdir" pkg-config --cflags libmoq-service || return $?
-    run_logged "$out/pkg-config-libs.txt" env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pcdir" pkg-config --libs libmoq-service || return $?
+    run_logged "$out/pkg-config-cflags.txt" env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pcdir" pkg-config --cflags libmoq5-service || return $?
+    run_logged "$out/pkg-config-libs.txt" env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pcdir" pkg-config --libs libmoq5-service || return $?
     cflags=$(cat "$out/pkg-config-cflags.txt")
     libs=$(cat "$out/pkg-config-libs.txt")
     printf 'cflags: %s\nlibs: %s\n' "$cflags" "$libs" > "$out/pkg-config.txt"
@@ -193,7 +193,7 @@ cmake_consumer_variant() {
     cat > "$out/src/CMakeLists.txt" <<CMAKE
 cmake_minimum_required(VERSION $policy)
 project(moq_service_cmake_consumer C)
-find_package(libmoq REQUIRED CONFIG COMPONENTS service)
+find_package(libmoq5 REQUIRED CONFIG COMPONENTS service)
 add_executable(service-consumer-cmake "$repo_root/service/tests/consumer/main.c")
 target_link_libraries(service-consumer-cmake PRIVATE moq::service)
 CMAKE

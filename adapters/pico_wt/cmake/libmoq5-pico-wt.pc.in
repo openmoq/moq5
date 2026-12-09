@@ -12,7 +12,7 @@
 # package's own directory (a fixed path) when that lies outside it; picotls
 # and the TLS provider are not installed here, so their absolute lib dirs
 # are baked at libmoq configure time -- the same relocatability caveat the picoquic CMake
-# package and libmoq.pc already carry. PicoQUIC's headers keep their own
+# package and libmoq5.pc already carry. PicoQUIC's headers keep their own
 # install layout: when it differs from LibMoQ's includedir, Cflags names its
 # include root too (see cmake/MoqPicoquicPkgConfig.cmake). Static library:
 # everything needed is in public Libs so a plain `--libs` (without
@@ -22,8 +22,8 @@ libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 moq_version_string=@MOQ_VERSION_FULL@
 
-Name: libmoq-pico-wt
+Name: libmoq5-pico-wt
 Description: libmoq picoquic WebTransport adapter, attach mode (<moq/pico_wt.h>)
 Version: @PROJECT_VERSION@
-Libs: -L${libdir} -lmoq-adapter-pico-wt -lmoq-core -lpicohttp-core @LIBMOQ_PICOWT_DEP_LIBS@
+Libs: -L${libdir} -lmoq5-adapter-pico-wt -lmoq5-core -lpicohttp-core @LIBMOQ_PICOWT_DEP_LIBS@
 Cflags: -I${includedir}@LIBMOQ_PICOWT_DEP_CFLAGS@

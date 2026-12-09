@@ -2,7 +2,7 @@
  * Build-tree consumer test for moq::adapter-pico-wt.
  *
  * Consumes the adapter exactly as a downstream project would, via
- * find_package(libmoq COMPONENTS adapter-pico-wt). Includes ONLY the
+ * find_package(libmoq5 COMPONENTS adapter-pico-wt). Includes ONLY the
  * public header and links ONLY the adapter target — proving the
  * package propagates its public include dirs (picohttp/h3zero) and
  * link interface.

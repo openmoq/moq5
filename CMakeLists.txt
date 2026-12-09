@@ -22,7 +22,7 @@ endif()
 # project, its libraries and its packages carry it (cmake/MoqVersion.cmake).
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/MoqVersion.cmake")
 
-project(libmoq
+project(libmoq5
     VERSION ${MOQ_LIBRARY_VERSION}
     LANGUAGES C
     DESCRIPTION "Sans-I/O Media over QUIC Transport library"
@@ -226,10 +226,10 @@ endif()
 # dependents before dependencies.
 if(TARGET moq-loc AND TARGET moq-cmaf AND TARGET moq-mpeg2ts
    AND TARGET moq-media-object AND TARGET moq-msf)
-    moq_install_tier_pc(libmoq-media
+    moq_install_tier_pc(libmoq5-media
         "MoQ media parsers: LOC, CMAF, MPEG-TS, media object and MSF catalog"
-        "libmoq-core"
-        "-lmoq-msf -lmoq-media-object -lmoq-cmaf -lmoq-mpeg2ts -lmoq-loc")
+        "libmoq5-core"
+        "-lmoq5-msf -lmoq5-media-object -lmoq5-cmaf -lmoq5-mpeg2ts -lmoq5-loc")
 endif()
 
 # -- LOCMAF package ---------------------------------------------------
@@ -237,10 +237,10 @@ endif()
 # tier keeps naming exactly its five parsers. <moq/locmaf.h> includes
 # <moq/cmaf.h>, so the CMAF library comes with it.
 if(TARGET moq-locmaf)
-    moq_install_tier_pc(libmoq-locmaf
+    moq_install_tier_pc(libmoq5-locmaf
         "MoQ LOCMAF: Low Overhead CMAF encoder and decoder"
-        "libmoq-core"
-        "-lmoq-locmaf -lmoq-cmaf")
+        "libmoq5-core"
+        "-lmoq5-locmaf -lmoq5-cmaf")
 endif()
 
 # -- moq_media_probe (black-box catalog-parse probe) ----------------
@@ -270,7 +270,7 @@ if(MOQ_BUILD_ADAPTER_PICOQUIC OR MOQ_BUILD_ADAPTER_PICO_WT)
         # Cross-export closure retains the provider's own set and namespace.
         # Cold consumers import these exact configured producer artifacts.
         export(EXPORT picoquic-targets NAMESPACE picoquic::
-            FILE "${CMAKE_CURRENT_BINARY_DIR}/libmoqPicoquicBuildTargets.cmake")
+            FILE "${CMAKE_CURRENT_BINARY_DIR}/libmoq5PicoquicBuildTargets.cmake")
     endif()
 endif()
 
@@ -503,14 +503,14 @@ endif()
 function(moq_install_cmake_package)
 include(CMakePackageConfigHelpers)
 
-install(EXPORT libmoqTargets
+install(EXPORT libmoq5Targets
     NAMESPACE moq::
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq)
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5)
 
 configure_package_config_file(
-    cmake/libmoqConfig.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/cmake-install/libmoqConfig.cmake
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq)
+    cmake/libmoq5Config.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/cmake-install/libmoq5Config.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5)
 
 # The package enforces the compatibility line: the minor version while the
 # major is 0, the major from 1.0.
@@ -520,16 +520,16 @@ else()
     set(_moq_package_compatibility SameMajorVersion)
 endif()
 write_basic_package_version_file(
-    ${CMAKE_CURRENT_BINARY_DIR}/libmoqConfigVersion.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/libmoq5ConfigVersion.cmake
     VERSION ${MOQ_LIBRARY_VERSION}
     COMPATIBILITY ${_moq_package_compatibility})
 
 install(FILES
-    ${CMAKE_CURRENT_BINARY_DIR}/cmake-install/libmoqConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/cmake-install/libmoq5Config.cmake
     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/MoqWtquicApi.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/libmoqConfigVersion.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/libmoqRelayComponents.cmake
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq)
+    ${CMAKE_CURRENT_BINARY_DIR}/libmoq5ConfigVersion.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/libmoq5RelayComponents.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5)
 
 if(MOQ_BUILD_ADAPTER_PICOQUIC OR MOQ_BUILD_ADAPTER_PICO_WT)
     # FindPicoquic.cmake injects MoqPicoquicProjectPolicy.cmake into picoquic's
@@ -540,7 +540,7 @@ if(MOQ_BUILD_ADAPTER_PICOQUIC OR MOQ_BUILD_ADAPTER_PICO_WT)
         cmake/MoqPicotlsProjectPolicy.cmake
         cmake/MoqPicotlsBuildPolicy.cmake
         cmake/MoqDirectoryTargets.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq)
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5)
 endif()
 
 endfunction()
@@ -550,10 +550,10 @@ endif()
 
 # Stage the reachable upstream picoquic libraries into the prefix. The
 # generated pkg-config files reference them with -L${libdir} (-lpicoquic-core
-# in libmoq.pc; -lpicohttp-core -lpicoquic-log -lpicoquic-core in the pico WT
+# in libmoq5.pc; -lpicohttp-core -lpicoquic-log -lpicoquic-core in the pico WT
 # .pc, because picohttp-core uses picoquic-log). The provider subdirectory
 # is excluded from the root install, so without this staging a clean
-# `pkg-config --libs libmoq` link fails with "library 'picoquic-core' not
+# `pkg-config --libs libmoq5` link fails with "library 'picoquic-core' not
 # found". In source-tree mode they are add_subdirectory targets we can stage;
 # imported/system picoquic provides its own library location (out of scope).
 if(MOQ_PICOQUIC_SOURCE_DIR)
@@ -587,38 +587,38 @@ set(LIBMOQ_PC_LIBS "")
 
 if(MOQ_BUILD_ADAPTER_PICOQUIC)
     if(MOQ_BUILD_PQ_THREADED)
-        string(APPEND LIBMOQ_PC_LIBS " -lmoq-adapter-picoquic-threaded")
+        string(APPEND LIBMOQ_PC_LIBS " -lmoq5-adapter-picoquic-threaded")
     endif()
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-adapter-picoquic")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-adapter-picoquic")
 endif()
 if(MOQ_BUILD_PLAYBACK)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-playback")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-playback")
 endif()
 if(MOQ_BUILD_MSF)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-msf")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-msf")
 endif()
 if(MOQ_BUILD_MEDIA_OBJECT)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-media-object")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-media-object")
 endif()
 if(MOQ_BUILD_CMAF_PACKAGER)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-cmaf-packager")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-cmaf-packager")
 endif()
 if(MOQ_BUILD_LOCMAF)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-locmaf")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-locmaf")
 endif()
 if(MOQ_BUILD_CMAF)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-cmaf")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-cmaf")
 endif()
 if(MOQ_BUILD_CODEC_SIGNALING)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-codec-signaling")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-codec-signaling")
 endif()
 if(MOQ_BUILD_MPEG2TS)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-mpeg2ts")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-mpeg2ts")
 endif()
 if(MOQ_BUILD_LOC)
-    string(APPEND LIBMOQ_PC_LIBS " -lmoq-loc")
+    string(APPEND LIBMOQ_PC_LIBS " -lmoq5-loc")
 endif()
-string(APPEND LIBMOQ_PC_LIBS " -lmoq-core")
+string(APPEND LIBMOQ_PC_LIBS " -lmoq5-core")
 set(LIBMOQ_PC_CFLAGS "")
 if(MOQ_BUILD_ADAPTER_PICOQUIC)
     moq_picoquic_pkgconfig_libs(_libmoq_picoquic_pc_libs)
@@ -634,7 +634,7 @@ string(STRIP "${LIBMOQ_PC_LIBS}" LIBMOQ_PC_LIBS)
 # Relocatable prefix: the .pc lands at <prefix>/<libdir>/pkgconfig, so the
 # up-path from ${pcfiledir} back to <prefix> is (libdir depth + 1) levels.
 # Computing it from CMAKE_INSTALL_LIBDIR handles lib, lib64, and multiarch
-# dirs (lib/x86_64-linux-gnu). Lets `pkg-config libmoq` resolve correctly
+# dirs (lib/x86_64-linux-gnu). Lets `pkg-config libmoq5` resolve correctly
 # from any install prefix, not only the configure-time CMAKE_INSTALL_PREFIX.
 # (Absolute -L flags for system OpenSSL remain non-relocatable — a system
 # dependency, same caveat as the picoquic CMake package.)
@@ -647,11 +647,11 @@ foreach(_libmoq_pc_i RANGE 2 ${_libmoq_pc_ascents})
 endforeach()
 
 configure_file(
-    cmake/libmoq.pc.in
-    ${CMAKE_CURRENT_BINARY_DIR}/libmoq.pc
+    cmake/libmoq5.pc.in
+    ${CMAKE_CURRENT_BINARY_DIR}/libmoq5.pc
     @ONLY)
 
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq.pc
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq5.pc
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # -- Tests ----------------------------------------------------------
@@ -793,9 +793,9 @@ endif()
 
 # -- Build-tree export (for downstream consumption without install) -----
 function(moq_write_build_tree_package)
-export(EXPORT libmoqTargets
+export(EXPORT libmoq5Targets
     NAMESPACE moq::
-    FILE ${CMAKE_CURRENT_BINARY_DIR}/libmoqTargets.cmake)
+    FILE ${CMAKE_CURRENT_BINARY_DIR}/libmoq5Targets.cmake)
 
 configure_file(cmake/MoqWtquicApi.cmake MoqWtquicApi.cmake COPYONLY)
 set(_build_tree_config "include(CMakeFindDependencyMacro)\ninclude(\"\${CMAKE_CURRENT_LIST_DIR}/MoqWtquicApi.cmake\")\n")
@@ -809,19 +809,19 @@ string(APPEND _build_tree_config
 if(_MOQ_PICOQUIC_SOURCE_ADDED)
     string(APPEND _build_tree_config
         "  find_dependency(Threads)\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoquicBuildTargets.cmake\")\n")
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoquicBuildTargets.cmake\")\n")
 else()
     # Installed/imported SDK discovery keeps its existing package contract.
     string(APPEND _build_tree_config "  find_dependency(Picoquic)\n")
 endif()
 string(APPEND _build_tree_config "endmacro()\n")
 string(APPEND _build_tree_config
-    "include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqTargets.cmake\")\n")
+    "include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5Targets.cmake\")\n")
 if(MOQ_BUILD_ADAPTER_PICOQUIC)
     string(APPEND _build_tree_config
         "if(\"adapter-picoquic\" IN_LIST \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)\n"
         "  _libmoq_find_adapter_picoquic_deps()\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterTargets.cmake\")\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-picoquic_FOUND TRUE)\n"
         "endif()\n")
     if(MOQ_BUILD_PQ_THREADED)
@@ -829,11 +829,11 @@ if(MOQ_BUILD_ADAPTER_PICOQUIC)
             "if(\"adapter-picoquic-threaded\" IN_LIST \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)\n"
             "  if(NOT \${CMAKE_FIND_PACKAGE_NAME}_adapter-picoquic_FOUND)\n"
             "    _libmoq_find_adapter_picoquic_deps()\n"
-            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterTargets.cmake\")\n"
+            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterTargets.cmake\")\n"
             "    set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-picoquic_FOUND TRUE)\n"
             "  endif()\n"
             "  find_dependency(Threads)\n"
-            "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterThreadedTargets.cmake\")\n"
+            "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterThreadedTargets.cmake\")\n"
             "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-picoquic-threaded_FOUND TRUE)\n"
             "endif()\n")
     endif()
@@ -852,7 +852,7 @@ if(MOQ_BUILD_ADAPTER_MVFST)
         "  find_dependency(fmt CONFIG)\n"
         "  find_dependency(mvfst CONFIG)\n"
         "  moq_mvfst_patch_boost_icu_link_directories()\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterMvfstTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterMvfstTargets.cmake\")\n"
         "  moq_mvfst_apply_boost_icu_link_directories(moq::adapter-mvfst)\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-mvfst_FOUND TRUE)\n"
         "endif()\n")
@@ -868,7 +868,7 @@ if(MOQ_BUILD_ADAPTER_PROXYGEN)
         "  enable_language(CXX)\n"
         "  list(APPEND CMAKE_MODULE_PATH \"${CMAKE_CURRENT_SOURCE_DIR}/adapters/mvfst/cmake\")\n"
         "  find_dependency(proxygen CONFIG)\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterProxygenWtTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterProxygenWtTargets.cmake\")\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-proxygen-wt_FOUND TRUE)\n"
         "endif()\n")
     # Managed proxygen WT facade: loads the attach target first (it links it).
@@ -883,19 +883,19 @@ if(MOQ_BUILD_ADAPTER_PROXYGEN)
         "  list(APPEND CMAKE_MODULE_PATH \"${CMAKE_CURRENT_SOURCE_DIR}/adapters/mvfst/cmake\")\n"
         "  find_dependency(proxygen CONFIG)\n"
         "  if(NOT TARGET moq::adapter-proxygen-wt)\n"
-        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterProxygenWtTargets.cmake\")\n"
+        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterProxygenWtTargets.cmake\")\n"
         "  endif()\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterProxygenWtManagedTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterProxygenWtManagedTargets.cmake\")\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-proxygen-wt-managed_FOUND TRUE)\n"
         "endif()\n")
 endif()
 # Build-tree resolution for the pico WT adapter component. The
-# install-tree equivalent lives in cmake/libmoqConfig.cmake.in.
+# install-tree equivalent lives in cmake/libmoq5Config.cmake.in.
 if(MOQ_BUILD_ADAPTER_PICO_WT)
     string(APPEND _build_tree_config
         "if(\"adapter-pico-wt\" IN_LIST \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)\n"
         "  _libmoq_find_adapter_picoquic_deps()\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoWtAdapterTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoWtAdapterTargets.cmake\")\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-pico-wt_FOUND TRUE)\n"
         "endif()\n")
 endif()
@@ -909,7 +909,7 @@ if(MOQ_BUILD_ADAPTER_WTQUIC)
         "  endif()\n"
         "  moq_wtquic_component_preflight(adapter-wtquic)\n"
         "  if(_libmoq_wt_api_ok)\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqWtquicAdapterTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5WtquicAdapterTargets.cmake\")\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-wtquic_FOUND TRUE)\n"
         "  endif()\n"
         "endif()\n")
@@ -920,7 +920,7 @@ if(MOQ_BUILD_ADAPTER_WTQUIC)
             set(_wt_export Msquic)
         endif()
         string(APPEND _build_tree_config
-            "if(\"adapter-wtquic-${_backend}-managed\" IN_LIST \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS AND EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqWtquic${_wt_export}ManagedTargets.cmake\")\n"
+            "if(\"adapter-wtquic-${_backend}-managed\" IN_LIST \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS AND EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5Wtquic${_wt_export}ManagedTargets.cmake\")\n"
             "  if(NOT wtquic_DIR)\n"
             "    set(wtquic_DIR \"${wtquic_DIR}\")\n"
             "  endif()\n"
@@ -931,9 +931,9 @@ if(MOQ_BUILD_ADAPTER_WTQUIC)
             "      find_dependency(Threads)\n"
             "    endif()\n"
             "    if(NOT TARGET moq::adapter-wtquic)\n"
-            "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqWtquicAdapterTargets.cmake\")\n"
+            "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5WtquicAdapterTargets.cmake\")\n"
             "    endif()\n"
-            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqWtquic${_wt_export}ManagedTargets.cmake\")\n"
+            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5Wtquic${_wt_export}ManagedTargets.cmake\")\n"
             "    set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-wtquic-${_backend}-managed_FOUND TRUE)\n"
             "  endif()\n"
             "endif()\n")
@@ -959,7 +959,7 @@ if(MOQ_BUILD_ADAPTER_MSQUIC)
         "endmacro()\n"
         "if(\"adapter-msquic\" IN_LIST \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)\n"
         "  _moq_find_msquic_buildtree()\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqMsquicAdapterTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5MsquicAdapterTargets.cmake\")\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-msquic_FOUND TRUE)\n"
         "endif()\n")
 endif()
@@ -968,11 +968,11 @@ if(MOQ_BUILD_MSQUIC_MANAGED)
         "if(\"adapter-msquic-managed\" IN_LIST \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)\n"
         "  if(NOT TARGET moq::adapter-msquic)\n"
         "    _moq_find_msquic_buildtree()\n"
-        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqMsquicAdapterTargets.cmake\")\n"
+        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5MsquicAdapterTargets.cmake\")\n"
         "    set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-msquic_FOUND TRUE)\n"
         "  endif()\n"
         "  find_dependency(Threads)\n"
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqMsquicManagedTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5MsquicManagedTargets.cmake\")\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-msquic-managed_FOUND TRUE)\n"
         "endif()\n")
 endif()
@@ -984,20 +984,20 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
     string(APPEND _build_tree_config
         "if(\"adapter-pico-wt-managed\" IN_LIST \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)\n"
         "  if(NOT \${CMAKE_FIND_PACKAGE_NAME}_adapter-pico-wt_FOUND\n"
-        "     AND EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoWtAdapterTargets.cmake\")\n"
+        "     AND EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoWtAdapterTargets.cmake\")\n"
         "    _libmoq_find_adapter_picoquic_deps()\n"
-        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoWtAdapterTargets.cmake\")\n"
+        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoWtAdapterTargets.cmake\")\n"
         "    set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-pico-wt_FOUND TRUE)\n"
         "  endif()\n"
         "  if(NOT TARGET moq::adapter-picoquic\n"
-        "     AND EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterTargets.cmake\")\n"
+        "     AND EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterTargets.cmake\")\n"
         "    _libmoq_find_adapter_picoquic_deps()\n"
-        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterTargets.cmake\")\n"
+        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterTargets.cmake\")\n"
         "    set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-picoquic_FOUND TRUE)\n"
         "  endif()\n"
         "  if(TARGET moq::adapter-pico-wt AND TARGET moq::adapter-picoquic)\n"
         "    find_dependency(Threads)\n"
-        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoWtManagedTargets.cmake\")\n"
+        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoWtManagedTargets.cmake\")\n"
         "    set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-pico-wt-managed_FOUND TRUE)\n"
         "  else()\n"
         "    set(\${CMAKE_FIND_PACKAGE_NAME}_adapter-pico-wt-managed_FOUND FALSE)\n"
@@ -1005,7 +1005,7 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
         "endif()\n")
 endif()
 # Build-tree resolution for the service component (endpoint + media tier).
-# Mirrors cmake/libmoqConfig.cmake.in: load whichever managed facades were
+# Mirrors cmake/libmoq5Config.cmake.in: load whichever managed facades were
 # built before the service target (its static interface carries them).
 if(MOQ_BUILD_SERVICE)
     string(APPEND _build_tree_config
@@ -1018,33 +1018,33 @@ if(MOQ_BUILD_SERVICE)
         "  find_dependency(Threads)\n"
         "  list(APPEND CMAKE_MODULE_PATH \"${CMAKE_CURRENT_SOURCE_DIR}/cmake\")\n"
         "  if(NOT TARGET moq::adapter-picoquic-threaded AND\n"
-        "     EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterThreadedTargets.cmake\")\n"
+        "     EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterThreadedTargets.cmake\")\n"
         "    if(NOT TARGET moq::adapter-picoquic AND\n"
-        "       EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterTargets.cmake\")\n"
+        "       EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterTargets.cmake\")\n"
         "      _libmoq_find_adapter_picoquic_deps()\n"
-        "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterTargets.cmake\")\n"
+        "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterTargets.cmake\")\n"
         "    endif()\n"
-        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterThreadedTargets.cmake\")\n"
+        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterThreadedTargets.cmake\")\n"
         "  endif()\n"
         "  if(NOT TARGET moq::adapter-pico-wt-managed AND\n"
-        "     EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoWtManagedTargets.cmake\")\n"
+        "     EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoWtManagedTargets.cmake\")\n"
         "    if(NOT TARGET moq::adapter-pico-wt AND\n"
-        "       EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoWtAdapterTargets.cmake\")\n"
+        "       EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoWtAdapterTargets.cmake\")\n"
         "      _libmoq_find_adapter_picoquic_deps()\n"
-        "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoWtAdapterTargets.cmake\")\n"
+        "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoWtAdapterTargets.cmake\")\n"
         "    endif()\n"
         "    if(NOT TARGET moq::adapter-picoquic AND\n"
-        "       EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterTargets.cmake\")\n"
+        "       EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterTargets.cmake\")\n"
         "      _libmoq_find_adapter_picoquic_deps()\n"
-        "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterTargets.cmake\")\n"
+        "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterTargets.cmake\")\n"
         "    endif()\n"
-        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqPicoWtManagedTargets.cmake\")\n"
+        "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5PicoWtManagedTargets.cmake\")\n"
         "  endif()\n")
     if(MOQ_BUILD_ADAPTER_MVFST)
         # RAW_QUIC-over-mvfst facade (C++/folly/fizz); CMake-only (no .pc).
         string(APPEND _build_tree_config
             "  if(NOT TARGET moq::adapter-mvfst AND\n"
-            "     EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterMvfstTargets.cmake\")\n"
+            "     EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterMvfstTargets.cmake\")\n"
             "    include(CheckLanguage)\n"
             "    check_language(CXX)\n"
             "    if(NOT CMAKE_CXX_COMPILER)\n"
@@ -1058,7 +1058,7 @@ if(MOQ_BUILD_SERVICE)
             "    find_dependency(fmt CONFIG)\n"
             "    find_dependency(mvfst CONFIG)\n"
             "    moq_mvfst_patch_boost_icu_link_directories()\n"
-            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterMvfstTargets.cmake\")\n"
+            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterMvfstTargets.cmake\")\n"
             "    moq_mvfst_apply_boost_icu_link_directories(moq::adapter-mvfst)\n"
             "  endif()\n")
     endif()
@@ -1067,7 +1067,7 @@ if(MOQ_BUILD_SERVICE)
         # The managed target links the attach target, so load that first.
         string(APPEND _build_tree_config
             "  if(NOT TARGET moq::adapter-proxygen-wt-managed AND\n"
-            "     EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterProxygenWtManagedTargets.cmake\")\n"
+            "     EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterProxygenWtManagedTargets.cmake\")\n"
             "    include(CheckLanguage)\n"
             "    check_language(CXX)\n"
             "    if(NOT CMAKE_CXX_COMPILER)\n"
@@ -1079,9 +1079,9 @@ if(MOQ_BUILD_SERVICE)
             "    list(APPEND CMAKE_MODULE_PATH \"${CMAKE_CURRENT_SOURCE_DIR}/adapters/mvfst/cmake\")\n"
             "    find_dependency(proxygen CONFIG)\n"
             "    if(NOT TARGET moq::adapter-proxygen-wt)\n"
-            "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterProxygenWtTargets.cmake\")\n"
+            "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterProxygenWtTargets.cmake\")\n"
             "    endif()\n"
-            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqAdapterProxygenWtManagedTargets.cmake\")\n"
+            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5AdapterProxygenWtManagedTargets.cmake\")\n"
             "  endif()\n")
     endif()
     foreach(_backend network msquic)
@@ -1091,40 +1091,40 @@ if(MOQ_BUILD_SERVICE)
             set(_wt_export Msquic)
         endif()
         string(APPEND _build_tree_config
-            "  if(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoqWtquic${_wt_export}ManagedTargets.cmake\")\n"
+            "  if(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/libmoq5Wtquic${_wt_export}ManagedTargets.cmake\")\n"
             "    find_dependency(wtquic CONFIG COMPONENTS ${_backend})\n"
             "    if(NOT TARGET moq::adapter-wtquic)\n"
-            "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqWtquicAdapterTargets.cmake\")\n"
+            "      include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5WtquicAdapterTargets.cmake\")\n"
             "    endif()\n"
-            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqWtquic${_wt_export}ManagedTargets.cmake\")\n"
+            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5Wtquic${_wt_export}ManagedTargets.cmake\")\n"
             "  endif()\n")
     endforeach()
     if(MOQ_BUILD_MSQUIC_MANAGED)
         string(APPEND _build_tree_config
             "  if(NOT TARGET moq::adapter-msquic)\n"
             "    _moq_find_msquic_buildtree()\n"
-            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqMsquicAdapterTargets.cmake\")\n"
+            "    include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5MsquicAdapterTargets.cmake\")\n"
             "  endif()\n"
-            "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqMsquicManagedTargets.cmake\")\n")
+            "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5MsquicManagedTargets.cmake\")\n")
     endif()
     string(APPEND _build_tree_config
-        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqServiceTargets.cmake\")\n"
+        "  include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5ServiceTargets.cmake\")\n"
         "  set(\${CMAKE_FIND_PACKAGE_NAME}_service_FOUND TRUE)\n"
         "  endif()\n"
         "endif()\n")
 endif()
 if(MOQ_BUILD_RELAY_CORE)
-    export(EXPORT libmoqRelayCoreTargets NAMESPACE moq::
-        FILE ${CMAKE_CURRENT_BINARY_DIR}/libmoqRelayCoreTargets.cmake)
+    export(EXPORT libmoq5RelayCoreTargets NAMESPACE moq::
+        FILE ${CMAKE_CURRENT_BINARY_DIR}/libmoq5RelayCoreTargets.cmake)
 endif()
 if(MOQ_BUILD_RELAY_RUNTIME)
-    export(EXPORT libmoqRelayTargets NAMESPACE moq::
-        FILE ${CMAKE_CURRENT_BINARY_DIR}/libmoqRelayTargets.cmake)
+    export(EXPORT libmoq5RelayTargets NAMESPACE moq::
+        FILE ${CMAKE_CURRENT_BINARY_DIR}/libmoq5RelayTargets.cmake)
 endif()
-configure_file(cmake/libmoqRelayComponents.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/libmoqRelayComponents.cmake @ONLY)
+configure_file(cmake/libmoq5RelayComponents.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/libmoq5RelayComponents.cmake @ONLY)
 string(APPEND _build_tree_config
-    "include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqRelayComponents.cmake\")\n")
+    "include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5RelayComponents.cmake\")\n")
 string(APPEND _build_tree_config
     "foreach(_libmoq_comp IN LISTS \${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)\n"
     "  if(NOT \${CMAKE_FIND_PACKAGE_NAME}_\${_libmoq_comp}_FOUND)\n"
@@ -1136,7 +1136,7 @@ string(APPEND _build_tree_config
     "    endif()\n"
     "  endif()\n"
     "endforeach()\n")
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/libmoqConfig.cmake
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/libmoq5Config.cmake
     "${_build_tree_config}")
 endfunction()
 if(MOQ_BUILD_PACKAGE_EXPORTS)
@@ -1145,26 +1145,26 @@ else()
     # Stop advertising a prior ON generation when this build tree is reused.
     # These are exact LibMoQ-owned outputs, not foreign package files.
     file(REMOVE
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqConfig.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqConfigVersion.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/cmake-install/libmoqConfig.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqServiceTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqAdapterTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqAdapterThreadedTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqPicoWtAdapterTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqPicoWtManagedTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqWtquicAdapterTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqWtquicNetworkManagedTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqWtquicMsquicManagedTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqMsquicAdapterTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqMsquicManagedTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqAdapterMvfstTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqAdapterProxygenWtTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqAdapterProxygenWtManagedTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqRelayCoreTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqRelayTargets.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqRelayComponents.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5Config.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5ConfigVersion.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/cmake-install/libmoq5Config.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5Targets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5ServiceTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5AdapterTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5AdapterThreadedTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5PicoWtAdapterTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5PicoWtManagedTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5WtquicAdapterTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5WtquicNetworkManagedTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5WtquicMsquicManagedTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5MsquicAdapterTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5MsquicManagedTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5AdapterMvfstTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5AdapterProxygenWtTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5AdapterProxygenWtManagedTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5RelayCoreTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5RelayTargets.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5RelayComponents.cmake"
         "${CMAKE_CURRENT_BINARY_DIR}/MoqWtquicApi.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/libmoqPicoquicBuildTargets.cmake")
+        "${CMAKE_CURRENT_BINARY_DIR}/libmoq5PicoquicBuildTargets.cmake")
 endif()

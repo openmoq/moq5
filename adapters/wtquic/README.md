@@ -56,7 +56,7 @@ These names look alike; they identify different things. Keep them distinct:
 | **msquic** | Direct MoQ over **raw QUIC** using Microsoft's MsQuic. A concrete transport backend, selected via the service backend enum `MOQ_TRANSPORT_BACKEND_MSQUIC`. |
 | **wtquic** | The **backend-neutral** attach bridge (`<moq/wtquic.h>`, `moq_wtquic_conn_*`) over the wtquic core. Not itself a transport backend — a session's actual backend is chosen underneath it — so it is deliberately **not** a backend enum value: bare `wtquic` names no upstream transport. |
 | **wtquic-network** | WebTransport over Apple's **Network.framework** (wtquic's `network` component). The managed facade is `<moq/wtquic_network_managed.h>` / `moq_wtquic_network_managed_*`; selected via `MOQ_TRANSPORT_BACKEND_WTQUIC_NETWORK` (Swift `.wtquicNetwork`). |
-| **wtquic-msquic** | WebTransport over **MsQuic** (wtquic's `msquic` component). The managed facade is `<moq/wtquic_msquic_managed.h>` / `moq_wtquic_msquic_managed_*` (target `moq::adapter-wtquic-msquic-managed`, package `libmoq-wtquic-msquic-managed`, build option `MOQ_BUILD_WTQUIC_MSQUIC_MANAGED`); selected via the service backend enum `MOQ_TRANSPORT_BACKEND_WTQUIC_MSQUIC`, where the service endpoint uses it as a client; the facade also accepts connections as a server (the relay's WebTransport listener uses it that way). Cross-platform wherever wtquic's MsQuic component builds; full multi-version WT-Protocol negotiation. Distinct from **msquic** (direct raw QUIC, no WebTransport) and **wtquic-network** (WebTransport over Network.framework). |
+| **wtquic-msquic** | WebTransport over **MsQuic** (wtquic's `msquic` component). The managed facade is `<moq/wtquic_msquic_managed.h>` / `moq_wtquic_msquic_managed_*` (target `moq::adapter-wtquic-msquic-managed`, package `libmoq5-wtquic-msquic-managed`, build option `MOQ_BUILD_WTQUIC_MSQUIC_MANAGED`); selected via the service backend enum `MOQ_TRANSPORT_BACKEND_WTQUIC_MSQUIC`, where the service endpoint uses it as a client; the facade also accepts connections as a server (the relay's WebTransport listener uses it that way). Cross-platform wherever wtquic's MsQuic component builds; full multi-version WT-Protocol negotiation. Distinct from **msquic** (direct raw QUIC, no WebTransport) and **wtquic-network** (WebTransport over Network.framework). |
 
 The selectors above are the committed C backend enum
 (`MOQ_TRANSPORT_BACKEND_*` in `<moq/endpoint.h>`); there is no committed CLI
@@ -111,14 +111,14 @@ actionable message.
 Build tree: link `moq::adapter-wtquic`. Installed:
 
 ```cmake
-find_package(libmoq REQUIRED COMPONENTS adapter-wtquic)
+find_package(libmoq5 REQUIRED COMPONENTS adapter-wtquic)
 target_link_libraries(app PRIVATE moq::adapter-wtquic)
 ```
 
 The installed component re-finds the wtquic package (the backend-neutral
 core, `find_dependency(wtquic CONFIG)` — no backend component forced)
 through normal CMake package search, so wtquic's install prefix must be on
-`CMAKE_PREFIX_PATH` for consumers too. A `libmoq-wtquic.pc` is installed for
+`CMAKE_PREFIX_PATH` for consumers too. A `libmoq5-wtquic.pc` is installed for
 pkg-config consumers; it expresses the transport dependency as
 `Requires: wtquic` (the core) and therefore needs wtquic's `pkgconfig`
 directory on `PKG_CONFIG_PATH`; a consumer that drives a real transport also
@@ -190,8 +190,8 @@ cmake --build build-wtquic
 
 `MOQ_BUILD_WTQUIC_NETWORK_MANAGED` requires `MOQ_BUILD_ADAPTER_WTQUIC`. Consume
 `moq::adapter-wtquic-network-managed` (build tree) or
-`find_package(libmoq COMPONENTS adapter-wtquic-network-managed)`; a
-`libmoq-wtquic-network-managed.pc` is installed for pkg-config. `test_wtquic_network_managed`
+`find_package(libmoq5 COMPONENTS adapter-wtquic-network-managed)`; a
+`libmoq5-wtquic-network-managed.pc` is installed for pkg-config. `test_wtquic_network_managed`
 (labelled `wtquic`) now tests synchronous policy rejection, malformed config
 precedence, zero allocator/callback effects and repeated-call ownership without
 a server or certificates. `test_wtquic_network_managed_internal` remains a
@@ -238,8 +238,8 @@ cmake --build build-wtquic
 ```
 
 Consume `moq::adapter-wtquic-msquic-managed` (build tree) or
-`find_package(libmoq COMPONENTS adapter-wtquic-msquic-managed)`; a
-`libmoq-wtquic-msquic-managed.pc` is installed for pkg-config (its wtquic-msquic
+`find_package(libmoq5 COMPONENTS adapter-wtquic-msquic-managed)`; a
+`libmoq5-wtquic-msquic-managed.pc` is installed for pkg-config (its wtquic-msquic
 dependency supplies the MsQuic **link** metadata). The runtime search policy for
 MsQuic and for a custom or relocated prefix is deployment-owned: loader
 configuration, the process environment, or an intentional installed RPATH,
@@ -269,7 +269,7 @@ outbound drain, a refusal, and a reset-recover cycle
 (`MOQ_WTQUIC_STRESS_LOOPS=<n>` extends it for manual soaks);
 `wtquic_public_compile` / `_cxx` pin the standalone header;
 `wtquic_install_consumer` and `wtquic_adapter_consumer` build the
-`find_package(libmoq COMPONENTS adapter-wtquic)` consumer against a
+`find_package(libmoq5 COMPONENTS adapter-wtquic)` consumer against a
 scratch install prefix and the build tree respectively. The localhost
 tests are labelled `network`.
 

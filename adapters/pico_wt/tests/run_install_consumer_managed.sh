@@ -6,7 +6,7 @@
 # BUILD_HTTP picoquic and libmoq to a temp prefix, then build the managed
 # consumer project against THAT prefix — not the build tree — including
 # only <moq/pico_wt_managed.h> and linking only
-# moq::adapter-pico-wt-managed via find_package(libmoq COMPONENTS
+# moq::adapter-pico-wt-managed via find_package(libmoq5 COMPONENTS
 # adapter-pico-wt-managed).
 #
 # Args:

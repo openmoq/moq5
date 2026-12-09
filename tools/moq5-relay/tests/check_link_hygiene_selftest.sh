@@ -76,21 +76,21 @@ mk() {   # <dir> <generator> <command line>
 }
 
 mk plain "Unix Makefiles" \
-   '/usr/bin/cc main.c.o -o moq5-relay /tmp/core/libmoq-core.a /tmp/core/libmoq-core.a'
+   '/usr/bin/cc main.c.o -o moq5-relay /tmp/core/libmoq5-core.a /tmp/core/libmoq5-core.a'
 expect_fail "plain duplicate" "$work/plain" "links a duplicated archive"
 
 # The reviewed gap: the same duplicate with the paths quoted, as CMake writes
 # them when a path contains a space.
 mk quoted "Unix Makefiles" \
-   '/usr/bin/cc main.c.o -o moq5-relay "/tmp/core space/libmoq-core.a" "/tmp/core space/libmoq-core.a"'
+   '/usr/bin/cc main.c.o -o moq5-relay "/tmp/core space/libmoq5-core.a" "/tmp/core space/libmoq5-core.a"'
 expect_fail "quoted duplicate" "$work/quoted" "links a duplicated archive"
 
 mk quoted_ok "Unix Makefiles" \
-   '/usr/bin/cc main.c.o -o moq5-relay "/tmp/core space/libmoq-core.a" "/tmp/core space/libmoq-relay-core.a"'
+   '/usr/bin/cc main.c.o -o moq5-relay "/tmp/core space/libmoq5-core.a" "/tmp/core space/libmoq5-relay-core.a"'
 expect_pass "quoted non-duplicate control" "$work/quoted_ok"
 
 mk unparsable "Unix Makefiles" \
-   '/usr/bin/cc main.c.o -o moq5-relay "/tmp/core space/libmoq-core.a'
+   '/usr/bin/cc main.c.o -o moq5-relay "/tmp/core space/libmoq5-core.a'
 expect_fail "unterminated quote" "$work/unparsable" "could not be parsed"
 
 mk response "Unix Makefiles" \
@@ -111,7 +111,7 @@ mk noarchive "Unix Makefiles" '/usr/bin/cc main.c.o -o moq5-relay -lm'
 expect_pass "archive-free command" "$work/noarchive"
 
 mk unreadable "Unix Makefiles" \
-   '/usr/bin/cc main.c.o -o moq5-relay /tmp/libmoq-core.a /tmp/libmoq-core.a'
+   '/usr/bin/cc main.c.o -o moq5-relay /tmp/libmoq5-core.a /tmp/libmoq5-core.a'
 chmod 000 "$work/unreadable/tools/moq5-relay/CMakeFiles/moq5-relay.dir/link.txt"
 if [ "$(id -u)" = "0" ]; then
     echo "NOTE: running as root; the unreadable-input case did NOT run"
@@ -120,7 +120,7 @@ else
 fi
 
 mk unknown_gen "Green Hills MULTI" \
-   '/usr/bin/cc main.c.o -o moq5-relay /tmp/core/libmoq-core.a'
+   '/usr/bin/cc main.c.o -o moq5-relay /tmp/core/libmoq5-core.a'
 expect_fail "unsupported generator" "$work/unknown_gen" "unsupported generator"
 
 mkdir -p "$work/nocache/tools/moq5-relay"
@@ -161,8 +161,8 @@ EOF
     } > "$d/CMakeCache.txt"
 }
 
-clean_cmd='/usr/bin/cc main.c.o -o tools/moq5-relay/moq5-relay /tmp/libmoq-core.a'
-dup_cmd='/usr/bin/cc main.c.o -o tools/moq5-relay/moq5-relay /tmp/libmoq-core.a /tmp/libmoq-core.a'
+clean_cmd='/usr/bin/cc main.c.o -o tools/moq5-relay/moq5-relay /tmp/libmoq5-core.a'
+dup_cmd='/usr/bin/cc main.c.o -o tools/moq5-relay/moq5-relay /tmp/libmoq5-core.a /tmp/libmoq5-core.a'
 
 mkninja ninja_targets_fail 1 0 "$clean_cmd"
 expect_fail "ninja -t targets exits nonzero" "$work/ninja_targets_fail" \

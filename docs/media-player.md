@@ -1,6 +1,6 @@
 # Media player
 
-`moq_media_player` (`<moq/media_player.h>`, in `libmoq-service` when the
+`moq_media_player` (`<moq/media_player.h>`, in `libmoq5-service` when the
 playback engine is built) turns a namespace into decode-order media for an
 application's own decoders. It composes the media receiver (catalog,
 subscriptions, the object queue and its stream-terminal lane) with the
@@ -233,7 +233,7 @@ access units, and for packagings the player refuses.
 player: no thread, no scheduling, no state of its own, and every C contract
 above still holds -- one thread at a time, `now_us` on your monotonic clock.
 It is opt-in and not part of `<moq/moq.hpp>`: link `moq::service` next to
-`moq::cpp` (`find_package(libmoq REQUIRED COMPONENTS service)`), so a
+`moq::cpp` (`find_package(libmoq5 REQUIRED COMPONENTS service)`), so a
 core-only C++ consumer never takes on the service tier.
 
 - `moq::media_player::create(receiver_cfg, cfg)` owns its receiver;

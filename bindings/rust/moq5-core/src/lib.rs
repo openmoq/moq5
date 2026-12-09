@@ -26,7 +26,7 @@
 //! # Linking
 //!
 //! `moq5-sys` finds the installed SDK through pkg-config: with only this
-//! crate in the graph it probes `libmoq-core` and links the core library
+//! crate in the graph it probes `libmoq5-core` and links the core library
 //! alone. See its documentation for `MOQ_PREFIX` and the tier features.
 
 pub use moq5_sys as sys;

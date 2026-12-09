@@ -1,5 +1,5 @@
 /*
- * Installed-consumer smoke: find_package(libmoq COMPONENTS
+ * Installed-consumer smoke: find_package(libmoq5 COMPONENTS
  * adapter-wtquic) must resolve moq::adapter-wtquic AND its transitive
  * wtquic dependency (the imported target links wtq::msquic). The
  * references below force real symbol resolution against the installed

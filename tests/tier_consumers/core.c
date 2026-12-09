@@ -1,5 +1,5 @@
 /* A program that needs only the protocol core. Built as C and as C++ from
- * `pkg-config --cflags --libs libmoq-core`. Silent on success. */
+ * `pkg-config --cflags --libs libmoq5-core`. Silent on success. */
 #include <stdio.h>
 
 #include <moq/session.h>

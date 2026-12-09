@@ -6,16 +6,16 @@
 #
 # The transitive dependency on wtquic's msquic backend is expressed
 # through pkg-config (Requires: wtquic-msquic), so its install prefix must
-# be on PKG_CONFIG_PATH. CMake (find_package(libmoq COMPONENTS
+# be on PKG_CONFIG_PATH. CMake (find_package(libmoq5 COMPONENTS
 # adapter-wtquic-msquic-managed)) is the fully supported consumer path.
 prefix=${pcfiledir}/@LIBMOQ_WTQUIC_PC_UP@
 libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 moq_version_string=@MOQ_VERSION_FULL@
 
-Name: libmoq-wtquic-msquic-managed
+Name: libmoq5-wtquic-msquic-managed
 Description: Managed MoQ facade over wtquic MsQuic
 Version: @PROJECT_VERSION@
 Requires: wtquic-msquic
-Libs: -L${libdir} -lmoq-adapter-wtquic-msquic-managed -lmoq-adapter-wtquic -lmoq-core
+Libs: -L${libdir} -lmoq5-adapter-wtquic-msquic-managed -lmoq5-adapter-wtquic -lmoq5-core
 Cflags: -I${includedir}

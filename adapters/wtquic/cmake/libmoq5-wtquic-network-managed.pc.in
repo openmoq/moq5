@@ -6,9 +6,9 @@
 # from CMAKE_INSTALL_LIBDIR depth.
 #
 # The transitive dependencies are expressed through pkg-config
-# (Requires: libmoq-wtquic wtquic-network), so both install prefixes
+# (Requires: libmoq5-wtquic wtquic-network), so both install prefixes
 # must be on PKG_CONFIG_PATH; wtquic-network.pc carries the Apple
-# framework link flags. CMake (find_package(libmoq COMPONENTS
+# framework link flags. CMake (find_package(libmoq5 COMPONENTS
 # adapter-wtquic-network-managed)) is the fully supported consumer
 # path.
 prefix=${pcfiledir}/@LIBMOQ_WTQUIC_PC_UP@
@@ -16,9 +16,9 @@ libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 moq_version_string=@MOQ_VERSION_FULL@
 
-Name: libmoq-wtquic-network-managed
+Name: libmoq5-wtquic-network-managed
 Description: Managed MoQ client over wtquic Network.framework
 Version: @PROJECT_VERSION@
 Requires: wtquic-network
-Libs: -L${libdir} -lmoq-adapter-wtquic-network-managed -lmoq-adapter-wtquic -lmoq-core
+Libs: -L${libdir} -lmoq5-adapter-wtquic-network-managed -lmoq5-adapter-wtquic -lmoq5-core
 Cflags: -I${includedir}

@@ -3,7 +3,7 @@ project(moq_player_consumer_test LANGUAGES C CXX)
 
 # A C++ player consumer of an installed (or build-tree) SDK: public targets
 # only -- moq::cpp for the binding, moq::service for the player it wraps.
-find_package(libmoq REQUIRED COMPONENTS service)
+find_package(libmoq5 REQUIRED COMPONENTS service)
 
 add_executable(moq_player_consumer_test main.cpp)
 target_compile_features(moq_player_consumer_test PRIVATE cxx_std_20)

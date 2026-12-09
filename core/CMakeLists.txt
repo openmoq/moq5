@@ -59,13 +59,13 @@ target_compile_features(moq-core PUBLIC c_std_11)
 
 set_target_properties(moq-core PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-core
+    OUTPUT_NAME moq5-core
     EXPORT_NAME core
 )
 
 moq_set_library_version(moq-core)
 install(TARGETS moq-core
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -75,7 +75,7 @@ install(DIRECTORY include/moq
     FILES_MATCHING PATTERN "*.h"
     PATTERN "transport_bridge.h" EXCLUDE)
 
-moq_install_tier_pc(libmoq-core "Sans-I/O MoQ protocol core" "" "-lmoq-core")
+moq_install_tier_pc(libmoq5-core "Sans-I/O MoQ protocol core" "" "-lmoq5-core")
 
 target_compile_definitions(moq-core PRIVATE MOQ_BUILDING)
 if(NOT BUILD_SHARED_LIBS)

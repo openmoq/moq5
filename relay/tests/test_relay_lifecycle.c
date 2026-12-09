@@ -1006,7 +1006,7 @@ lc_op_close_reconnect(lc_t *lc)
  * count, per-kind counts, route epoch, exercised proofs, gauges). Verified
  * empirically: seed 0x11fec0de diverges in exactly that record with equal
  * counts. MOQ_LIFECYCLE_STRICT_HASH=1 stays an OPT-IN diagnostic, meaningful
- * only on local/address-stable runs; deterministic session tags (a libmoq-core
+ * only on local/address-stable runs; deterministic session tags (a libmoq5-core
  * cfg/API change) are an optional future item, needed only for byte-exact golden
  * trace corpora — deliberately NOT the default. */
 #define LC_TRACE_KINDS 64

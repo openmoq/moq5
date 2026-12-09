@@ -1,7 +1,7 @@
 # check_bridge_symbols.cmake — pin the transport_bridge exported adapter ABI.
 #
 # moq_transport_bridge_* symbols are private exported ABI for adapter
-# libraries: the shared libmoq-core exports them so separately-built adapter
+# libraries: the shared libmoq5-core exports them so separately-built adapter
 # DSOs can link them, but the header (moq/transport_bridge.h) is intentionally
 # NOT installed and this is NOT a stable third-party/application ABI.
 #
@@ -12,7 +12,7 @@
 # removing an adapter-ABI symbol is a deliberate change that must update the
 # BASE_SYMBOLS list below.
 #
-# Usage: cmake -DDYLIB=<path-to-libmoq-core.so/.dylib>
+# Usage: cmake -DDYLIB=<path-to-libmoq5-core.so/.dylib>
 #              -P check_bridge_symbols.cmake
 
 if(NOT DYLIB)

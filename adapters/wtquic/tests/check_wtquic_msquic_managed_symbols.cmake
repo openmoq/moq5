@@ -11,7 +11,7 @@
 #     a static archive its WTQ_API functions would otherwise be re-exported
 #     from this library as an accidental second home for wtquic's API.
 #
-# Usage: cmake -DLIB=<path-to-libmoq-adapter-wtquic-msquic-managed.{a,dylib,so}>
+# Usage: cmake -DLIB=<path-to-libmoq5-adapter-wtquic-msquic-managed.{a,dylib,so}>
 #              -P check_wtquic_msquic_managed_symbols.cmake
 
 if(NOT LIB)

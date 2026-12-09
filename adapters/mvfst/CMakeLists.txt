@@ -74,7 +74,7 @@ target_compile_features(moq-adapter-mvfst PUBLIC cxx_std_17)
 
 set_target_properties(moq-adapter-mvfst PROPERTIES
     CXX_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-adapter-mvfst
+    OUTPUT_NAME moq5-adapter-mvfst
     EXPORT_NAME adapter-mvfst
 )
 
@@ -85,7 +85,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
         -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror> -Wno-unused-parameter)
 endif()
 
-# -- Install (separate from core libmoqTargets) ---------------------
+# -- Install (separate from core libmoq5Targets) ---------------------
 
 install(DIRECTORY include/moq
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
@@ -96,11 +96,11 @@ install(DIRECTORY include/moq
 if(MOQ_BUILD_PACKAGE_EXPORTS)
     install(FILES cmake/FindSodium.cmake
                   cmake/MoqMvfstBoostIcu.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq)
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5)
 endif()
 
 # Optional component, separate from the core export set.
-moq_export_component(moq-adapter-mvfst adapter-mvfst libmoqAdapterMvfstTargets)
+moq_export_component(moq-adapter-mvfst adapter-mvfst libmoq5AdapterMvfstTargets)
 
 # -- Smoke tests ----------------------------------------------------
 
@@ -420,7 +420,7 @@ if(MOQ_BUILD_TESTS)
         "execute_process(COMMAND \${CMAKE_COMMAND}\n"
         "    -S \"${_c_consumer_src}\"\n"
         "    -B \"${_c_consumer_bin}\"\n"
-        "    \"-Dlibmoq_DIR=${PROJECT_BINARY_DIR}\"\n"
+        "    \"-Dlibmoq5_DIR=${PROJECT_BINARY_DIR}\"\n"
         "    -C \"${_consumer_cache}\"\n"
         "    -G \"${CMAKE_GENERATOR}\"\n"
         "    RESULT_VARIABLE rc)\n"
@@ -460,7 +460,7 @@ if(MOQ_BUILD_TESTS)
         "execute_process(COMMAND \${CMAKE_COMMAND}\n"
         "    -S \"${_c_consumer_src}\"\n"
         "    -B \"${_install_c_bin}\"\n"
-        "    \"-Dlibmoq_DIR=${_install_prefix}/${CMAKE_INSTALL_LIBDIR}/cmake/libmoq\"\n"
+        "    \"-Dlibmoq5_DIR=${_install_prefix}/${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5\"\n"
         "    -C \"${_consumer_cache}\"\n"
         "    -G \"${CMAKE_GENERATOR}\"\n"
         "    RESULT_VARIABLE rc)\n"
@@ -474,7 +474,7 @@ if(MOQ_BUILD_TESTS)
         "execute_process(COMMAND \${CMAKE_COMMAND}\n"
         "    -S \"${_cxx_consumer_src}\"\n"
         "    -B \"${_install_cxx_bin}\"\n"
-        "    \"-Dlibmoq_DIR=${_install_prefix}/${CMAKE_INSTALL_LIBDIR}/cmake/libmoq\"\n"
+        "    \"-Dlibmoq5_DIR=${_install_prefix}/${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5\"\n"
         "    -C \"${_consumer_cache}\"\n"
         "    -G \"${CMAKE_GENERATOR}\"\n"
         "    RESULT_VARIABLE rc)\n"

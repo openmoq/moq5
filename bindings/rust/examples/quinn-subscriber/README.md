@@ -58,7 +58,7 @@ held kept 0 refused 0 owed 0
 
 It is a workspace of its own, so its dependencies never reach the binding
 crates' lock file. It needs what `moq5-core` needs: an installed libmoq SDK
-with `libmoq-core.pc` (`MOQ_PREFIX=<prefix>`) and libclang for bindgen. See
+with `libmoq5-core.pc` (`MOQ_PREFIX=<prefix>`) and libclang for bindgen. See
 [`moq5-sys`](../../moq5-sys).
 
 ```

@@ -43,8 +43,8 @@
  * session; the managed facade in <moq/pico_wt_managed.h> does.
  *
  * EXPERIMENTAL: installed as component adapter-pico-wt. Consume via
- * CMake (find_package(libmoq COMPONENTS adapter-pico-wt)) or pkg-config
- * (libmoq-pico-wt). The connection handle is opaque; the struct layout
+ * CMake (find_package(libmoq5 COMPONENTS adapter-pico-wt)) or pkg-config
+ * (libmoq5-pico-wt). The connection handle is opaque; the struct layout
  * behind moq_pico_wt_conn_t lives in pico_wt_adapter.h, which is
  * internal and NOT installed.
  */

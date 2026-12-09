@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(moq_simple_relay C)
-    find_package(libmoq CONFIG REQUIRED COMPONENTS relay adapter-msquic-managed)
+    find_package(libmoq5 CONFIG REQUIRED COMPONENTS relay adapter-msquic-managed)
 endif()
 if(NOT UNIX)
     message(FATAL_ERROR "The simple relay example requires POSIX signal handling")

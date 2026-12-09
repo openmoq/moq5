@@ -90,7 +90,7 @@
 //!
 //! # Linking
 //!
-//! `moq5-sys` finds the installed SDK through pkg-config (`libmoq-service`);
+//! `moq5-sys` finds the installed SDK through pkg-config (`libmoq5-service`);
 //! see its documentation for `MOQ_PREFIX`, the tier features and the
 //! supported SDK builds.
 

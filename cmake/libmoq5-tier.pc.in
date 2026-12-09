@@ -1,6 +1,6 @@
 # One tier of the SDK. The three paths come from moq_tier_pc_paths(): with a
 # relative library directory the prefix is derived from this file's location
-# (<prefix>/<libdir>/pkgconfig), as in libmoq.pc, and the package moves with
+# (<prefix>/<libdir>/pkgconfig), as in libmoq5.pc, and the package moves with
 # its directory; an absolute library or include directory is named as it is.
 # Version: is numeric (MAJOR.MINOR.PATCH), so version ranges hold during -rc
 # and -dev; moq_version_string is the full version, pre-release included.

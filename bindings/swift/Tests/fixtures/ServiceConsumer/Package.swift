@@ -2,7 +2,7 @@
 
 // POSITIVE fixture: a cold consumer importing ONLY MoQService. This package
 // must BUILD (the packaging smoke); it is never run. Driven by the gated CI
-// lane with MOQ_SERVICE=1 and an installed libmoq-service prefix.
+// lane with MOQ_SERVICE=1 and an installed libmoq5-service prefix.
 import PackageDescription
 
 let package = Package(

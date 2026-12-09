@@ -27,7 +27,7 @@ Or build this directory independently against an installed SDK:
 
 ```sh
 cmake -S examples/relay/simple-relay -B build/simple-consumer \
-    -Dlibmoq_DIR=/path/to/prefix/lib/cmake/libmoq \
+    -Dlibmoq5_DIR=/path/to/prefix/lib/cmake/libmoq5 \
     -Dmsquic_DIR=/path/to/msquic/cmake -DMOQ_WARNINGS_AS_ERRORS=ON
 cmake --build build/simple-consumer
 ```

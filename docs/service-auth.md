@@ -2,7 +2,7 @@
 
 Media senders and receivers can attach opaque credentials to resource requests
 without using the session or transport APIs. Include `<moq/media_auth.h>` and
-link `moq::service` (or `libmoq-service.pc`). The library does not issue tokens,
+link `moq::service` (or `libmoq5-service.pc`). The library does not issue tokens,
 parse CAT claims, or verify application credentials.
 
 ## Endpoint and resource credentials

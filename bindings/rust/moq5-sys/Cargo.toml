@@ -9,23 +9,23 @@ repository = "https://github.com/openmoq/moq5"
 readme = "README.md"
 keywords = ["moq", "media-over-quic", "ffi", "bindings"]
 categories = ["external-ffi-bindings", "multimedia"]
-links = "moq"
+links = "moq5"
 build = "build.rs"
 publish = false
 
 [features]
 # Tiers, additive: with none, the core (the session and the publisher and
-# subscriber facades) through libmoq-core.pc. Cargo unifies them across a
+# subscriber facades) through libmoq5-core.pc. Cargo unifies them across a
 # graph, and the build script binds and links their union from one
 # installed SDK. A tier the SDK lacks fails the build with the remedy.
-# The simulator (sim.h, libmoq-sim.pc; MOQ_BUILD_SIM=ON).
+# The simulator (sim.h, libmoq5-sim.pc; MOQ_BUILD_SIM=ON).
 sim = []
-# The media parsers: LOC, CMAF, media object and MSF (libmoq-media.pc).
+# The media parsers: LOC, CMAF, media object and MSF (libmoq5-media.pc).
 media = []
-# The LOCMAF encoder and decoder (locmaf.h, libmoq-locmaf.pc; an SDK built
+# The LOCMAF encoder and decoder (locmaf.h, libmoq5-locmaf.pc; an SDK built
 # with MOQ_BUILD_LOCMAF=ON), over the media tier's CMAF records.
 locmaf = ["media"]
-# The managed endpoint, media sender and media receiver (libmoq-service.pc,
+# The managed endpoint, media sender and media receiver (libmoq5-service.pc,
 # whose closure brings the core and the media libraries).
 service = ["media"]
 # The media player (media_player.h), which an SDK carries only when built

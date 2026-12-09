@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(locmaf_consumer LANGUAGES C CXX)
-find_package(libmoq CONFIG REQUIRED)
+find_package(libmoq5 CONFIG REQUIRED)
 foreach(lang c cpp)
     add_executable(consumer_${lang} main.${lang})
     target_link_libraries(consumer_${lang} PRIVATE moq::locmaf)

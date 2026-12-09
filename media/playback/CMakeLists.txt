@@ -15,13 +15,13 @@ target_compile_features(moq-playback PUBLIC c_std_11)
 
 set_target_properties(moq-playback PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-playback
+    OUTPUT_NAME moq5-playback
     EXPORT_NAME playback
 )
 
 moq_set_library_version(moq-playback)
 install(TARGETS moq-playback
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

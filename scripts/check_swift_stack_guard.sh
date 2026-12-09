@@ -7,15 +7,15 @@
 # link FAILS with that duplicate symbol -- any other outcome (a successful
 # link, or a different failure) is an error.
 #
-# Requires: MOQ_SERVICE prerequisites (an installed libmoq-service prefix on
+# Requires: MOQ_SERVICE prerequisites (an installed libmoq5-service prefix on
 # PKG_CONFIG_PATH).
 set -u
 
 cd "$(dirname "$0")/.." || exit 2
 fixture=bindings/swift/Tests/fixtures/DualStackConsumer
 
-if [ -z "${PKG_CONFIG_PATH:-}" ] || ! pkg-config --exists libmoq-service; then
-    echo "SKIP-FAIL: libmoq-service not resolvable via PKG_CONFIG_PATH" >&2
+if [ -z "${PKG_CONFIG_PATH:-}" ] || ! pkg-config --exists libmoq5-service; then
+    echo "SKIP-FAIL: libmoq5-service not resolvable via PKG_CONFIG_PATH" >&2
     exit 2
 fi
 

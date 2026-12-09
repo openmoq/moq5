@@ -152,10 +152,10 @@ ptls_suppliers_ok() {
     [ "$_psn" -ge 1 ] || { _psbad="the header parser gave no verdict for $2"; return 1; }
     return 0
 }
-MOQ_ARCHIVES="libmoq-core.a libmoq-service.a libmoq-msf.a libmoq-media-object.a \
-libmoq-loc.a libmoq-cmaf.a libmoq-adapter-picoquic.a \
-libmoq-adapter-picoquic-threaded.a libmoq-adapter-pico-wt.a \
-libmoq-adapter-pico-wt-managed.a libmoq-codec-signaling.a"
+MOQ_ARCHIVES="libmoq5-core.a libmoq5-service.a libmoq5-msf.a libmoq5-media-object.a \
+libmoq5-loc.a libmoq5-cmaf.a libmoq5-adapter-picoquic.a \
+libmoq5-adapter-picoquic-threaded.a libmoq5-adapter-pico-wt.a \
+libmoq5-adapter-pico-wt-managed.a libmoq5-codec-signaling.a"
 # codec-signaling is REQUIRED: the JNI codec rows call moq_codec_init_data_build
 # and moq_codec_string_format (and their cfg initializers), and the archive
 # PUBLIC-links only core (media/codec_signaling/CMakeLists.txt), so it adds no
@@ -165,7 +165,7 @@ libmoq-adapter-pico-wt-managed.a libmoq-codec-signaling.a"
 # contribution from it is rejected by name as well as by the exact-path
 # allowlist below: moq-playback (MOQ_BUILD_PLAYBACK, default OFF) is a media
 # library the Android product does not ship.
-FORBIDDEN_ARCHIVES="libmoq-playback.a"
+FORBIDDEN_ARCHIVES="libmoq5-playback.a"
 WANT_EXPORT=JNI_OnLoad
 # The product DT_NEEDED authority, fixed for both ABIs. It was
 # DERIVED from the first real product link, read with the pinned NDK

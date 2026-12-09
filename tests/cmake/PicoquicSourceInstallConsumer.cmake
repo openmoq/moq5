@@ -53,7 +53,7 @@ execute_process(
         -C "${MOQ_CONSUMER_CONTEXT}"
         -S "${consumer_src}" -B "${consumer_build}"
         "-DCMAKE_PREFIX_PATH=${prefix}"
-        "-Dlibmoq_DIR=${prefix}/${MOQ_LIBDIR}/cmake/libmoq"
+        "-Dlibmoq5_DIR=${prefix}/${MOQ_LIBDIR}/cmake/libmoq5"
         "-DMOQ_CONSUMER_PREFIX=${prefix}"
         "-DMOQ_CONSUMER_COMPONENT=${MOQ_CONSUMER_COMPONENT}"
         "-DMOQ_PICOQUIC_SOURCE_DIR=${MOQ_PICOQUIC_SOURCE_DIR}"

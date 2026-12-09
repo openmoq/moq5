@@ -50,7 +50,7 @@
  *   is_fatal/fatal_code are safe from any thread (atomic reads).
  *
  * Packaging: installed as CMake component adapter-mvfst —
- *     find_package(libmoq COMPONENTS adapter-mvfst)
+ *     find_package(libmoq5 COMPONENTS adapter-mvfst)
  *     target_link_libraries(app PRIVATE moq::adapter-mvfst)
  *   Requires a C++ compiler and a discoverable mvfst CONFIG package.
  *   CMake-only by design: there is NO pkg-config (.pc) for mvfst, because

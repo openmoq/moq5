@@ -48,17 +48,17 @@ expect absent_exe "$(pc_find_exe "$work/bld" app Release)" ""
 
 # prefix verification
 mkdir -p "$work/prefix/lib" "$work/foreign/lib"
-touch "$work/prefix/lib/libmoq-core.a" "$work/foreign/lib/libmoq-core.a"
+touch "$work/prefix/lib/libmoq5-core.a" "$work/foreign/lib/libmoq5-core.a"
 ln -s "$work/prefix" "$work/linked-prefix"
-expect inside "$(pc_under_prefix "$work/prefix/lib/libmoq-core.a" "$work/prefix" && echo yes || echo no)" yes
-expect foreign "$(pc_under_prefix "$work/foreign/lib/libmoq-core.a" "$work/prefix" && echo yes || echo no)" no
-expect via_symlink "$(pc_under_prefix "$work/linked-prefix/lib/libmoq-core.a" "$work/prefix" && echo yes || echo no)" yes
+expect inside "$(pc_under_prefix "$work/prefix/lib/libmoq5-core.a" "$work/prefix" && echo yes || echo no)" yes
+expect foreign "$(pc_under_prefix "$work/foreign/lib/libmoq5-core.a" "$work/prefix" && echo yes || echo no)" no
+expect via_symlink "$(pc_under_prefix "$work/linked-prefix/lib/libmoq5-core.a" "$work/prefix" && echo yes || echo no)" yes
 expect missing "$(pc_under_prefix "$work/prefix/lib/nope.a" "$work/prefix" && echo yes || echo no)" no
 # library-FILE symlinks: the final component and any chain are resolved
-ln -s "$work/foreign/lib/libmoq-core.a" "$work/prefix/lib/escaping.a"
+ln -s "$work/foreign/lib/libmoq5-core.a" "$work/prefix/lib/escaping.a"
 expect escaping_file_symlink \
     "$(pc_under_prefix "$work/prefix/lib/escaping.a" "$work/prefix" && echo yes || echo no)" no
-ln -s libmoq-core.a "$work/prefix/lib/relative.a"
+ln -s libmoq5-core.a "$work/prefix/lib/relative.a"
 expect relative_in_prefix_symlink \
     "$(pc_under_prefix "$work/prefix/lib/relative.a" "$work/prefix" && echo yes || echo no)" yes
 ln -s escaping.a "$work/prefix/lib/chain.a"

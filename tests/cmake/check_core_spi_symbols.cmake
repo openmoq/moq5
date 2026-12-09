@@ -1,7 +1,7 @@
 # check_core_spi_symbols.cmake — pin the core's private same-build SPI exports.
 #
 # moq_core_internal_* symbols (core/src/spi/core_spi.h) are exported from the
-# shared libmoq-core only so relay/service/simulator libraries built with that core can call
+# shared libmoq5-core only so relay/service/simulator libraries built with that core can call
 # them. They are a private same-build ABI: the header is NOT installed and this
 # is NOT a stable third-party/application ABI.
 #

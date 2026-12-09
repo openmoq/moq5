@@ -50,7 +50,7 @@ else()
     set(MOQ_SOVERSION "${v_MAJOR}")
 endif()
 
-set(library_prefix "libmoq-")
+set(library_prefix "libmoq5-")
 # Upstream PicoQUIC libraries staged beside ours under their own names.
 set(staged_re "^lib(picoquic-core|picohttp-core|picoquic-log)[.]")
 

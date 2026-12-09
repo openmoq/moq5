@@ -20,7 +20,7 @@
  * transport library.
  *
  * Packaging: installed as CMake component adapter-proxygen-wt
- *   (find_package(libmoq COMPONENTS adapter-proxygen-wt); link
+ *   (find_package(libmoq5 COMPONENTS adapter-proxygen-wt); link
  *   moq::adapter-proxygen-wt). CMake-only — no pkg-config (proxygen/folly
  *   are CMake-native; same posture as the mvfst adapter). Consuming this
  *   header pulls in proxygen + folly headers, which is expected for the

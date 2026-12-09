@@ -37,16 +37,16 @@ install(TARGETS dependency marker install_marker no_soname EXPORT ProbeTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 export(EXPORT ProbeTargets NAMESPACE probe:: FILE "${CMAKE_BINARY_DIR}/NativeTargets.cmake")
 install(EXPORT ProbeTargets NAMESPACE probe:: FILE NativeTargets.cmake
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/libmoq")
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5")
 set(components service adapter-picoquic adapter-picoquic-threaded adapter-pico-wt
     adapter-pico-wt-managed adapter-wtquic adapter-wtquic-network-managed
     adapter-wtquic-msquic-managed adapter-msquic adapter-mvfst
     adapter-proxygen-wt adapter-proxygen-wt-managed)
-set(modules libmoqServiceTargets libmoqAdapterTargets libmoqAdapterThreadedTargets
-    libmoqPicoWtAdapterTargets libmoqPicoWtManagedTargets libmoqWtquicAdapterTargets
-    libmoqWtquicNetworkManagedTargets libmoqWtquicMsquicManagedTargets
-    libmoqMsquicAdapterTargets libmoqAdapterMvfstTargets
-    libmoqAdapterProxygenWtTargets libmoqAdapterProxygenWtManagedTargets)
+set(modules libmoq5ServiceTargets libmoq5AdapterTargets libmoq5AdapterThreadedTargets
+    libmoq5PicoWtAdapterTargets libmoq5PicoWtManagedTargets libmoq5WtquicAdapterTargets
+    libmoq5WtquicNetworkManagedTargets libmoq5WtquicMsquicManagedTargets
+    libmoq5MsquicAdapterTargets libmoq5AdapterMvfstTargets
+    libmoq5AdapterProxygenWtTargets libmoq5AdapterProxygenWtManagedTargets)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/link-search")
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link-search/"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/probe-search")
@@ -131,8 +131,8 @@ add_library(moq-adapter-msquic-managed INTERFACE)
 add_library(moq::adapter-msquic-managed ALIAS moq-adapter-msquic-managed)
 add_library(moq::adapter-msquic ALIAS moq-adapter-msquic)
 target_link_libraries(moq-adapter-msquic-managed INTERFACE moq::adapter-msquic)
-moq_export_component(moq-adapter-msquic-managed adapter-msquic-managed libmoqMsquicManagedTargets)
-string(APPEND config "include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoqMsquicManagedTargets.cmake\")\n")
+moq_export_component(moq-adapter-msquic-managed adapter-msquic-managed libmoq5MsquicManagedTargets)
+string(APPEND config "include(\"\${CMAKE_CURRENT_LIST_DIR}/libmoq5MsquicManagedTargets.cmake\")\n")
 string(APPEND header "#ifdef __cplusplus\n}\n#endif\n")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/include/probe.h" "${header}")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/probe.h" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
@@ -142,7 +142,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp" "#include \"main.c\"\n")
 file(WRITE "${CMAKE_BINARY_DIR}/component_testConfig.cmake" "${config}")
 file(WRITE "${CMAKE_BINARY_DIR}/component_testConfig-install.cmake" "${config}")
 install(FILES "${CMAKE_BINARY_DIR}/component_testConfig-install.cmake"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/libmoq" RENAME component_testConfig.cmake)
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5" RENAME component_testConfig.cmake)
 file(WRITE "${CMAKE_BINARY_DIR}/interface-expectations.cmake" "${interface_expectations}")
 string(APPEND metadata "set(targets [==[${targets}]==])\n")
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/expected-$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,NOCONFIG>.cmake"

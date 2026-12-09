@@ -4,7 +4,7 @@
  * Consumes the adapter exactly as a downstream app would: includes ONLY
  * the public header <moq/proxygen_wt.hpp> and links ONLY the public
  * imported target moq::adapter-proxygen-wt (resolved via
- * find_package(libmoq COMPONENTS adapter-proxygen-wt)). No private header,
+ * find_package(libmoq5 COMPONENTS adapter-proxygen-wt)). No private header,
  * no network, no fake transport.
  *
  * Proves the public surface compiles + links + runs: Config initializes,

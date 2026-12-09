@@ -1,10 +1,10 @@
 # What an installed SDK carries beyond the service -- the player
 # (<moq/media_player.h>), MPEG-TS (<moq/mpeg2ts.h>), the simulator
 # (<moq/sim.h>) and LOCMAF (<moq/locmaf.h>) -- read from its own
-# pkg-config metadata: libmoq-service's includedir, found in the SDK's
+# pkg-config metadata: libmoq5-service's includedir, found in the SDK's
 # lib/pkgconfig (or lib64/pkgconfig) directory, with the dependency
 # directories its closure spans searched after it. Never a fixed path, and
-# never another SDK's metadata: a prefix without libmoq-service.pc carries
+# never another SDK's metadata: a prefix without libmoq5-service.pc carries
 # nothing. The same rule as the rows' check (scripts/ctest_row.sh).
 #
 #   include(sdk_features.cmake)
@@ -29,7 +29,7 @@ function(moq_rust_sdk_carries prefix pkg_config pc_path out_player out_mpeg2ts o
     set(includedir "")
     set(pcdir "")
     foreach(d lib/pkgconfig lib64/pkgconfig)
-        if(NOT pcdir AND EXISTS "${prefix}/${d}/libmoq-service.pc")
+        if(NOT pcdir AND EXISTS "${prefix}/${d}/libmoq5-service.pc")
             set(pcdir "${prefix}/${d}")
         endif()
     endforeach()
@@ -40,7 +40,7 @@ function(moq_rust_sdk_carries prefix pkg_config pc_path out_player out_mpeg2ts o
         endif()
         execute_process(
             COMMAND "${CMAKE_COMMAND}" -E env "PKG_CONFIG_PATH=${search}"
-                "${pkg_config}" --variable=includedir libmoq-service
+                "${pkg_config}" --variable=includedir libmoq5-service
             RESULT_VARIABLE rc OUTPUT_VARIABLE includedir ERROR_VARIABLE messages
             OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_STRIP_TRAILING_WHITESPACE)
         if(messages)

@@ -6,7 +6,7 @@ environment:
 | Platform | Package | Lane | How `import CMoQService` resolves | Env |
 |---|---|---|---|---|
 | iOS / Xcode | `MoQServiceApple` (`bindings/swift/Packages/MoQServiceApple`) | binary xcframework | `.binaryTarget` on `LibMoQ.xcframework` whose module map vends `CMoQService` | **none** |
-| macOS | root `MOQ5` | pkg-config | `.systemLibrary(pkgConfig: "libmoq-service")` over a CMake-installed prefix | `MOQ_SERVICE=1` |
+| macOS | root `MOQ5` | pkg-config | `.systemLibrary(pkgConfig: "libmoq5-service")` over a CMake-installed prefix | `MOQ_SERVICE=1` |
 
 The iOS/Xcode lane is a **first-party wrapper package**, `MoQServiceApple`, that
 vends `MoQService` **unconditionally** from the prebuilt xcframeworks. Xcode sets

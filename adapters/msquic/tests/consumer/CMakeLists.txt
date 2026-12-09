@@ -3,7 +3,7 @@ project(moq_msquic_consumer LANGUAGES C)
 
 # Request both components, but link managed only: its interface owns attach.
 # main.c resolves symbols from both surfaces without duplicating the archive.
-find_package(libmoq REQUIRED COMPONENTS adapter-msquic adapter-msquic-managed)
+find_package(libmoq5 REQUIRED COMPONENTS adapter-msquic adapter-msquic-managed)
 
 add_executable(moq_msquic_consumer_test main.c)
 target_link_libraries(moq_msquic_consumer_test PRIVATE

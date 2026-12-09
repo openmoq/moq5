@@ -38,7 +38,7 @@
 //! and the end of the Object's bytes, while the chunk lives.
 //!
 //! Requires the `locmaf` feature and an SDK built with
-//! `MOQ_BUILD_LOCMAF=ON` (`libmoq-locmaf`).
+//! `MOQ_BUILD_LOCMAF=ON` (`libmoq5-locmaf`).
 
 use std::alloc::{self, Layout};
 use std::ffi::{c_void, CStr};

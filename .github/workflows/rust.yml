@@ -191,11 +191,11 @@ jobs:
             "${openssl_args[@]}"
           cmake --build build/rust-pq-sdk
           cmake --install build/rust-pq-sdk
-          test -f "$RUNNER_TEMP/rust-pq-sdk/lib/pkgconfig/libmoq-service.pc"
+          test -f "$RUNNER_TEMP/rust-pq-sdk/lib/pkgconfig/libmoq5-service.pc"
           test -f "$RUNNER_TEMP/rust-pq-sdk/include/moq/media_player.h"
           test -f "$RUNNER_TEMP/rust-pq-sdk/include/moq/mpeg2ts.h"
           test -f "$RUNNER_TEMP/rust-pq-sdk/include/moq/locmaf.h"
-          test -f "$RUNNER_TEMP/rust-pq-sdk/lib/pkgconfig/libmoq-locmaf.pc"
+          test -f "$RUNNER_TEMP/rust-pq-sdk/lib/pkgconfig/libmoq5-locmaf.pc"
 
       # The relay, from the same setup scripts the relay job uses, with the
       # Rust rows pointed at the installed picoquic SDK. The cross-build row

@@ -6,7 +6,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/MoqComponentExports.cmake")
 # MOQ_BUILD_ADAPTER_PICOQUIC=ON (for FindPicoquic + picohttp-core).
 #
 # Experimental. Consumable via
-# find_package(libmoq COMPONENTS adapter-pico-wt) from both the build
+# find_package(libmoq5 COMPONENTS adapter-pico-wt) from both the build
 # tree (CMAKE_PREFIX_PATH=<build-dir>) and an install prefix.
 
 # picohttp-core (picoquic HTTP/3) is the WebTransport dependency. Its presence
@@ -46,7 +46,7 @@ target_compile_definitions(moq-adapter-pico-wt PRIVATE MOQ_BUILDING)
 
 set_target_properties(moq-adapter-pico-wt PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-adapter-pico-wt
+    OUTPUT_NAME moq5-adapter-pico-wt
 )
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
@@ -58,7 +58,7 @@ endif()
 
 # Each facade retains its existing component/module; foreign HTTP targets are
 # referenced through their provider's own native export set.
-moq_export_component(moq-adapter-pico-wt adapter-pico-wt libmoqPicoWtAdapterTargets)
+moq_export_component(moq-adapter-pico-wt adapter-pico-wt libmoq5PicoWtAdapterTargets)
 
 # Public attach-mode header only. Internal headers (pico_wt_adapter.h,
 # pico_wt_endpoint.h) live outside include/. pico_wt_managed.h is
@@ -70,9 +70,9 @@ install(DIRECTORY include/moq
     PATTERN "pico_wt_managed.h" EXCLUDE)
 
 # -- pkg-config (for Meson/autotools consumers) -----------------------
-# Optional component .pc files (the core libmoq.pc is generated in the
+# Optional component .pc files (the core libmoq5.pc is generated in the
 # root CMakeLists. PicoQUIC ships no .pc, so its selected provider closure is
-# embedded here using the same helper as libmoq.pc.
+# embedded here using the same helper as libmoq5.pc.
 # picohttp-core uses picoquic-log (picoquic_set_qlog).
 moq_picoquic_pkgconfig_libs(LIBMOQ_PICOWT_DEP_LIBS WITH_LOG)
 moq_picoquic_pkgconfig_cflags(_picowt_dep_cflags)
@@ -92,10 +92,10 @@ foreach(_picowt_i RANGE 2 ${_picowt_pc_ascents})
     string(APPEND LIBMOQ_PICOWT_PC_UP "/..")
 endforeach()
 configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq-pico-wt.pc.in
-    ${CMAKE_CURRENT_BINARY_DIR}/libmoq-pico-wt.pc
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq5-pico-wt.pc.in
+    ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-pico-wt.pc
     @ONLY)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq-pico-wt.pc
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-pico-wt.pc
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # -- Tests -----------------------------------------------------------
@@ -151,7 +151,7 @@ if(MOQ_BUILD_TESTS)
 endif()
 
 # Build-tree consumer test: a throwaway downstream project that
-# resolves the adapter via find_package(libmoq COMPONENTS
+# resolves the adapter via find_package(libmoq5 COMPONENTS
 # adapter-pico-wt) against the build tree, includes ONLY
 # <moq/pico_wt.h>, and links ONLY moq::adapter-pico-wt. Proves the
 # build-tree package is consumable end to end. Registered when this build
@@ -229,14 +229,14 @@ if(MOQ_BUILD_TESTS AND MOQ_PICOQUIC_SOURCE_DIR)
     endif()
 
     # pkg-config consumer (attach): a plain C program built with only
-    # `pkg-config --cflags --libs libmoq-pico-wt` from the install prefix.
+    # `pkg-config --cflags --libs libmoq5-pico-wt` from the install prefix.
     find_program(PKG_CONFIG_EXECUTABLE pkg-config)
     if(PKG_CONFIG_EXECUTABLE)
         add_test(NAME pico_wt_pkgconfig_consumer
             COMMAND ${CMAKE_COMMAND} -E env ${_picowt_nested_cxx_env} bash
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_pkgconfig_consumer.sh"
                 "${CMAKE_COMMAND}"
-                "libmoq-pico-wt"
+                "libmoq5-pico-wt"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/main.c"
                 "${PROJECT_BINARY_DIR}"
                 "${MOQ_PICOQUIC_SOURCE_DIR}"
@@ -722,7 +722,8 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
     target_compile_definitions(moq-adapter-pico-wt-managed PRIVATE
         MOQ_BUILDING)
     set_target_properties(moq-adapter-pico-wt-managed PROPERTIES
-        C_VISIBILITY_PRESET hidden)
+        C_VISIBILITY_PRESET hidden
+        OUTPUT_NAME moq5-adapter-pico-wt-managed)
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
         target_compile_options(moq-adapter-pico-wt-managed PRIVATE
             -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
@@ -813,16 +814,16 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
     endif()
 
     # -- Build-tree package target --------------------------------------
-    # Build-tree imported target so `find_package(libmoq COMPONENTS
+    # Build-tree imported target so `find_package(libmoq5 COMPONENTS
     # adapter-pico-wt-managed)` works against ${PROJECT_BINARY_DIR},
     # mirroring the pico WT attach + picoquic-threaded patterns. The link
     # interface is moq::adapter-pico-wt + moq::adapter-picoquic (the managed
     # client installs the default cert verifier from the base picoquic adapter)
     # + Threads; moq::core and PicoQUIC's selected TLS provider arrive
-    # transitively through those. libmoqConfig loads moq::adapter-picoquic
+    # transitively through those. libmoq5Config loads moq::adapter-picoquic
     # alongside the attach adapter before this file so both references resolve.
     moq_export_component(moq-adapter-pico-wt-managed
-        adapter-pico-wt-managed libmoqPicoWtManagedTargets)
+        adapter-pico-wt-managed libmoq5PicoWtManagedTargets)
 
     # -- Install ----------------------------------------------------------
     # The managed header is excluded from the unconditional adapter
@@ -832,14 +833,14 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/moq)
 
 
-    # pkg-config: Requires libmoq-pico-wt (installed above), which pulls
+    # pkg-config: Requires libmoq5-pico-wt (installed above), which pulls
     # in the full PicoQUIC/picotls/provider chain, so a consumer needs only
-    # `pkg-config --cflags --libs libmoq-pico-wt-managed`.
+    # `pkg-config --cflags --libs libmoq5-pico-wt-managed`.
     configure_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq-pico-wt-managed.pc.in
-        ${CMAKE_CURRENT_BINARY_DIR}/libmoq-pico-wt-managed.pc
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq5-pico-wt-managed.pc.in
+        ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-pico-wt-managed.pc
         @ONLY)
-    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq-pico-wt-managed.pc
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-pico-wt-managed.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
     # Symbol-policy: covered by the same compile-flag mechanism as the
@@ -850,7 +851,7 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
     # CI build separately rejects unresolved cross-library references.
 
     # Build-tree consumer test: a throwaway downstream project that
-    # resolves the managed facade via find_package(libmoq COMPONENTS
+    # resolves the managed facade via find_package(libmoq5 COMPONENTS
     # adapter-pico-wt-managed) against the build tree, includes ONLY
     # <moq/pico_wt_managed.h>, and links ONLY
     # moq::adapter-pico-wt-managed. Compile/link/run smoke — no network,
@@ -915,15 +916,15 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
         endif()
 
         # pkg-config consumer (managed): a plain C program built with only
-        # `pkg-config --cflags --libs libmoq-pico-wt-managed` — exercises
-        # the Requires: libmoq-pico-wt chain end to end.
+        # `pkg-config --cflags --libs libmoq5-pico-wt-managed` — exercises
+        # the Requires: libmoq5-pico-wt chain end to end.
         find_program(PKG_CONFIG_EXECUTABLE pkg-config)
         if(PKG_CONFIG_EXECUTABLE)
             add_test(NAME pico_wt_managed_pkgconfig_consumer
                 COMMAND ${CMAKE_COMMAND} -E env ${_picowt_nested_cxx_env} bash
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_pkgconfig_consumer.sh"
                     "${CMAKE_COMMAND}"
-                    "libmoq-pico-wt-managed"
+                    "libmoq5-pico-wt-managed"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer-managed/main.c"
                     "${PROJECT_BINARY_DIR}"
                     "${MOQ_PICOQUIC_SOURCE_DIR}"
@@ -972,15 +973,15 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
         endif()
 
         # Verifier cross-link consumer (pkg-config): the Meson/autotools
-        # path — `pkg-config --cflags --libs libmoq-pico-wt-managed libmoq`
-        # (libmoq carries the verifier helper; managed first so it precedes
+        # path — `pkg-config --cflags --libs libmoq5-pico-wt-managed libmoq5`
+        # (libmoq5 carries the verifier helper; managed first so it precedes
         # its dependency in the static link line). Temp-prefix install.
         if(PKG_CONFIG_EXECUTABLE)
             add_test(NAME pico_wt_managed_verify_pkgconfig_consumer
                 COMMAND ${CMAKE_COMMAND} -E env ${_picowt_nested_cxx_env} bash
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_pkgconfig_consumer.sh"
                     "${CMAKE_COMMAND}"
-                    "libmoq-pico-wt-managed libmoq"
+                    "libmoq5-pico-wt-managed libmoq5"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer-managed-verify/main.c"
                     "${PROJECT_BINARY_DIR}"
                     "${MOQ_PICOQUIC_SOURCE_DIR}"

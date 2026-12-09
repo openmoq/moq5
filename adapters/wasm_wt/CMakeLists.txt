@@ -31,10 +31,10 @@ set_property(TARGET moq-adapter-wasm-wt APPEND PROPERTY INTERFACE_LINK_DEPENDS
 
 set_target_properties(moq-adapter-wasm-wt PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-adapter-wasm-wt
+    OUTPUT_NAME moq5-adapter-wasm-wt
 )
 
-moq_export_component(moq-adapter-wasm-wt adapter-wasm-wt-managed libmoqWasmWtManagedTargets)
+moq_export_component(moq-adapter-wasm-wt adapter-wasm-wt-managed libmoq5WasmWtManagedTargets)
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     target_compile_options(moq-adapter-wasm-wt PRIVATE

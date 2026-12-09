@@ -1,6 +1,6 @@
 # Installed-service packaging regression for a wtquic-Network-enabled build,
 # RELOCATABLE and SELF-CONTAINED: consume the service tier from an INSTALLED
-# prefix only, via find_package(libmoq REQUIRED COMPONENTS service) and (when the
+# prefix only, via find_package(libmoq5 REQUIRED COMPONENTS service) and (when the
 # .pc was generated) pkg-config. The consumer discovers every dependency through
 # CMAKE_PREFIX_PATH / PKG_CONFIG_PATH -- never the producer's source checkout.
 #
@@ -102,7 +102,7 @@ configure_file("${SRC}/main.c" "${_csrc}/main.c" COPYONLY)
 file(WRITE "${_csrc}/CMakeLists.txt" "
 cmake_minimum_required(VERSION 3.16)
 project(moq_service_wtquic_network_consumer LANGUAGES C)
-find_package(libmoq REQUIRED COMPONENTS service)
+find_package(libmoq5 REQUIRED COMPONENTS service)
 add_executable(consumer main.c)
 target_link_libraries(consumer PRIVATE moq::service)
 ")
@@ -161,7 +161,7 @@ if(DO_PKGCONFIG)
     set(ENV{PKG_CONFIG_PATH}
         "${_prefix}/${LIBDIR}/pkgconfig:${WTQUIC_PREFIX}/${LIBDIR}/pkgconfig")
     execute_process(
-        COMMAND ${_pkgcfg} --static --cflags --libs libmoq-service
+        COMMAND ${_pkgcfg} --static --cflags --libs libmoq5-service
         RESULT_VARIABLE _rc OUTPUT_VARIABLE _flags ERROR_VARIABLE _err)
     if(NOT _rc EQUAL 0)
         message(FATAL_ERROR "pkg-config resolve failed:\n${_err}")

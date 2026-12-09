@@ -12,7 +12,7 @@
 #   scripts/make-app.sh ios-sim    -> build/SimplePlayer.app   (then: simctl install)
 #
 # macOS builds THIS package (SimplePlayer, root MOQ5 pkg-config lane) and needs
-# a libmoq-service pkg-config prefix:
+# a libmoq5-service pkg-config prefix:
 #   PKG_CONFIG_PATH=<prefix>/lib/pkgconfig scripts/make-app.sh macos
 # iOS builds the sibling SimplePlayerXcode package (the env-free MoQServiceApple
 # wrapper lane) and needs the binary xcframeworks first, with NO MOQ_SERVICE*
@@ -34,7 +34,7 @@ fetch_ca() {                            # $1 = destination path
 
 case "$PLATFORM" in
 macos)
-  : "${PKG_CONFIG_PATH:?set PKG_CONFIG_PATH to your libmoq-service prefix}"
+  : "${PKG_CONFIG_PATH:?set PKG_CONFIG_PATH to your libmoq5-service prefix}"
   export MOQ_SERVICE=1
   swift build -c "$CONFIG"
   BIN="$(swift build -c "$CONFIG" --show-bin-path)/SimplePlayer"

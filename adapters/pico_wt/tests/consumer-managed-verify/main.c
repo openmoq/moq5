@@ -8,9 +8,9 @@
  * verifier), so a WT managed consumer gets the helper transitively. This test
  * STILL requests the picoquic adapter explicitly — proving that the (now
  * redundant) explicit cross-link continues to compose cleanly:
- *   CMake:      find_package(libmoq COMPONENTS
+ *   CMake:      find_package(libmoq5 COMPONENTS
  *                 adapter-pico-wt-managed adapter-picoquic)
- *   pkg-config: pkg-config --cflags --libs libmoq-pico-wt-managed libmoq
+ *   pkg-config: pkg-config --cflags --libs libmoq5-pico-wt-managed libmoq5
  *
  * Includes ONLY public headers; links ONLY the public targets/packages.
  * Compile/link/run only: no network, no certs.

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(relay_consumer LANGUAGES C CXX)
 set(RELAY_COMPONENT relay CACHE STRING "Requested relay component")
-find_package(libmoq CONFIG REQUIRED COMPONENTS ${RELAY_COMPONENT})
+find_package(libmoq5 CONFIG REQUIRED COMPONENTS ${RELAY_COMPONENT})
 foreach(lang IN ITEMS c cxx)
     add_executable(consumer_${lang} main.${lang})
     target_link_libraries(consumer_${lang} PRIVATE moq::${RELAY_COMPONENT})

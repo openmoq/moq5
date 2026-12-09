@@ -66,7 +66,7 @@ def main():
         prefix.rename(relocated)
         inc = relocated / args.includedir
         lib = relocated / args.libdir
-        pkg = lib / "cmake/libmoq"
+        pkg = lib / "cmake/libmoq5"
         expected_headers = {"export.h", "types.h", "auth.h", "capacity.h", "log.h",
                             "placement.h", "relay.h", "trace.h", "wire_codes.h"}
         components = ["relay-core"]
@@ -91,7 +91,7 @@ def main():
             require(not any(x in f.name for x in
                             ("test-internals", "relay-policy", "relay-inspect", "auth_toy")),
                     f"private library or header installed: {f}")
-        for f in pkg.glob("libmoqRelay*.cmake"):
+        for f in pkg.glob("libmoq5Relay*.cmake"):
             require(str(args.source) not in f.read_text() and
                     str(args.build) not in f.read_text(), f"unrelocatable export: {f}")
 
@@ -99,16 +99,16 @@ def main():
         shutil.copytree(args.source / "tests/consumer", consumer)
         # Base discovery must remain lazy; repeated component finds must compose.
         (consumer / "finds.cmake").write_text(
-            "find_package(libmoq CONFIG REQUIRED)\n"
+            "find_package(libmoq5 CONFIG REQUIRED)\n"
             "if(TARGET moq::relay OR TARGET moq::relay-core)\n"
             '  message(FATAL_ERROR "base package eagerly imports relay")\n'
-            "endif()\nfind_package(libmoq CONFIG REQUIRED COMPONENTS relay-core)\n")
+            "endif()\nfind_package(libmoq5 CONFIG REQUIRED COMPONENTS relay-core)\n")
         cmake_source = consumer / "CMakeLists.txt"
         cmake_source.write_text(cmake_source.read_text().replace(
             "set(RELAY_COMPONENT", 'include("${CMAKE_CURRENT_LIST_DIR}/finds.cmake")\nset(RELAY_COMPONENT', 1))
         for component in components:
             build = work / (component + " build")
-            run([args.cmake, *context, "-S", consumer, "-B", build, f"-Dlibmoq_DIR={pkg}",
+            run([args.cmake, *context, "-S", consumer, "-B", build, f"-Dlibmoq5_DIR={pkg}",
                  f"-DRELAY_COMPONENT={component}", f"-DREQUIRE_SIM={args.sim}",
                  f"-DCMAKE_C_COMPILER={args.cc}",
                  f"-DCMAKE_CXX_COMPILER={args.cxx}",
@@ -126,7 +126,7 @@ def main():
                 require(not retrieval.exists(),
                         f"simulator scenario built without an installed simulator: {retrieval}")
 
-            binary = lib / ("libmoq-" + component +
+            binary = lib / ("libmoq5-" + component +
                             (".a" if args.shared == "0" else
                              ".dylib" if sys.platform == "darwin" else ".so"))
             require(binary.is_file(), f"missing library: {binary}")
@@ -153,12 +153,12 @@ def main():
                     f"test symbols in production {binary}")
 
         # The test removes only its own installed metadata to prove refusal.
-        exports = list(pkg.glob("libmoqRelayTargets*.cmake"))
+        exports = list(pkg.glob("libmoq5RelayTargets*.cmake"))
         saved = [(f, f.read_bytes()) for f in exports]
         for f, _ in saved:
             f.unlink()
         missing = run([args.cmake, *context, "-S", consumer, "-B", work / "missing runtime",
-                       f"-Dlibmoq_DIR={pkg}", "-DRELAY_COMPONENT=relay"], ok=False)
+                       f"-Dlibmoq5_DIR={pkg}", "-DRELAY_COMPONENT=relay"], ok=False)
         require(missing.returncode != 0 and "relay" in missing.stderr,
                 "missing runtime was accepted")
         for f, data in saved:
@@ -222,11 +222,11 @@ int main(void)
         for component in components:
             for static in (False, True):
                 flags = shlex.split(run([pkgconfig] + (["--static"] if static else []) +
-                                        ["--cflags", "--libs", "libmoq-" + component]).stdout)
+                                        ["--cflags", "--libs", "libmoq5-" + component]).stdout)
                 libraries = [f for f in flags if f.startswith("-l")]
-                required = ["-lmoq-relay-core", "-lmoq-core"]
+                required = ["-lmoq5-relay-core", "-lmoq5-core"]
                 if component == "relay":
-                    required.insert(0, "-lmoq-relay")
+                    required.insert(0, "-lmoq5-relay")
                 require([f for f in libraries if f != "-lpthread"] == required,
                         f"nonminimal pkg-config closure: {libraries}")
                 exe = work / f"pc-{component}-{static}"
@@ -250,7 +250,7 @@ int main(void)
         examples = list(relocated.rglob("in_memory.c"))
         require(len(examples) == 1, "installed deterministic example missing or duplicated")
         flags = shlex.split(run([pkgconfig, "--static", "--cflags", "--libs",
-                                "libmoq-relay-core"]).stdout)
+                                "libmoq5-relay-core"]).stdout)
         exe = work / "installed-example"
         run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
              *direct["C"], examples[0], "-o", exe, *flags,
@@ -265,7 +265,7 @@ int main(void)
                 shutil.copytree(sources[0].parent, source)
                 build = work / "network build"
                 run([args.cmake, *context, "-S", source, "-B", build,
-                     f"-Dlibmoq_DIR={pkg}", f"-Dmsquic_DIR={args.msquic_dir}",
+                     f"-Dlibmoq5_DIR={pkg}", f"-Dmsquic_DIR={args.msquic_dir}",
                      f"-DCMAKE_C_COMPILER={args.cc}", "-DMOQ_WARNINGS_AS_ERRORS=ON",
                      "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF",
                      "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF"])

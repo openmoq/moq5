@@ -44,7 +44,7 @@ request families and which of a record's views a scoped thread may read.
 ## Linking
 
 With only this crate in a dependency graph, `moq5-sys` probes
-`libmoq-core.pc` and links the core library alone; the installed-consumer
+`libmoq5-core.pc` and links the core library alone; the installed-consumer
 rows prove it from the build's link lines and the binary's symbols. Point
 the build at the SDK with `MOQ_PREFIX=<prefix>`; see
 [`moq5-sys`](../moq5-sys) for the tiers, the static/shared selection and

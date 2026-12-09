@@ -670,31 +670,31 @@ done
 echo "== archives: exact paths, real inspection =="
 
 copystage wrong-member m-wrongmem && s=$STAGE_OUT \
-  && guard wrong-member "cannot rewrite the map" mapedit "$s" arm64-v8a 's|libmoq-loc\.a|libmoq-playback.a|g' \
+  && guard wrong-member "cannot rewrite the map" mapedit "$s" arm64-v8a 's|libmoq5-loc\.a|libmoq5-playback.a|g' \
   && expect_fail wrong-member "$s" arm64-v8a.link
 
 # The codec archive is a REQUIRED member of the closure: dropping its
 # selection, its declared identity, or its hash each fails by name.
 copystage codec-member-omitted m-codecmem && s=$STAGE_OUT \
-  && guard codec-member-omitted "cannot drop the codec selection" sh -c "grep -v 'libmoq-codec-signaling\.a(' '$s/arm64-v8a/link.map' > '$s/arm64-v8a/link.map.n' && mv '$s/arm64-v8a/link.map.n' '$s/arm64-v8a/link.map'" \
-  && expect_fail_named codec-member-omitted "$s" arm64-v8a.link "libmoq-codec-signaling.a: 0 selected path(s)"
+  && guard codec-member-omitted "cannot drop the codec selection" sh -c "grep -v 'libmoq5-codec-signaling\.a(' '$s/arm64-v8a/link.map' > '$s/arm64-v8a/link.map.n' && mv '$s/arm64-v8a/link.map.n' '$s/arm64-v8a/link.map'" \
+  && expect_fail_named codec-member-omitted "$s" arm64-v8a.link "libmoq5-codec-signaling.a: 0 selected path(s)"
 
 copystage codec-identity-missing m-codecid && s=$STAGE_OUT \
-  && guard codec-identity-missing "cannot drop the codec identity" provedit "$s" arm64-v8a '/^archive\.libmoq-codec-signaling\.a=/d' \
-  && expect_fail_named codec-identity-missing "$s" arm64-v8a.provenance "missing provenance key: archive.libmoq-codec-signaling.a"
+  && guard codec-identity-missing "cannot drop the codec identity" provedit "$s" arm64-v8a '/^archive\.libmoq5-codec-signaling\.a=/d' \
+  && expect_fail_named codec-identity-missing "$s" arm64-v8a.provenance "missing provenance key: archive.libmoq5-codec-signaling.a"
 
 copystage codec-archive-hash m-codechash && s=$STAGE_OUT \
-  && guard codec-archive-hash "cannot rewrite the codec hash" provedit "$s" arm64-v8a 's|^archive.libmoq-codec-signaling.a=.*|archive.libmoq-codec-signaling.a=0000000000000000000000000000000000000000000000000000000000000000|' \
-  && expect_fail_named codec-archive-hash "$s" arm64-v8a.provenance "libmoq-codec-signaling.a hashes"
+  && guard codec-archive-hash "cannot rewrite the codec hash" provedit "$s" arm64-v8a 's|^archive.libmoq5-codec-signaling.a=.*|archive.libmoq5-codec-signaling.a=0000000000000000000000000000000000000000000000000000000000000000|' \
+  && expect_fail_named codec-archive-hash "$s" arm64-v8a.provenance "libmoq5-codec-signaling.a hashes"
 
 # An UNALLOWED archive contributing alongside the complete closure: every
 # required archive is still selected once, so only the outsider rule can fire.
 copystage outsider-archive m-outsider && s=$STAGE_OUT \
-  && guard outsider-archive "cannot add the outsider" mapedit "$s" arm64-v8a '/libmoq-loc\.a(/{p;s|libmoq-loc\.a|libmoq-playback.a|;}' \
-  && expect_fail_named outsider-archive "$s" arm64-v8a.link "contributed members: libmoq-playback.a"
+  && guard outsider-archive "cannot add the outsider" mapedit "$s" arm64-v8a '/libmoq5-loc\.a(/{p;s|libmoq5-loc\.a|libmoq5-playback.a|;}' \
+  && expect_fail_named outsider-archive "$s" arm64-v8a.link "contributed members: libmoq5-playback.a"
 
 copystage omitted-witness m-omitwit && s=$STAGE_OUT \
-  && guard omitted-witness "cannot drop the witness" sh -c "grep -v 'libmoq-cmaf\.a(' '$s/arm64-v8a/link.map' > '$s/arm64-v8a/link.map.n' && mv '$s/arm64-v8a/link.map.n' '$s/arm64-v8a/link.map'" \
+  && guard omitted-witness "cannot drop the witness" sh -c "grep -v 'libmoq5-cmaf\.a(' '$s/arm64-v8a/link.map' > '$s/arm64-v8a/link.map.n' && mv '$s/arm64-v8a/link.map.n' '$s/arm64-v8a/link.map'" \
   && expect_fail omitted-witness "$s" arm64-v8a.link
 
 # A FOREIGN archive carrying a required basename: the basename is right, the
@@ -702,8 +702,8 @@ copystage omitted-witness m-omitwit && s=$STAGE_OUT \
 copystage foreign-moq-archive m-foreign && s=$STAGE_OUT && {
     _fd="$work/m-foreign/foreign"
     if guard foreign-moq-archive "cannot stage the foreign archive" sh -c \
-        "mkdir -p '$_fd' && cp '$s/arm64-v8a/audit-inputs/libmoq-core.a' '$_fd/libmoq-core.a'"; then
-        guard foreign-moq-archive "cannot repoint the map" mapedit "$s" arm64-v8a "s|$s/arm64-v8a/audit-inputs/libmoq-core\.a|$_fd/libmoq-core.a|g" \
+        "mkdir -p '$_fd' && cp '$s/arm64-v8a/audit-inputs/libmoq5-core.a' '$_fd/libmoq5-core.a'"; then
+        guard foreign-moq-archive "cannot repoint the map" mapedit "$s" arm64-v8a "s|$s/arm64-v8a/audit-inputs/libmoq5-core\.a|$_fd/libmoq5-core.a|g" \
           && expect_fail foreign-moq-archive "$s" arm64-v8a.link
     fi
 }
@@ -713,8 +713,8 @@ copystage foreign-moq-archive m-foreign && s=$STAGE_OUT && {
 copystage duplicate-basename m-dupbase && s=$STAGE_OUT && {
     _dd="$work/m-dupbase/dup"
     if guard duplicate-basename "cannot stage the duplicate" sh -c \
-        "mkdir -p '$_dd' && cp '$s/arm64-v8a/audit-inputs/libmoq-loc.a' '$_dd/libmoq-loc.a'"; then
-        _rec=$(grep -m1 -o "$s/arm64-v8a/audit-inputs/libmoq-loc\.a([^)]*):([^ ]*)" "$s/arm64-v8a/link.map")
+        "mkdir -p '$_dd' && cp '$s/arm64-v8a/audit-inputs/libmoq5-loc.a' '$_dd/libmoq5-loc.a'"; then
+        _rec=$(grep -m1 -o "$s/arm64-v8a/audit-inputs/libmoq5-loc\.a([^)]*):([^ ]*)" "$s/arm64-v8a/link.map")
         _new=$(printf '%s' "$_rec" | sed "s|$s/arm64-v8a/audit-inputs|$_dd|")
         if guard duplicate-basename "cannot append the duplicate record" sh -c \
             "printf '     0     0     8 %s\n' '$_new' >> '$s/arm64-v8a/link.map'"; then
@@ -735,28 +735,28 @@ redeclare() {
 }
 
 copystage empty-moq-archive m-emptyar && s=$STAGE_OUT \
-  && guard empty-moq-archive "cannot empty the archive" sh -c ": > '$s/arm64-v8a/audit-inputs/libmoq-msf.a'" \
-  && guard empty-moq-archive "cannot re-declare the hash" redeclare "$s" arm64-v8a libmoq-msf.a \
+  && guard empty-moq-archive "cannot empty the archive" sh -c ": > '$s/arm64-v8a/audit-inputs/libmoq5-msf.a'" \
+  && guard empty-moq-archive "cannot re-declare the hash" redeclare "$s" arm64-v8a libmoq5-msf.a \
   && expect_fail empty-moq-archive "$s" arm64-v8a.provenance
 
 # Non-empty but carrying NO members: passes the size check, so only the archive
 # member inventory at the link stage can reject it.
 copystage zero-member-archive m-zeromem && s=$STAGE_OUT \
-  && guard zero-member-archive "cannot write the memberless archive" sh -c "printf '!<arch>\n' > '$s/arm64-v8a/audit-inputs/libmoq-loc.a'" \
-  && guard zero-member-archive "cannot re-declare the hash" redeclare "$s" arm64-v8a libmoq-loc.a \
+  && guard zero-member-archive "cannot write the memberless archive" sh -c "printf '!<arch>\n' > '$s/arm64-v8a/audit-inputs/libmoq5-loc.a'" \
+  && guard zero-member-archive "cannot re-declare the hash" redeclare "$s" arm64-v8a libmoq5-loc.a \
   && expect_fail zero-member-archive "$s" arm64-v8a.link
 
 copystage wrong-machine-member m-wrongmem2 && s=$STAGE_OUT \
-  && guard wrong-machine-member "cannot cross the ABIs" cp "$s/x86_64/audit-inputs/libmoq-cmaf.a" "$s/arm64-v8a/audit-inputs/libmoq-cmaf.a" \
-  && guard wrong-machine-member "cannot re-declare the hash" redeclare "$s" arm64-v8a libmoq-cmaf.a \
+  && guard wrong-machine-member "cannot cross the ABIs" cp "$s/x86_64/audit-inputs/libmoq5-cmaf.a" "$s/arm64-v8a/audit-inputs/libmoq5-cmaf.a" \
+  && guard wrong-machine-member "cannot re-declare the hash" redeclare "$s" arm64-v8a libmoq5-cmaf.a \
   && expect_fail wrong-machine-member "$s" arm64-v8a.link
 
 # A readable but corrupt archive: the archive TOOL fails, and that must be a
 # named failure rather than an empty member inventory. Permission mode 000 is
 # deliberately NOT the discriminator -- it is not unreadable to root.
 copystage archive-tool-failure m-corruptar && s=$STAGE_OUT \
-  && guard archive-tool-failure "cannot corrupt the archive" sh -c "printf 'not an archive at all' > '$s/arm64-v8a/audit-inputs/libmoq-core.a'" \
-  && guard archive-tool-failure "cannot re-declare the hash" redeclare "$s" arm64-v8a libmoq-core.a \
+  && guard archive-tool-failure "cannot corrupt the archive" sh -c "printf 'not an archive at all' > '$s/arm64-v8a/audit-inputs/libmoq5-core.a'" \
+  && guard archive-tool-failure "cannot re-declare the hash" redeclare "$s" arm64-v8a libmoq5-core.a \
   && expect_fail archive-tool-failure "$s" arm64-v8a.link
 
 echo "== the compiler runtime is ONE exact archive =="
@@ -964,7 +964,7 @@ expect_setup_failure setup-copystage-fails copystage probe-copystage "does/not/e
 echo "== five false passes, inverted =="
 copystage audit-archive-substitution m-audsub && s=$STAGE_OUT \
   && guard audit-archive-substitution "cannot substitute the audit archive" \
-      cp "$s/arm64-v8a/audit-inputs/libmoq-service.a" "$s/arm64-v8a/audit-inputs/libmoq-core.a" \
+      cp "$s/arm64-v8a/audit-inputs/libmoq5-service.a" "$s/arm64-v8a/audit-inputs/libmoq5-core.a" \
   && expect_fail audit-archive-substitution "$s" arm64-v8a.provenance
 
 copystage provenance-trailing-space m-trail && s=$STAGE_OUT \

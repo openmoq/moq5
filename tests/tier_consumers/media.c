@@ -1,5 +1,5 @@
 /* A program that needs every media parser. Built as C and as C++ from
- * `pkg-config --cflags --libs libmoq-media`. Silent on success.
+ * `pkg-config --cflags --libs libmoq5-media`. Silent on success.
  *
  * Each call below is defined in a different object of the tier, so each
  * archive must be on the link line, in an order that resolves it. */

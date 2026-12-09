@@ -101,18 +101,18 @@ Internal inspection hooks and the toy authorization policy are not installed.
 ## Consume
 
 ```cmake
-find_package(libmoq CONFIG REQUIRED COMPONENTS relay)
+find_package(libmoq5 CONFIG REQUIRED COMPONENTS relay)
 target_link_libraries(my_relay PRIVATE moq::relay)
 ```
 
 An engine-only consumer requests `relay-core` and links `moq::relay-core`.
-Base `find_package(libmoq)` does not import either relay target. Asking for a
+Base `find_package(libmoq5)` does not import either relay target. Asking for a
 component not installed fails configuration. Headers have C++ linkage guards;
 there is no separate C++ relay API.
 
-The matching pkg-config modules are `libmoq-relay-core` and `libmoq-relay`.
-They require the minimal `libmoq-core.pc`, which every SDK install provides,
-instead of the enabled-component aggregate `libmoq.pc`. Use
+The matching pkg-config modules are `libmoq5-relay-core` and `libmoq5-relay`.
+They require the minimal `libmoq5-core.pc`, which every SDK install provides,
+instead of the enabled-component aggregate `libmoq5.pc`. Use
 `pkg-config --static` for the complete static link closure. Shared-library
 loader search policy remains the consuming application's responsibility.
 

@@ -3,13 +3,13 @@
  * the certificate-verifier helper.
  *
  * Consumed exactly as a downstream app would against a `make install`
- * prefix — via find_package(libmoq COMPONENTS adapter-picoquic-threaded)
- * (CMake) or `pkg-config --cflags --libs libmoq` (Meson/autotools).
+ * prefix — via find_package(libmoq5 COMPONENTS adapter-picoquic-threaded)
+ * (CMake) or `pkg-config --cflags --libs libmoq5` (Meson/autotools).
  * Includes ONLY public headers; no source-tree include paths.
  *
  * Compile/link/run only: proves header + symbol resolution without any
  * network. The verifier helper rides in transitively (the threaded
- * component links adapter-picoquic; the libmoq.pc package carries it).
+ * component links adapter-picoquic; the libmoq5.pc package carries it).
  */
 #include <moq/picoquic_threaded.h>
 #include <moq/picoquic_verify.h>

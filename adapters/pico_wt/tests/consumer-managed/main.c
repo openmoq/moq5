@@ -2,7 +2,7 @@
  * Build-tree consumer test for moq::adapter-pico-wt-managed.
  *
  * Consumes the managed facade exactly as a downstream cold consumer
- * would, via find_package(libmoq COMPONENTS adapter-pico-wt-managed).
+ * would, via find_package(libmoq5 COMPONENTS adapter-pico-wt-managed).
  * Includes ONLY the public managed header and links ONLY the managed
  * target — proving the package propagates its public include dirs and
  * link interface without any private build-tree paths.

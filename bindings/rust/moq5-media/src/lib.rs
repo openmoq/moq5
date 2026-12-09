@@ -30,9 +30,9 @@
 //! # Linking
 //!
 //! `moq5-sys` finds the installed SDK through pkg-config: with this crate
-//! and the core crate in the graph it probes `libmoq-media`, which links the
+//! and the core crate in the graph it probes `libmoq5-media`, which links the
 //! media parsers and the core and nothing above them; the `locmaf` feature
-//! adds `libmoq-locmaf` (an SDK built with `MOQ_BUILD_LOCMAF=ON`) and fails
+//! adds `libmoq5-locmaf` (an SDK built with `MOQ_BUILD_LOCMAF=ON`) and fails
 //! the build without it.
 
 pub use moq5_sys as sys;

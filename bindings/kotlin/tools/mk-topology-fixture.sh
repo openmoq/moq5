@@ -100,7 +100,7 @@ WANT_NEEDED="libc.so libdl.so"
 # product does rather than a looser one of its own.
 DEPS="libcrypto.a libpicotls-core.a libpicotls-openssl.a libpicotls-minicrypto.a libpicoquic-core.a libpicohttp-core.a"
 DEPS_PINNED="libssl.a libpicoquic-log.a"
-MOQS="libmoq-core.a libmoq-service.a libmoq-msf.a libmoq-media-object.a libmoq-loc.a libmoq-cmaf.a libmoq-adapter-picoquic.a libmoq-adapter-picoquic-threaded.a libmoq-adapter-pico-wt.a libmoq-adapter-pico-wt-managed.a libmoq-codec-signaling.a"
+MOQS="libmoq5-core.a libmoq5-service.a libmoq5-msf.a libmoq5-media-object.a libmoq5-loc.a libmoq5-cmaf.a libmoq5-adapter-picoquic.a libmoq5-adapter-picoquic-threaded.a libmoq5-adapter-pico-wt.a libmoq5-adapter-pico-wt-managed.a libmoq5-codec-signaling.a"
 # One anchor symbol per LINKED dependency archive, so the archive set is
 # identical across variants and only the oracle under test can differ. No anchor
 # names a pinned-only archive: TLS_method would pull libssl.a in, and a log-only

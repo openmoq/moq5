@@ -1,5 +1,5 @@
 /*
- * Consumer smoke: find_package(libmoq COMPONENTS
+ * Consumer smoke: find_package(libmoq5 COMPONENTS
  * adapter-msquic-managed) must resolve moq::adapter-msquic-managed AND
  * its transitive attach + msquic::msquic dependencies. The references
  * below touch both public headers and force real symbol resolution

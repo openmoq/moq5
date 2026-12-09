@@ -39,16 +39,16 @@
  * the same call works for raw picoquic and pico WT managed clients.
  *
  * Packaging: this helper lives in the base picoquic adapter (CMake
- * component adapter-picoquic; folded into the libmoq.pc package when
+ * component adapter-picoquic; folded into the libmoq5.pc package when
  * libmoq is built with the picoquic adapter — no standalone .pc).
  *   - Raw moq_pq_threaded consumers get it transitively: the
  *     adapter-picoquic-threaded component links adapter-picoquic, and the
- *     libmoq.pc package already carries it.
+ *     libmoq5.pc package already carries it.
  *   - pico WT managed consumers get it transitively: the
  *     adapter-pico-wt-managed component now depends on adapter-picoquic
  *     (the managed client installs the default verifier), so
- *     find_package(libmoq COMPONENTS adapter-pico-wt-managed) /
- *     `pkg-config --libs libmoq-pico-wt-managed` already carry it — no
+ *     find_package(libmoq5 COMPONENTS adapter-pico-wt-managed) /
+ *     `pkg-config --libs libmoq5-pico-wt-managed` already carry it — no
  *     separate request is needed to call this helper from configure_quic.
  * See the transport integration guide §5. Picoquic-specific TLS policy,
  * not a generic libmoq abstraction.

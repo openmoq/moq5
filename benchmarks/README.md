@@ -49,7 +49,7 @@ via its own SimPair. The payload rcbuf is shared across all N
 downstream writes — zero per-subscriber copy.
 
 This models the relay/process forwarding pattern with today's
-session APIs. A future `libmoq-relay` will eventually provide a
+session APIs. A future `libmoq5-relay` will eventually provide a
 dedicated relay API and its own benchmark; this manual forwarding
 harness measures the session-layer floor.
 
@@ -179,7 +179,7 @@ TLS, and UDP socket I/O on the loopback interface.
 - Congestion control behavior under load.
 - Properties or extension header encoding cost.
 - Fetch or datagram paths.
-- Relay library forwarding (future `libmoq-relay`).
+- Relay library forwarding (future `libmoq5-relay`).
 - Multi-subscriber transport fanout (picoquic benchmark is 1:1).
 
 ## Cycle latency caveat

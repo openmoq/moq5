@@ -1,6 +1,6 @@
 /*
  * Installed-consumer smoke for the managed wtquic-over-MsQuic facade:
- * find_package(libmoq COMPONENTS adapter-wtquic-msquic-managed) must resolve
+ * find_package(libmoq5 COMPONENTS adapter-wtquic-msquic-managed) must resolve
  * the facade AND its transitive deps (moq::adapter-wtquic, wtq::msquic).
  * Linking forces real symbol resolution across the installed archives; the
  * calls exercise the facade without dialing.

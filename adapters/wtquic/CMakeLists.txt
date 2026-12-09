@@ -25,6 +25,7 @@ target_compile_definitions(moq-adapter-wtquic PRIVATE MOQ_BUILDING)
 set_target_properties(moq-adapter-wtquic PROPERTIES
     C_VISIBILITY_PRESET hidden
     POSITION_INDEPENDENT_CODE ON
+    OUTPUT_NAME moq5-adapter-wtquic
 )
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(moq-adapter-wtquic PRIVATE
@@ -33,7 +34,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 # Native build/install exports retain the optional component boundary.
-moq_export_component(moq-adapter-wtquic adapter-wtquic libmoqWtquicAdapterTargets)
+moq_export_component(moq-adapter-wtquic adapter-wtquic libmoq5WtquicAdapterTargets)
 
 # -- Install / export --------------------------------------------------
 include(GNUInstallDirs)
@@ -56,10 +57,10 @@ foreach(_wtquic_i RANGE 2 ${_wtquic_pc_ascents})
     string(APPEND LIBMOQ_WTQUIC_PC_UP "/..")
 endforeach()
 configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq-wtquic.pc.in
-    ${CMAKE_CURRENT_BINARY_DIR}/libmoq-wtquic.pc
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq5-wtquic.pc.in
+    ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-wtquic.pc
     @ONLY)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq-wtquic.pc
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-wtquic.pc
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # -- loopback smoke (real MsQuic on localhost, self-signed certs) -----
@@ -101,6 +102,7 @@ if(MOQ_BUILD_WTQUIC_NETWORK_MANAGED)
     set_target_properties(moq-adapter-wtquic-network-managed PROPERTIES
         C_VISIBILITY_PRESET hidden
         POSITION_INDEPENDENT_CODE ON
+        OUTPUT_NAME moq5-adapter-wtquic-network-managed
     )
     if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(moq-adapter-wtquic-network-managed PRIVATE
@@ -109,13 +111,13 @@ if(MOQ_BUILD_WTQUIC_NETWORK_MANAGED)
     endif()
 
     moq_export_component(moq-adapter-wtquic-network-managed
-        adapter-wtquic-network-managed libmoqWtquicNetworkManagedTargets)
+        adapter-wtquic-network-managed libmoq5WtquicNetworkManagedTargets)
 
     configure_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq-wtquic-network-managed.pc.in
-        ${CMAKE_CURRENT_BINARY_DIR}/libmoq-wtquic-network-managed.pc @ONLY)
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq5-wtquic-network-managed.pc.in
+        ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-wtquic-network-managed.pc @ONLY)
     install(FILES
-        ${CMAKE_CURRENT_BINARY_DIR}/libmoq-wtquic-network-managed.pc
+        ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-wtquic-network-managed.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 endif()
 
@@ -159,6 +161,7 @@ if(MOQ_BUILD_WTQUIC_MSQUIC_MANAGED)
     set_target_properties(moq-adapter-wtquic-msquic-managed PROPERTIES
         C_VISIBILITY_PRESET hidden
         POSITION_INDEPENDENT_CODE ON
+        OUTPUT_NAME moq5-adapter-wtquic-msquic-managed
     )
     # A shared facade exports only its own moq_wtquic_msquic_* API. When
     # wtquic's MsQuic backend is a static archive, its WTQ_API functions are
@@ -182,15 +185,15 @@ if(MOQ_BUILD_WTQUIC_MSQUIC_MANAGED)
     endif()
 
     moq_export_component(moq-adapter-wtquic-msquic-managed
-        adapter-wtquic-msquic-managed libmoqWtquicMsquicManagedTargets)
+        adapter-wtquic-msquic-managed libmoq5WtquicMsquicManagedTargets)
 
     # MsQuic's library dir is carried by wtquic-msquic.pc (Requires:), so this
     # package's .pc needs no MsQuic path of its own.
     configure_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq-wtquic-msquic-managed.pc.in
-        ${CMAKE_CURRENT_BINARY_DIR}/libmoq-wtquic-msquic-managed.pc @ONLY)
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq5-wtquic-msquic-managed.pc.in
+        ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-wtquic-msquic-managed.pc @ONLY)
     install(FILES
-        ${CMAKE_CURRENT_BINARY_DIR}/libmoq-wtquic-msquic-managed.pc
+        ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-wtquic-msquic-managed.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 endif()
 
@@ -499,7 +502,7 @@ int main(void) { return p == 0; }
     endif()
 
     # Installed consumer: installs this build to a scratch prefix and
-    # builds find_package(libmoq COMPONENTS adapter-wtquic) against it.
+    # builds find_package(libmoq5 COMPONENTS adapter-wtquic) against it.
     get_filename_component(_wtquic_dep_prefix "${wtquic_DIR}/../../.."
         ABSOLUTE)
     if(TARGET moq-adapter-wtquic-network-managed)

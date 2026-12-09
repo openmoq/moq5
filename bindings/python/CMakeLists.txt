@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.26)
 project(moq5_python VERSION 0.1.0 LANGUAGES C)
 
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter Development.SABIModule)
-find_package(libmoq 0.1 CONFIG REQUIRED COMPONENTS service)
+find_package(libmoq5 0.1 CONFIG REQUIRED COMPONENTS service)
 
 option(MOQ_PYTHON_BUILD_TESTS "Build the isolated, non-installed bridge test provider" OFF)
 option(MOQ_PYTHON_WARNINGS_AS_ERRORS "Treat binding warnings as errors" OFF)

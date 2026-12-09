@@ -259,21 +259,21 @@ The POSIX group backend remains available on supported `SO_REUSEPORT` platforms.
 ## Packaging
 
 Install with `cmake --install`, then consume via
-`find_package(libmoq COMPONENTS ...)`:
+`find_package(libmoq5 COMPONENTS ...)`:
 
 | Component | CMake | pkg-config |
 |---|---|---|
 | core (`moq::core`) | always | `libmoq` |
-| **media service tier (`moq::service`)** | `find_package(libmoq COMPONENTS service)` | `libmoq-service` |
+| **media service tier (`moq::service`)** | `find_package(libmoq5 COMPONENTS service)` | `libmoq5-service` |
 | picoquic raw (`adapter-picoquic`, `adapter-picoquic-threaded`) | yes | folded into `libmoq` (no standalone `.pc`) |
-| picoquic WebTransport (`adapter-pico-wt`) | yes | `libmoq-pico-wt` |
-| picoquic WT managed (`adapter-pico-wt-managed`) | yes (experimental) | `libmoq-pico-wt-managed` |
+| picoquic WebTransport (`adapter-pico-wt`) | yes | `libmoq5-pico-wt` |
+| picoquic WT managed (`adapter-pico-wt-managed`) | yes (experimental) | `libmoq5-pico-wt-managed` |
 | mvfst (`adapter-mvfst`) | yes | **CMake-only** |
 | proxygen WebTransport (`adapter-proxygen-wt`) | yes (experimental) | **CMake-only** |
 
-`libmoq-service` / `moq::service` is the high-level component for media
+`libmoq5-service` / `moq::service` is the high-level component for media
 applications; it pulls the transport chain it was built with (the picoquic raw
-+ threaded libs, and `libmoq-pico-wt-managed` when the managed WebTransport
++ threaded libs, and `libmoq5-pico-wt-managed` when the managed WebTransport
 facade was compiled in), so a consumer links it and gets a working endpoint.
 
 mvfst and proxygen WT are CMake-only by design: their dependency stacks

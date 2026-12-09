@@ -5,9 +5,9 @@
 #   run.sh <sdk-prefix> [cargo test args...]
 #
 # The provider is substituted for the SDK's service library through pkg-config
-# alone: a generated libmoq-service.pc names the fake archive in Libs and the
+# alone: a generated libmoq5-service.pc names the fake archive in Libs and the
 # real libmoq in Requires, at the SDK's own version, beside copies of every
-# other SDK-owned package (libmoq.pc and libmoq-*.pc, still describing the
+# other SDK-owned package (libmoq5.pc and libmoq5-*.pc, still describing the
 # SDK's files), so the whole SDK-owned metadata the build checks is one
 # directory and one version; PKG_CONFIG_PATH puts that directory ahead of the
 # SDK's. moq5-sys and moq5 are built unchanged. The test binaries run with
@@ -38,15 +38,15 @@ mkdir -p "$WORK/pkgconfig"
 
 SDK_PC=""
 for d in lib/pkgconfig lib64/pkgconfig; do
-    [ -f "$PREFIX/$d/libmoq.pc" ] && SDK_PC="$PREFIX/$d" && break
+    [ -f "$PREFIX/$d/libmoq5.pc" ] && SDK_PC="$PREFIX/$d" && break
 done
-[ -n "$SDK_PC" ] || { echo "run.sh: no libmoq.pc under $PREFIX" >&2; exit 2; }
+[ -n "$SDK_PC" ] || { echo "run.sh: no libmoq5.pc under $PREFIX" >&2; exit 2; }
 # The SDK's headers, where its own pkg-config metadata places them (the
 # service's includedir); never a fixed path or another SDK's.
 sdk_pc_path=$(moq5_sdk_pkgconfig "$PREFIX")
-SDK_INCLUDE=$(PKG_CONFIG_PATH=$sdk_pc_path "${PKG_CONFIG:-pkg-config}" --variable=includedir libmoq-service)
+SDK_INCLUDE=$(PKG_CONFIG_PATH=$sdk_pc_path "${PKG_CONFIG:-pkg-config}" --variable=includedir libmoq5-service)
 [ -n "$SDK_INCLUDE" ] && [ -d "$SDK_INCLUDE/moq" ] ||
-    { echo "run.sh: the SDK's libmoq-service.pc places its headers in '$SDK_INCLUDE', which holds no moq/" >&2; exit 2; }
+    { echo "run.sh: the SDK's libmoq5-service.pc places its headers in '$SDK_INCLUDE', which holds no moq/" >&2; exit 2; }
 
 cflags=(${MOQ5_FAKE_CFLAGS:-})
 # The player's fakes, for an SDK that carries the player (the `player`
@@ -110,14 +110,14 @@ rm -f "$WORK/libmoq5-fake-service.a"
 "$AR" rcs "$WORK/libmoq5-fake-service.a" "$WORK/fake_service.o"
 
 rm -f "$WORK/pkgconfig"/*.pc
-moq5_sdk_owned_view "$PREFIX" "$WORK/pkgconfig" libmoq-service
+moq5_sdk_owned_view "$PREFIX" "$WORK/pkgconfig" libmoq5-service
 sdk_version=$(moq5_sdk_version "$PREFIX")
-cat > "$WORK/pkgconfig/libmoq-service.pc" <<EOF
-# The scripted provider standing in for libmoq-service (moq5 fake tests).
-Name: libmoq-service
+cat > "$WORK/pkgconfig/libmoq5-service.pc" <<EOF
+# The scripted provider standing in for libmoq5-service (moq5 fake tests).
+Name: libmoq5-service
 Description: moq5 fake service provider
 Version: $sdk_version
-Requires: libmoq
+Requires: libmoq5
 Libs: $provider_libs
 Cflags: -I$SDK_INCLUDE
 EOF

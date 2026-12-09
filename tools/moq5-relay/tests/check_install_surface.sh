@@ -69,16 +69,16 @@ printf '%s\n' "$installed" | grep -q "share/doc/moq5-relay/examples/" ||
 # -- 4. nothing private may ship -------------------------------------------
 while IFS= read -r f; do
     case "$f" in
-    */libmoq-relay.a|*/libmoq-relay.so|*/libmoq-relay.dylib|\
-    */libmoq-relay-core.a|*/libmoq-relay-core.so|*/libmoq-relay-core.dylib|\
-    */libmoq-relay."$libsoversion".dylib|*/libmoq-relay."$libversion".dylib|\
-    */libmoq-relay.so."$libsoversion"|*/libmoq-relay.so."$libversion"|\
-    */libmoq-relay-core."$libsoversion".dylib|*/libmoq-relay-core."$libversion".dylib|\
-    */libmoq-relay-core.so."$libsoversion"|*/libmoq-relay-core.so."$libversion"|\
-    */pkgconfig/libmoq-relay.pc|*/pkgconfig/libmoq-relay-core.pc|\
-    */cmake/libmoq/libmoqRelayComponents.cmake|\
-    */cmake/libmoq/libmoqRelayTargets*.cmake|\
-    */cmake/libmoq/libmoqRelayCoreTargets*.cmake)
+    */libmoq5-relay.a|*/libmoq5-relay.so|*/libmoq5-relay.dylib|\
+    */libmoq5-relay-core.a|*/libmoq5-relay-core.so|*/libmoq5-relay-core.dylib|\
+    */libmoq5-relay."$libsoversion".dylib|*/libmoq5-relay."$libversion".dylib|\
+    */libmoq5-relay.so."$libsoversion"|*/libmoq5-relay.so."$libversion"|\
+    */libmoq5-relay-core."$libsoversion".dylib|*/libmoq5-relay-core."$libversion".dylib|\
+    */libmoq5-relay-core.so."$libsoversion"|*/libmoq5-relay-core.so."$libversion"|\
+    */pkgconfig/libmoq5-relay.pc|*/pkgconfig/libmoq5-relay-core.pc|\
+    */cmake/libmoq5/libmoq5RelayComponents.cmake|\
+    */cmake/libmoq5/libmoq5RelayTargets*.cmake|\
+    */cmake/libmoq5/libmoq5RelayCoreTargets*.cmake)
         continue ;;
     include/moq/relay/*)
         case "${f##*/}" in
@@ -86,7 +86,7 @@ while IFS= read -r f; do
         wire_codes.h|moqr_bind.h|moqr_shards.h|moqr_obs.h) continue ;;
         *) fail "private relay header installed: $f"; continue ;;
         esac ;;
-    *libmoq-relay*|*moqrelay/*|\
+    *libmoq5-relay*|*moqrelay/*|\
     *moq-relay-verify*|*moq-relay-measure*|\
     *moq5-relay-verify*|*moq5-relay-measure*|*test_relay*|*bench_relay*|\
     *-test-internals*|*check_*.sh)

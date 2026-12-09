@@ -147,20 +147,20 @@ check classifier-build-output-directives-pass pass bash "$CLASSIFY" "$WORK/echo-
 mode_of() {   # mode_of <label> <expected> <library files...>: a prefix with those files
     local label=$1 expected=$2; shift 2
     local prefix=$WORK/prefix-$label
-    mkdir -p "$prefix/lib/pkgconfig"; : > "$prefix/lib/pkgconfig/libmoq-service.pc"
+    mkdir -p "$prefix/lib/pkgconfig"; : > "$prefix/lib/pkgconfig/libmoq5-service.pc"
     local f; for f in "$@"; do : > "$prefix/lib/$f"; done
     local got; got=$(moq5_sdk_link_mode "$prefix" 2>/dev/null || echo error)
     if [ "$got" = "$expected" ]; then echo "ok   link-mode-$label ($got)"; else
         echo "FAIL link-mode-$label (expected $expected, got $got)"; failures=$((failures + 1)); fi
 }
-mode_of static-only static libmoq-service.a
-mode_of shared-dylib shared libmoq-service.dylib
-mode_of shared-so shared libmoq-service.so
-mode_of dual shared libmoq-service.a libmoq-service.dylib
+mode_of static-only static libmoq5-service.a
+mode_of shared-dylib shared libmoq5-service.dylib
+mode_of shared-so shared libmoq5-service.so
+mode_of dual shared libmoq5-service.a libmoq5-service.dylib
 mode_of none error
 # Exporting clears the opposite variable and names the mode.
-( export LIBMOQ_SERVICE_DYNAMIC=1; moq5_sdk_export_link_mode "$WORK/prefix-static-only"
-  [ "${LIBMOQ_SERVICE_STATIC:-}" = 1 ] && [ -z "${LIBMOQ_SERVICE_DYNAMIC:-}" ] &&
+( export LIBMOQ5_SERVICE_DYNAMIC=1; moq5_sdk_export_link_mode "$WORK/prefix-static-only"
+  [ "${LIBMOQ5_SERVICE_STATIC:-}" = 1 ] && [ -z "${LIBMOQ5_SERVICE_DYNAMIC:-}" ] &&
     [ "$MOQ5_SDK_LINK_MODE" = static ] ) &&
     echo "ok   link-mode-export-clears-opposite" ||
     { echo "FAIL link-mode-export-clears-opposite"; failures=$((failures + 1)); }
@@ -179,14 +179,14 @@ check link-search-no-line fail moq5_sdk_assert_link_search "$WORK/search-none.lo
 # -- a failing helper fails a row ------------------------------------------
 check row-fails-on-missing-sdk fail env MOQ5_RUST_SDK=$WORK/no-such-prefix MOQ5_RUST_WORK=$WORK/row-work \
     bash "$HERE/scripts/ctest_row.sh" fmt
-grep -q 'no libmoq-service.pc or libmoq-core.pc under' "$WORK/row-fails-on-missing-sdk.out" && echo "ok   row-fails-with-the-helper's-reason" ||
+grep -q 'no libmoq5-service.pc or libmoq5-core.pc under' "$WORK/row-fails-on-missing-sdk.out" && echo "ok   row-fails-with-the-helper's-reason" ||
     { echo "FAIL row-fails-with-the-helper's-reason"; failures=$((failures + 1)); }
 
 # -- the real SDK's metadata ------------------------------------------------
-sdk_include() {   # sdk_include <prefix>: the directory the SDK's own libmoq-service.pc names for its headers
+sdk_include() {   # sdk_include <prefix>: the directory the SDK's own libmoq5-service.pc names for its headers
     local path
     path=$(moq5_sdk_pkgconfig "$1") || return 1
-    PKG_CONFIG_PATH=$path "${PKG_CONFIG:-pkg-config}" --variable=includedir libmoq-service
+    PKG_CONFIG_PATH=$path "${PKG_CONFIG:-pkg-config}" --variable=includedir libmoq5-service
 }
 real_include=$(sdk_include "$PREFIX")
 real_pc_dir=$(moq5_sdk_pkgconfig "$PREFIX")
@@ -202,22 +202,22 @@ real_locmaf=$(onoff_has "$real_include" locmaf.h)
 
 # -- a row checks what the SDK is stated to carry ---------------------------
 # A view of the real SDK whose include directory holds only the headers
-# named: its own libmoq-service.pc (Requires: libmoq, which the real SDK's
+# named: its own libmoq5-service.pc (Requires: libmoq5, which the real SDK's
 # directory resolves) and an empty static service library for the mode.
 view_sdk() {   # view_sdk <label> [header...]: prints the view's prefix
     local label=$1; shift
     local view=$WORK/view-$label h
     mkdir -p "$view/lib/pkgconfig" "$view/include/moq"
-    : > "$view/lib/libmoq-service.a"
+    : > "$view/lib/libmoq5-service.a"
     for h in "$@"; do : > "$view/include/moq/$h"; done
-    cat > "$view/lib/pkgconfig/libmoq-service.pc" <<EOF
+    cat > "$view/lib/pkgconfig/libmoq5-service.pc" <<EOF
 prefix=$view
 includedir=$view/include
-Name: libmoq-service
+Name: libmoq5-service
 Description: gate control view
 Version: 0.0.0
-Requires: libmoq
-Libs: -L$view/lib -lmoq-service
+Requires: libmoq5
+Libs: -L$view/lib -lmoq5-service
 Cflags: -I$view/include
 EOF
     echo "$view"
@@ -267,8 +267,8 @@ grep -q -F "MOQ5_RUST_MPEG2TS must state 1 or 0" "$WORK/statement-unstated.out" 
 # inherited: the call site, not only the helper.
 row_mode=$(moq5_sdk_link_mode "$PREFIX")
 case $row_mode in
-    static) inherited=LIBMOQ_SERVICE_DYNAMIC=1; want="(LIBMOQ_SERVICE_STATIC=1, LIBMOQ_SERVICE_DYNAMIC=unset)" ;;
-    shared) inherited=LIBMOQ_SERVICE_STATIC=1; want="(LIBMOQ_SERVICE_STATIC=unset, LIBMOQ_SERVICE_DYNAMIC=1)" ;;
+    static) inherited=LIBMOQ5_SERVICE_DYNAMIC=1; want="(LIBMOQ5_SERVICE_STATIC=1, LIBMOQ5_SERVICE_DYNAMIC=unset)" ;;
+    shared) inherited=LIBMOQ5_SERVICE_STATIC=1; want="(LIBMOQ5_SERVICE_STATIC=unset, LIBMOQ5_SERVICE_DYNAMIC=1)" ;;
 esac
 check row-runs-with-the-opposite-mode-inherited pass env "$inherited" "MOQ5_RUST_SDK=$PREFIX" \
     "MOQ5_RUST_WORK=$WORK/row-mode-work" bash "$HERE/scripts/ctest_row.sh" fmt
@@ -315,12 +315,12 @@ build_archive 'return 1;'
 # One SDK's metadata: copies of the SDK's own packages and the scratch
 # service package at the SDK's version, in one directory, so the build's
 # one-SDK check holds and the archive is the only substitution.
-moq5_sdk_owned_view "$PREFIX" "$watch/pc" libmoq-service
-cat > "$watch/pc/libmoq-service.pc" <<EOF
-Name: libmoq-service
+moq5_sdk_owned_view "$PREFIX" "$watch/pc" libmoq5-service
+cat > "$watch/pc/libmoq5-service.pc" <<EOF
+Name: libmoq5-service
 Description: gate control archive
 Version: $(moq5_sdk_version "$PREFIX")
-Requires: libmoq
+Requires: libmoq5
 Libs: -L$watch/lib -lmoq5-gate-archive
 Cflags: -I$real_include
 EOF
@@ -413,8 +413,8 @@ snapshot_from() {   # snapshot_from <label> <name> <generation dir> <SDK phrase>
     fi
 }
 if [ -n "$union_dir" ] && [ -n "$core_dir" ]; then
-    snapshot_from snapshot-updater-union-after-core snapshot-union "$union_dir" "libmoq-service.pc" "${union_tiers[@]}"
-    snapshot_from snapshot-updater-core-after-union snapshot-core "$core_dir" "libmoq-core.pc Requires: (none)" core
+    snapshot_from snapshot-updater-union-after-core snapshot-union "$union_dir" "libmoq5-service.pc" "${union_tiers[@]}"
+    snapshot_from snapshot-updater-core-after-union snapshot-core "$core_dir" "libmoq5-core.pc Requires: (none)" core
 fi
 
 # -- headers where the SDK's metadata places them ---------------------------

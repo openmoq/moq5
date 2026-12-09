@@ -17,9 +17,9 @@
  *
  * Stability: this is a PRIVATE ADAPTER SPI, not a stable third-party or
  * application ABI. The header is NOT included by moq/moq.h and is excluded
- * from install; its MOQ_API symbols are exported from the shared libmoq-core
+ * from install; its MOQ_API symbols are exported from the shared libmoq5-core
  * only so that separately-built adapter DSOs can link them. They are
- * versioned lockstep with libmoq-core (an adapter builds against the matching
+ * versioned lockstep with libmoq5-core (an adapter builds against the matching
  * core) and MAY CHANGE before 1.0 and between minor releases. Application
  * code must use moq/session.h + an adapter, never these symbols directly.
  * The exact exported set is pinned by the bridge_symbol_policy test

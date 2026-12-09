@@ -8,16 +8,16 @@
 # pkg-config (Requires: wtquic — the BACKEND-NEUTRAL core), so wtquic's
 # install prefix must be on PKG_CONFIG_PATH. Whichever backend the
 # consumer links (wtquic-msquic.pc, wtquic-network.pc, ...) carries its
-# own transport link dependencies. CMake (find_package(libmoq
+# own transport link dependencies. CMake (find_package(libmoq5
 # COMPONENTS adapter-wtquic)) is the fully supported consumer path.
 prefix=${pcfiledir}/@LIBMOQ_WTQUIC_PC_UP@
 libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 moq_version_string=@MOQ_VERSION_FULL@
 
-Name: libmoq-wtquic
+Name: libmoq5-wtquic
 Description: libmoq wtquic WebTransport adapter (<moq/wtquic.h>)
 Version: @PROJECT_VERSION@
 Requires: wtquic
-Libs: -L${libdir} -lmoq-adapter-wtquic -lmoq-core
+Libs: -L${libdir} -lmoq5-adapter-wtquic -lmoq5-core
 Cflags: -I${includedir}

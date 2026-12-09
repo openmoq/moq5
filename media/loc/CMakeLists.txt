@@ -16,13 +16,13 @@ target_compile_features(moq-loc PUBLIC c_std_11)
 
 set_target_properties(moq-loc PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-loc
+    OUTPUT_NAME moq5-loc
     EXPORT_NAME loc
 )
 
 moq_set_library_version(moq-loc)
 install(TARGETS moq-loc
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

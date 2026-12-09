@@ -15,13 +15,13 @@ target_compile_features(moq-codec-signaling PUBLIC c_std_11)
 
 set_target_properties(moq-codec-signaling PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-codec-signaling
+    OUTPUT_NAME moq5-codec-signaling
     EXPORT_NAME codec-signaling
 )
 
 moq_set_library_version(moq-codec-signaling)
 install(TARGETS moq-codec-signaling
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

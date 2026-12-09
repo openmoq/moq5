@@ -19,22 +19,22 @@ target_compile_features(moq-sim PUBLIC c_std_11)
 
 set_target_properties(moq-sim PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-sim
+    OUTPUT_NAME moq5-sim
     EXPORT_NAME sim
 )
 
 moq_set_library_version(moq-sim)
 install(TARGETS moq-sim
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
 install(FILES include/moq/sim.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/moq)
 
-moq_install_tier_pc(libmoq-sim
+moq_install_tier_pc(libmoq5-sim
     "Deterministic simulation harness for the MoQ core"
-    "libmoq-core" "-lmoq-sim")
+    "libmoq5-core" "-lmoq5-sim")
 
 target_compile_definitions(moq-sim PRIVATE MOQ_SIM_BUILDING)
 

@@ -9,7 +9,7 @@ if(POLICY CMP0179)
     cmake_policy(SET CMP0179 NEW)
 endif()
 
-find_package(libmoq REQUIRED COMPONENTS adapter-pico-wt-managed)
+find_package(libmoq5 REQUIRED COMPONENTS adapter-pico-wt-managed)
 
 add_executable(moq_pico_wt_managed_consumer_test main.c)
 target_link_libraries(moq_pico_wt_managed_consumer_test

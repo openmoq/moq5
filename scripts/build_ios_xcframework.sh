@@ -279,7 +279,7 @@ build_slice() {
     cmake --install "$bdir" --prefix "$prefix" >/dev/null
 
     log "[$slice] merge archives"
-    local merge=("$prefix"/lib/libmoq-*.a)
+    local merge=("$prefix"/lib/libmoq5-*.a)
     local dep
     for dep in "${DEPS_ARCHIVES[@]}"; do
         [ -f "$bdir/$dep" ] || die "[$slice] expected archive missing: $bdir/$dep"

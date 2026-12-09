@@ -1954,7 +1954,7 @@ if(TARGET moq::sim)
 endif()
 
 # -- Symbol-policy: transport_bridge is private exported adapter ABI ---
-# These symbols are intentionally exported from shared libmoq-core for
+# These symbols are intentionally exported from shared libmoq5-core for
 # separately-built adapter DSOs. The header is NOT installed. This test
 # catches accidental visibility breakage.
 if(BUILD_SHARED_LIBS)
@@ -2337,16 +2337,16 @@ if(UNIX)
 
     find_program(MOQ_TIER_PKG_CONFIG NAMES pkg-config pkgconf)
     if(MOQ_TIER_PKG_CONFIG)
-        set(_tier_packages "libmoq-core")
+        set(_tier_packages "libmoq5-core")
         if(TARGET moq-sim)
-            string(APPEND _tier_packages ",libmoq-sim")
+            string(APPEND _tier_packages ",libmoq5-sim")
         endif()
         if(TARGET moq-loc AND TARGET moq-cmaf AND TARGET moq-mpeg2ts
            AND TARGET moq-media-object AND TARGET moq-msf)
-            string(APPEND _tier_packages ",libmoq-media")
+            string(APPEND _tier_packages ",libmoq5-media")
         endif()
         if(TARGET moq-locmaf)
-            string(APPEND _tier_packages ",libmoq-locmaf")
+            string(APPEND _tier_packages ",libmoq5-locmaf")
         endif()
         # The consumers are built for the producer's own target, with its
         # compilers and its C, C++ and link flags kept apart.

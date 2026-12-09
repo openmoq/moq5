@@ -1,11 +1,11 @@
 //! Compiles the layout probe, a C translation unit that reports sizeof and
 //! offsetof for every record the safe crate reads or writes, against the
-//! same headers moq5-sys generated its bindings from (DEP_MOQ_INCLUDE).
+//! same headers moq5-sys generated its bindings from (DEP_MOQ5_INCLUDE).
 
 use std::env;
 
 fn main() {
-    let include = env::var("DEP_MOQ_INCLUDE").expect("moq5-sys exports its include directories");
+    let include = env::var("DEP_MOQ5_INCLUDE").expect("moq5-sys exports its include directories");
     let mut build = cc::Build::new();
     for dir in include.split(';').filter(|d| !d.is_empty()) {
         build.include(dir);

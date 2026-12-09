@@ -21,7 +21,7 @@
 # requires the base WT adapter (enforced in the top-level CMakeLists), so this
 # one flag covers both. A consumer of an installed libmoq that ships the WT
 # adapter re-runs this module without MOQ_BUILD_ADAPTER_PICO_WT;
-# libmoqConfig.cmake sets _LIBMOQ_PICOQUIC_NEEDS_HTTP for it instead.
+# libmoq5Config.cmake sets _LIBMOQ_PICOQUIC_NEEDS_HTTP for it instead.
 if(MOQ_BUILD_ADAPTER_PICO_WT OR _LIBMOQ_PICOQUIC_NEEDS_HTTP)
     set(_MOQ_PQ_NEED_HTTP ON)
 else()
@@ -660,7 +660,7 @@ endfunction()
 # rule in adapters/picoquic/CMakeLists.txt: "openssl", or "auto" unless
 # picoquic is configured WITH_OPENSSL=OFF). In a consumer of the installed
 # package, which has none of those options: the installed adapter recorded
-# that it links OpenSSL (libmoqConfig sets _LIBMOQ_ADAPTER_PICOQUIC_NEEDS_
+# that it links OpenSSL (libmoq5Config sets _LIBMOQ_ADAPTER_PICOQUIC_NEEDS_
 # OPENSSL and finds OpenSSL before picoquic). OpenSSL-off, mbedTLS,
 # installed or pre-existing picoquic targets are left as they are.
 function(_moq_pq_openssl_identity_wanted out_var)

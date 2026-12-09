@@ -12,7 +12,7 @@ if(NOT MOQ_BUILD_TESTS)
 endif()
 if(NOT TARGET moq::service)
     message(FATAL_ERROR
-        "MOQ_BUILD_RUST_BINDING=ON requires MOQ_BUILD_SERVICE=ON: moq5-sys links libmoq-service")
+        "MOQ_BUILD_RUST_BINDING=ON requires MOQ_BUILD_SERVICE=ON: moq5-sys links libmoq5-service")
 endif()
 find_program(MOQ_CARGO cargo)
 if(NOT MOQ_CARGO)
@@ -51,7 +51,7 @@ set(MOQ_RUST_LIBCLANG_PATH "$ENV{LIBCLANG_PATH}" CACHE PATH
 # (the relay's direct MsQuic managed backend, mvfst, proxygen) names an SDK
 # built without one instead.
 set(MOQ_RUST_SDK_PREFIX "" CACHE PATH
-    "An installed SDK with libmoq-service.pc for the rows; empty stages this tree")
+    "An installed SDK with libmoq5-service.pc for the rows; empty stages this tree")
 # An SDK whose pkg-config closure spans its dependency prefixes (the WTQuic
 # managed SDK Requires the wtquic install's own .pc files) names their
 # pkg-config directories here; the rows search them beside the SDK's own.
@@ -279,7 +279,7 @@ if(MOQ_PICOQUIC_SOURCE_DIR)
 endif()
 
 # The SDK the rows consume, staged from this tree or named, and required to
-# carry libmoq-service.pc and libmoq-core.pc (the configurations the
+# carry libmoq5-service.pc and libmoq5-core.pc (the configurations the
 # binding links).
 add_test(NAME rust_sdk_install
     COMMAND ${CMAKE_COMMAND}

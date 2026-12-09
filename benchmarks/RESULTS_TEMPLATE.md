@@ -95,5 +95,5 @@ out. Steady-state `allocs / objects` is the headline (currently 1/object).
   (N independent pairs). The distinction is semantic: session_scale
   models N independent publishers; process_fanout models one input
   forwarded to N downstream sessions with a shared payload rcbuf.
-- Once libmoq-relay exists, process_fanout should be supplemented
+- Once libmoq5-relay exists, process_fanout should be supplemented
   with a relay-API benchmark.

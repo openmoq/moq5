@@ -24,7 +24,7 @@ free-threaded CPython, or Windows in this foundation.
 
 This is an external-SDK source build. Install a compatible LibMoQ service SDK
 and its selected backend dependencies first. CMake must be able to resolve
-`find_package(libmoq CONFIG REQUIRED COMPONENTS service)` and `moq::service`
+`find_package(libmoq5 CONFIG REQUIRED COMPONENTS service)` and `moq::service`
 from that installation, for example through `CMAKE_PREFIX_PATH`. Build the
 Python package with the packaging files in this directory using CPython 3.12
 or later. The installed native libraries must also be available to the runtime

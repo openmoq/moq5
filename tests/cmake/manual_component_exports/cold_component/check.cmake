@@ -52,7 +52,7 @@ foreach(managed IN LISTS managed_cases)
             set(package "${build}/libmoq")
             set(expected "${build_expected}")
         else()
-            set(package "${prefix}/${package_libdir}/cmake/libmoq")
+            set(package "${prefix}/${package_libdir}/cmake/libmoq5")
             set(expected "${installed_expected}")
         endif()
         set(expectation "${WORK}/cold-${managed}-${view}-expected.cmake")
@@ -64,7 +64,7 @@ foreach(managed IN LISTS managed_cases)
         set(consumer "${WORK}/cold-${managed}-${view}")
         command("cold-${managed}-${view}-configure" "${expect}" "${CMAKE_COMMAND}" ${context}
             -S "${fixture}/cold_component/consumer" -B "${consumer}" -G Ninja -DCMAKE_BUILD_TYPE=Debug
-            "-Dlibmoq_DIR=${package}" "-DMOQ_COLD_COMPONENT=${component}"
+            "-Dlibmoq5_DIR=${package}" "-DMOQ_COLD_COMPONENT=${component}"
             "-DEXPECTED_FILE=${expectation}" "-DEXPECT_THREADS=${closure}" ${provider})
         if(expect STREQUAL "PASS")
             include("${consumer}/cold-import.cmake")

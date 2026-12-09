@@ -34,7 +34,7 @@
  * references the private core symbol push_action(). A compiler that emits
  * unused statics -- GCC without an optimization level does -- then leaves that
  * reference in the object, and it cannot be linked against a shared
- * libmoq-core, where push_action is hidden. */
+ * libmoq5-core, where push_action is hidden. */
 #include "../../core/src/session/session_internal.h"
 
 static int failures = 0;

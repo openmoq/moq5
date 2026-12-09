@@ -1,6 +1,6 @@
 # One pkg-config file per dependency-free tier.
 #
-# libmoq.pc names every enabled component, adapters included. A tier file
+# libmoq5.pc names every enabled component, adapters included. A tier file
 # names one tier and requires only the tiers below it, so a consumer of the
 # core, the simulator or the media parsers links nothing else. Each owning
 # component calls moq_install_tier_pc() beside its own install rule; a tier
@@ -9,7 +9,7 @@
 # This file is also included by the install script and by tests in script
 # mode, so everything outside moq_install_tier_pc() must work without a
 # project.
-set(MOQ_TIER_PC_TEMPLATE "${CMAKE_CURRENT_LIST_DIR}/libmoq-tier.pc.in")
+set(MOQ_TIER_PC_TEMPLATE "${CMAKE_CURRENT_LIST_DIR}/libmoq5-tier.pc.in")
 
 # Stands for the install prefix in a generated file until it is installed.
 # A plain word: this file is also read by the install script, whose policy

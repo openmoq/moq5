@@ -14,11 +14,11 @@ endif()
 # sees there, so the checks below observe the installed module itself.
 set(CMAKE_PROJECT_picoquic_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/project_probe.cmake")
 
-find_package(libmoq REQUIRED COMPONENTS ${MOQ_CONSUMER_COMPONENT})
+find_package(libmoq5 REQUIRED COMPONENTS ${MOQ_CONSUMER_COMPONENT})
 
-string(FIND "${libmoq_DIR}" "${MOQ_CONSUMER_PREFIX}/" prefix_at)
+string(FIND "${libmoq5_DIR}" "${MOQ_CONSUMER_PREFIX}/" prefix_at)
 if(NOT prefix_at EQUAL 0)
-    message(FATAL_ERROR "libmoq resolved from ${libmoq_DIR}, not the installed prefix ${MOQ_CONSUMER_PREFIX}")
+    message(FATAL_ERROR "libmoq resolved from ${libmoq5_DIR}, not the installed prefix ${MOQ_CONSUMER_PREFIX}")
 endif()
 if(NOT TARGET picoquic-core)
     message(FATAL_ERROR "source-mode FindPicoquic did not add picoquic-core")
@@ -63,7 +63,7 @@ if(_LIBMOQ_ADAPTER_PICOQUIC_NEEDS_OPENSSL AND NOT (DEFINED WITH_OPENSSL AND NOT 
     set(raw "")
     foreach(imp IN ITEMS OpenSSL::SSL OpenSSL::Crypto)
         if(NOT TARGET ${imp})
-            message(FATAL_ERROR "${imp} is not a target after find_package(libmoq)")
+            message(FATAL_ERROR "${imp} is not a target after find_package(libmoq5)")
         endif()
         get_target_property(loc ${imp} IMPORTED_LOCATION)
         if(loc)

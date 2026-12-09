@@ -6,12 +6,12 @@ features:
 
 | Feature | Tier | Headers | Package |
 |---|---|---|---|
-| (none) | the core: the session, its vocabulary, the publisher and subscriber facades | `types`, `rcbuf`, `version`, `location`, `fill`, `cluster`, `session`, `transport_binding`, `connection_target`, `publisher`, `subscriber` | `libmoq-core` |
-| `sim` | the deterministic simulator | `sim` | `libmoq-sim` |
-| `media` | the media parsers | `loc`, `cmaf`, `media_object`, `msf` | `libmoq-media` |
-| `locmaf` (implies `media`) | the LOCMAF encoder and decoder | `locmaf` | `libmoq-locmaf` (beside `libmoq-media` or `libmoq-service`) |
-| `service` (implies `media`) | the managed endpoint, media sender and receiver | `endpoint`, `media_auth`, `media_sender`, `media_receiver` | `libmoq-service` |
-| `player` (implies `service`) | the media player and the playback configuration it takes | `playback` (that configuration), `media_player` | `libmoq-service` |
+| (none) | the core: the session, its vocabulary, the publisher and subscriber facades | `types`, `rcbuf`, `version`, `location`, `fill`, `cluster`, `session`, `transport_binding`, `connection_target`, `publisher`, `subscriber` | `libmoq5-core` |
+| `sim` | the deterministic simulator | `sim` | `libmoq5-sim` |
+| `media` | the media parsers | `loc`, `cmaf`, `media_object`, `msf` | `libmoq5-media` |
+| `locmaf` (implies `media`) | the LOCMAF encoder and decoder | `locmaf` | `libmoq5-locmaf` (beside `libmoq5-media` or `libmoq5-service`) |
+| `service` (implies `media`) | the managed endpoint, media sender and receiver | `endpoint`, `media_auth`, `media_sender`, `media_receiver` | `libmoq5-service` |
+| `player` (implies `service`) | the media player and the playback configuration it takes | `playback` (that configuration), `media_player` | `libmoq5-service` |
 
 The core's codec headers (`codec`, `control`, `buf`, `kvp`, `wire`,
 `vi64`) are not bound. Each tier is generated into a file of its own, in
@@ -44,17 +44,17 @@ Cargo unifies features across a dependency graph, so the build script binds
 and links the union of the tiers every crate asked for, from one source:
 the installed SDK, found through pkg-config. There is no other source and no
 fallback. Each tier links through its own package: the core alone through
-`libmoq-core`; the simulator through `libmoq-sim`, the media parsers
-through `libmoq-media` and the LOCMAF encoder and decoder through
-`libmoq-locmaf` (each `Requires` the core's); the service through
-`libmoq-service`, whose `Requires` closure carries the core, the media
+`libmoq5-core`; the simulator through `libmoq5-sim`, the media parsers
+through `libmoq5-media` and the LOCMAF encoder and decoder through
+`libmoq5-locmaf` (each `Requires` the core's); the service through
+`libmoq5-service`, whose `Requires` closure carries the core, the media
 parsers and every managed provider the SDK expresses through pkg-config.
-`libmoq.pc` is never probed for a lower tier: it names every component the
+`libmoq5.pc` is never probed for a lower tier: it names every component the
 SDK was built with, adapters included. Every package the graph needs must
 resolve, and the whole SDK-owned metadata the graph depends on -- the
-packages probed and every `libmoq.pc` and `libmoq-*.pc` their `Requires`
+packages probed and every `libmoq5.pc` and `libmoq5-*.pc` their `Requires`
 and `Requires.private` name, transitively (for the service, its aggregate
-`libmoq.pc` and the managed adapters' packages) -- must come from one
+`libmoq5.pc` and the managed adapters' packages) -- must come from one
 pkg-config directory and report one version. That metadata is only read:
 it adds no link line, and the aggregate is never linked for a lower tier.
 External providers (wtquic, MsQuic, OpenSSL) keep their own prefixes and
@@ -63,19 +63,19 @@ that disagree on their version fails the build, naming what was asked for,
 what was found and the remedy. The build script prints which tiers it bound,
 from which directory and why (shown by `cargo build -vv`, and written to
 `provenance.txt` beside the bindings). It declares `links = "moq"` and
-exports the include directories to dependents as `DEP_MOQ_INCLUDE`.
+exports the include directories to dependents as `DEP_MOQ5_INCLUDE`.
 
 - `MOQ_PREFIX`: an install prefix whose `lib/pkgconfig` (and `lib64/pkgconfig`
   when present) goes first on `PKG_CONFIG_PATH`.
-- `LIBMOQ_CORE_STATIC`, `LIBMOQ_SIM_STATIC`, `LIBMOQ_MEDIA_STATIC`,
-  `LIBMOQ_LOCMAF_STATIC`, `LIBMOQ_SERVICE_STATIC` (each with its `_DYNAMIC`
+- `LIBMOQ5_CORE_STATIC`, `LIBMOQ5_SIM_STATIC`, `LIBMOQ5_MEDIA_STATIC`,
+  `LIBMOQ5_LOCMAF_STATIC`, `LIBMOQ5_SERVICE_STATIC` (each with its `_DYNAMIC`
   form, and the
   `PKG_CONFIG_ALL_*` forms): the `pkg-config` crate's static/shared
   selection for each package it probes. Unset, the installed libraries
   decide which kind links, but pkg-config then reports only the `.pc` files'
   public `Libs`: an SDK installed static whose `.pc` files keep dependencies
   in `Libs.private` (the WTQuic managed SDK's `wtquic-msquic.pc` keeps
-  msquic there) links only with `LIBMOQ_SERVICE_STATIC=1`.
+  msquic there) links only with `LIBMOQ5_SERVICE_STATIC=1`.
 - `PKG_CONFIG_PATH`: an SDK whose pkg-config closure spans its dependency
   prefixes (the WTQuic managed SDK Requires the wtquic install's own `.pc`
   files) needs their pkg-config directories on it beside `MOQ_PREFIX`.
@@ -125,15 +125,15 @@ linked or run.
 ## Supported SDKs and the qualified baseline
 
 Supported SDK builds are the ones that install the tier packages a graph
-needs: `libmoq-core.pc` (every SDK of this tree), `libmoq-sim.pc`
-(`MOQ_BUILD_SIM=ON`), `libmoq-media.pc` (all five media parsers, MPEG-TS
-included), `libmoq-locmaf.pc` (`MOQ_BUILD_LOCMAF=ON`) and, for the service,
-`libmoq-service.pc`: the service tier
+needs: `libmoq5-core.pc` (every SDK of this tree), `libmoq5-sim.pc`
+(`MOQ_BUILD_SIM=ON`), `libmoq5-media.pc` (all five media parsers, MPEG-TS
+included), `libmoq5-locmaf.pc` (`MOQ_BUILD_LOCMAF=ON`) and, for the service,
+`libmoq5-service.pc`: the service tier
 without adapters, picoquic raw-QUIC plus PicoWT managed, and the WTQuic
 managed backends. A service built with mvfst, proxygen or the direct MsQuic
-managed backend installs no `libmoq-service.pc` and is not linked; the
+managed backend installs no `libmoq5-service.pc` and is not linked; the
 build script reports what it found (no pkg-config, or no package on the
-search path, and whether `libmoq.pc` resolved there) with the remedies,
+search path, and whether `libmoq5.pc` resolved there) with the remedies,
 never a guessed link line.
 
 Compatibility is by declaration, not version number: the build fails when a

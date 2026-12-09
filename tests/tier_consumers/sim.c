@@ -1,5 +1,5 @@
 /* A program that needs the simulator and, through it, the core. Built as C
- * and as C++ from `pkg-config --cflags --libs libmoq-sim`. Silent on
+ * and as C++ from `pkg-config --cflags --libs libmoq5-sim`. Silent on
  * success. */
 #include <stdio.h>
 

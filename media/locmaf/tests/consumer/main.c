@@ -1,4 +1,4 @@
-/* An installed moq::locmaf, found with find_package(libmoq): encode one CMAF
+/* An installed moq::locmaf, found with find_package(libmoq5): encode one CMAF
  * chunk as a LOCMAF Object, decode it, and write the canonical chunk back,
  * byte for byte. Built as C and as C++. */
 #include <moq/locmaf.h>

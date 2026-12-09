@@ -33,11 +33,11 @@ with the caller's obligations stated.
 ## Linking
 
 With this crate and the core crate in a graph, `moq5-sys` probes
-`libmoq-media.pc`, which links the five media parsers (LOC, CMAF, MPEG-TS,
+`libmoq5-media.pc`, which links the five media parsers (LOC, CMAF, MPEG-TS,
 media object, MSF) and the core, and nothing of the service tier or a
 transport adapter. An SDK installs that package only when it builds all
 five parsers (`MOQ_BUILD_MPEG2TS` among them); without it the build is
-refused with the remedy. The `locmaf` feature adds `libmoq-locmaf.pc`
+refused with the remedy. The `locmaf` feature adds `libmoq5-locmaf.pc`
 (LOCMAF and the CMAF library it uses, installed by an SDK built with
 `MOQ_BUILD_LOCMAF=ON`), and is refused the same way without it.
 

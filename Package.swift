@@ -225,8 +225,8 @@ if !enableService {
 
 // The installed-mode MoQService product requires a CMake-installed service
 // tier with a pkg-config file: the picoquic-family backends and the
-// wtquic-Network backend qualify (its chain is libmoq-service ->
-// libmoq-wtquic-network-managed -> wtquic-network); an mvfst/proxygen/
+// wtquic-Network backend qualify (its chain is libmoq5-service ->
+// libmoq5-wtquic-network-managed -> wtquic-network); an mvfst/proxygen/
 // MsQuic-enabled service install has no pkg-config file by design.
 // Build with: MOQ_SERVICE=1 PKG_CONFIG_PATH=<prefix>/lib/pkgconfig swift build
 //
@@ -289,8 +289,8 @@ if enableService {
             .systemLibrary(
                 name: "CMoQService",
                 path: "bindings/swift/SystemModules/CMoQService",
-                pkgConfig: "libmoq-service",
-                providers: [.brew(["libmoq"])]
+                pkgConfig: "libmoq5-service",
+                providers: [.brew(["libmoq5"])]
             ),
             .target(
                 name: "MoQService",
@@ -407,8 +407,8 @@ if enableTransport {
         .systemLibrary(
             name: "CMoQTransport",
             path: "bindings/swift/SystemModules/CMoQTransport",
-            pkgConfig: "libmoq",
-            providers: [.brew(["libmoq"])]
+            pkgConfig: "libmoq5",
+            providers: [.brew(["libmoq5"])]
         ),
         .target(
             name: "MoQTransport",

@@ -43,7 +43,7 @@ target_compile_features(moq-adapter-proxygen-wt PUBLIC cxx_std_17)
 
 set_target_properties(moq-adapter-proxygen-wt PROPERTIES
     CXX_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-adapter-proxygen-wt
+    OUTPUT_NAME moq5-adapter-proxygen-wt
     EXPORT_NAME adapter-proxygen-wt
 )
 
@@ -64,7 +64,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
         -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror> -Wno-unused-parameter)
 endif()
 
-# -- Install (separate from core libmoqTargets) ---------------------
+# -- Install (separate from core libmoq5Targets) ---------------------
 
 # Install ONLY the single public header explicitly — preserves the
 # "only this surface is public" rule. Internal headers (e.g.
@@ -79,11 +79,11 @@ install(FILES include/moq/proxygen_wt.hpp
 # when both adapters are enabled.
 if(MOQ_BUILD_PACKAGE_EXPORTS)
     install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../mvfst/cmake/FindSodium.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq)
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5)
 endif()
 
 # The actual target carries the package's c-ares search directory as usage.
-moq_export_component(moq-adapter-proxygen-wt adapter-proxygen-wt libmoqAdapterProxygenWtTargets)
+moq_export_component(moq-adapter-proxygen-wt adapter-proxygen-wt libmoq5AdapterProxygenWtTargets)
 
 # -- Managed client facade (owns connect + thread + session) ---------
 # Separate target: the managed facade uses C++20 coroutines (proxygen
@@ -107,7 +107,7 @@ target_compile_features(moq-adapter-proxygen-wt-managed PUBLIC cxx_std_20)
 
 set_target_properties(moq-adapter-proxygen-wt-managed PROPERTIES
     CXX_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-adapter-proxygen-wt-managed
+    OUTPUT_NAME moq5-adapter-proxygen-wt-managed
     EXPORT_NAME adapter-proxygen-wt-managed)
 
 target_compile_definitions(moq-adapter-proxygen-wt-managed PRIVATE MOQ_BUILDING)
@@ -131,7 +131,7 @@ install(FILES include/moq/proxygen_wt_managed.h
 
 # Build-tree imported target (absolute paths).
 moq_export_component(moq-adapter-proxygen-wt-managed
-    adapter-proxygen-wt-managed libmoqAdapterProxygenWtManagedTargets)
+    adapter-proxygen-wt-managed libmoq5AdapterProxygenWtManagedTargets)
 
 # -- Tests -----------------------------------------------------------
 if(MOQ_BUILD_TESTS)
@@ -322,7 +322,7 @@ if(MOQ_BUILD_TESTS)
         "execute_process(COMMAND \${CMAKE_COMMAND}\n"
         "    -S \"${_pxg_consumer_src}\"\n"
         "    -B \"${_pxg_consumer_bin}\"\n"
-        "    \"-Dlibmoq_DIR=${PROJECT_BINARY_DIR}\"\n"
+        "    \"-Dlibmoq5_DIR=${PROJECT_BINARY_DIR}\"\n"
         "    -C \"${_consumer_cache}\"\n"
         "    -G \"${CMAKE_GENERATOR}\"\n"
         "    RESULT_VARIABLE rc)\n"
@@ -379,7 +379,7 @@ if(MOQ_BUILD_TESTS)
         "execute_process(COMMAND \${CMAKE_COMMAND}\n"
         "    -S \"${_pxg_consumer_src}\"\n"
         "    -B \"${_pxg_install_bin}\"\n"
-        "    \"-Dlibmoq_DIR=${_pxg_install_prefix}/${CMAKE_INSTALL_LIBDIR}/cmake/libmoq\"\n"
+        "    \"-Dlibmoq5_DIR=${_pxg_install_prefix}/${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5\"\n"
         "    -C \"${_consumer_cache}\"\n"
         "    -G \"${CMAKE_GENERATOR}\"\n"
         "    RESULT_VARIABLE rc)\n"

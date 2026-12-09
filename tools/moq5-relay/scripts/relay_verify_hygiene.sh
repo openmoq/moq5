@@ -9,7 +9,7 @@
 #                                 record and no debug counters.
 # Usage:
 #   relay_verify_hygiene.sh <moq5-relay> <moq-relay-verify> <moq-relay-measure> \
-#                           <libmoq-relay-core> <libmoq-relay>
+#                           <libmoq5-relay-core> <libmoq5-relay>
 # All five arguments are MANDATORY: the three blocked-arm binaries plus the
 # two PRODUCTION libraries. Archives are checked directly because
 # final-binary dead stripping can hide a debug symbol that is nonetheless

@@ -67,7 +67,7 @@ jobs:
           CMAKE
           trap 'rc=$?; scripts/check_macos_deploy_lane.sh probe-logs build/python-sdk/CMakeFiles || rc=$?; exit "$rc"' EXIT
           cmake -S . -B build/python-sdk -G Ninja \
-            -DCMAKE_PROJECT_libmoq_INCLUDE="$RUNNER_TEMP/python-logs/consumer-context.cmake" \
+            -DCMAKE_PROJECT_libmoq5_INCLUDE="$RUNNER_TEMP/python-logs/consumer-context.cmake" \
             -Werror=dev -Werror=deprecated \
             -DCMAKE_BUILD_TYPE=Debug -DBUILD_SHARED_LIBS="$SDK_SHARED" \
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \

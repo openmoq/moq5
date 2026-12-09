@@ -47,12 +47,12 @@ expect("Linux shared library is a runtime image" "${_v}" "1")
 
 # A consumer can report the libraries actually mapped in its own process,
 # without enabling loader debug output during sanitizer initialization.
-set(_image_list "MOQ_LOADED_IMAGE\t/p/lib/libmoq-core.so\nMOQ_LOADED_IMAGE\t/q/error directory/libmsquic.so")
+set(_image_list "MOQ_LOADED_IMAGE\t/p/lib/libmoq5-core.so\nMOQ_LOADED_IMAGE\t/q/error directory/libmsquic.so")
 loader_only_image_records("${_image_list}" ImageList _why)
 expect_empty("direct image report accepted" "${_why}")
 loader_parse_images("${_image_list}" ImageList _reported)
 expect("direct image report paths preserved" "${_reported}"
-       "/p/lib/libmoq-core.so;/q/error directory/libmsquic.so")
+       "/p/lib/libmoq5-core.so;/q/error directory/libmsquic.so")
 loader_parse_image_report(0 "${_image_list}" "" _accepted _why)
 expect_empty("successful report with empty stderr accepted" "${_why}")
 expect("successful report returns its images" "${_accepted}" "${_reported}")
@@ -83,7 +83,7 @@ foreach(_bad_report
     expect_nonempty("malformed image report or adjacent diagnostic refused: ${_bad_report}"
                     "${_why}")
 endforeach()
-foreach(_padded "/foreign/libmsquic.so" "/p/lib/libmoq-core.so")
+foreach(_padded "/foreign/libmsquic.so" "/p/lib/libmoq5-core.so")
     loader_only_image_records("${_image_list}\n MOQ_LOADED_IMAGE\t${_padded}"
                               ImageList _why)
     expect_nonempty("padded foreign or duplicate image cannot disappear: ${_padded}" "${_why}")
@@ -91,11 +91,11 @@ endforeach()
 loader_parse_images("MOQ_LOADED_IMAGE\t/path;with__SEMI__/libmsquic.so " ImageList _opaque)
 expect("direct image path preserves separators and trailing space" "${_opaque}"
        "/path\\;with__SEMI__/libmsquic.so ")
-loader_require_images("${_reported};/p/lib/libmoq-core.so"
-    "/p/lib/libmoq-core.so;/q/error directory/libmsquic.so" "/p/lib" duplicate_report _why)
+loader_require_images("${_reported};/p/lib/libmoq5-core.so"
+    "/p/lib/libmoq5-core.so;/q/error directory/libmsquic.so" "/p/lib" duplicate_report _why)
 expect_nonempty("duplicate direct image remains a failure" "${_why}")
 loader_require_images("${_reported};/foreign/libmsquic.so"
-    "/p/lib/libmoq-core.so;/q/error directory/libmsquic.so" "/p/lib" foreign_report _why)
+    "/p/lib/libmoq5-core.so;/q/error directory/libmsquic.so" "/p/lib" foreign_report _why)
 expect_nonempty("foreign direct image remains a failure" "${_why}")
 
 # Keep these records in scalars: putting the counterexamples in a CMake list
@@ -105,7 +105,7 @@ set(_boundary_close "${_image_list}\nMOQ_LOADED_IMAGE\t/foreign/]scratch/libmsqu
 set(_boundary_backslash "${_image_list}\nMOQ_LOADED_IMAGE\t/foreign/libmsquic.so\\\nMOQ_LOADED_IMAGE\t/usr/lib/libc.so.6")
 set(_boundary_balanced "${_image_list}\nMOQ_LOADED_IMAGE\t/foreign/[scratch]/libmsquic.so")
 set(_boundary_tab "${_image_list}\nMOQ_LOADED_IMAGE\t/foreign/libmsquic.so\textra")
-string(REPLACE "libmoq-core" "libmoq-\rcore" _boundary_cr "${_image_list}")
+string(REPLACE "libmoq5-core" "libmoq5-\rcore" _boundary_cr "${_image_list}")
 set(_boundary_blank "${_image_list}\n\nMOQ_LOADED_IMAGE\t/usr/lib/libc.so.6")
 set(_boundary_whitespace "${_image_list}\n \nMOQ_LOADED_IMAGE\t/usr/lib/libc.so.6")
 set(_boundary_root "${_image_list}\nMOQ_LOADED_IMAGE\t/")
@@ -136,17 +136,17 @@ loader_artifact_is_shared("/p/lib/libx.so.2.5.9" _v)
 expect("versioned Linux shared library is a runtime image" "${_v}" "1")
 
 # -- parsing, both platforms ------------------------------------------------
-set(_darwin "dyld[123]: <AAAA-BBBB> /p/lib/libmoq-core.dylib
+set(_darwin "dyld[123]: <AAAA-BBBB> /p/lib/libmoq5-core.dylib
 dyld[123]: <CCCC-DDDD> /q/lib/libwtquic.dylib
 dyld[123]: <EEEE-FFFF> /usr/lib/libSystem.B.dylib")
 loader_parse_images("${_darwin}" Darwin _d)
 list(LENGTH _d _dn)
 expect("darwin parse count" "${_dn}" "3")
 list(GET _d 0 _d0)
-expect("darwin first image" "${_d0}" "/p/lib/libmoq-core.dylib")
+expect("darwin first image" "${_d0}" "/p/lib/libmoq5-core.dylib")
 
-set(_linux "      1234:     find library=libmoq-core.so [0]; searching
-      1234:     calling init: /p/lib/libmoq-core.so
+set(_linux "      1234:     find library=libmoq5-core.so [0]; searching
+      1234:     calling init: /p/lib/libmoq5-core.so
       1234:     calling init: /q/lib/libwtquic.so")
 loader_parse_images("${_linux}" Linux _l)
 list(LENGTH _l _ln)
@@ -186,13 +186,13 @@ expect_nonempty("paths are compared as paths, not regexes" "${_why}")
 # -- an ADDITIONAL image of a dependency family, wherever it came from -------
 # The families this gate owns are LibMoQ, WTQuic and MsQuic. A second copy from
 # an unrelated directory is a mixed dependency, not a bystander.
-set(_ok3 "/p/lib/libmoq-core.dylib;/q/lib/libwtquic.dylib;/m/lib/libmsquic.dylib")
-set(_exp3 "/p/lib/libmoq-core.dylib;/q/lib/libwtquic.dylib;/m/lib/libmsquic.dylib")
+set(_ok3 "/p/lib/libmoq5-core.dylib;/q/lib/libwtquic.dylib;/m/lib/libmsquic.dylib")
+set(_exp3 "/p/lib/libmoq5-core.dylib;/q/lib/libwtquic.dylib;/m/lib/libmsquic.dylib")
 loader_require_images("${_ok3}" "${_exp3}" "/p/lib;/q/lib" base _why)
 expect_empty("the exact three-family set is accepted" "${_why}")
 
 foreach(_extra "/elsewhere/libmsquic.dylib" "/elsewhere/libwtquic-x.dylib"
-               "/elsewhere/libmoq-extra.dylib")
+               "/elsewhere/libmoq5-extra.dylib")
     loader_require_images("${_ok3};${_extra}" "${_exp3}" "/p/lib;/q/lib"
                           extra _why)
     expect_nonempty("an extra ${_extra} outside owned dirs is refused" "${_why}")
@@ -259,7 +259,7 @@ expect_nonempty("a dyld warning is refused" "${_why}")
 # the record KIND decides, not a word anywhere in the line: a valid image
 # whose path contains "error" is data, not a diagnostic
 loader_only_image_records(
-"dyld[123]: <AAAA> /work/error-handling/lib/libmoq-core.dylib" Darwin _why)
+"dyld[123]: <AAAA> /work/error-handling/lib/libmoq5-core.dylib" Darwin _why)
 expect_empty("a valid image path containing 'error' is accepted" "${_why}")
 loader_only_image_records(
 "dyld[123]: WARNING: injected diagnostic" Darwin _why)
@@ -268,7 +268,7 @@ loader_only_image_records(
 "dyld[123]: some unknown record kind" Darwin _why)
 expect_nonempty("an unknown dyld record kind is refused" "${_why}")
 loader_only_image_records(
-"      99:     calling init: /work/error-handling/lib/libmoq-core.so" Linux _why)
+"      99:     calling init: /work/error-handling/lib/libmoq5-core.so" Linux _why)
 expect_empty("a linux image path containing 'error' is accepted" "${_why}")
 loader_only_image_records("      99:     something unknown here" Linux _why)
 expect_nonempty("an unknown linux record is refused" "${_why}")
@@ -320,7 +320,7 @@ loader_require_images("${_asan_imgs}" "/missing/libmsquic.dylib"
     "/p/lib;/q/lib" missing _why)
 expect_nonempty("ASan info cannot supply a missing provider image" "${_why}")
 loader_require_images("${_asan_imgs};/wrong/libwtquic.dylib"
-    "/p/lib/libmoq-core.dylib;/q/lib/libwtquic.dylib"
+    "/p/lib/libmoq5-core.dylib;/q/lib/libwtquic.dylib"
     "/p/lib;/q/lib" wrong _why)
 expect_nonempty("ASan info cannot excuse a wrong provider image" "${_why}")
 
@@ -345,9 +345,9 @@ string(REPLACE "      77:" "      78:" _l_other_pid "${_llookup}")
 loader_only_image_records("${_lpre}\n${_l_other_pid}" Linux _why TRUE)
 expect_nonempty("a lookup by another process refused" "${_why}")
 foreach(_injected
-    "      77:\t/w/lib/libmoq-core.so: error: symbol lookup error: undefined symbol: moq_session_create (fatal)"
+    "      77:\t/w/lib/libmoq5-core.so: error: symbol lookup error: undefined symbol: moq_session_create (fatal)"
     "      77:\t${_lprog}: error: symbol lookup error: undefined symbol: __isoc99_printf (fatal) trailing"
-    "      77:\t${_lprog}: error while loading shared libraries: libmoq-core.so: cannot open shared object file"
+    "      77:\t${_lprog}: error while loading shared libraries: libmoq5-core.so: cannot open shared object file"
     "      77:\terror: symbol lookup error: undefined symbol: __isoc99_printf (fatal)"
     "      77:\tw/tier consumers/consumer-core-C: error: symbol lookup error: undefined symbol: __isoc99_printf (fatal)")
     loader_only_image_records("${_lpre}\n${_injected}" Linux _why TRUE)
@@ -356,7 +356,7 @@ endforeach()
 
 # -- the named pre-main discriminator ---------------------------------------
 loader_is_missing_library(133
-"dyld[1]: Library not loaded: @rpath/libmoq-core.dylib
+"dyld[1]: Library not loaded: @rpath/libmoq5-core.dylib
   Reason: no LC_RPATH's found" Darwin _v)
 expect("darwin missing library recognised" "${_v}" "1")
 
@@ -376,7 +376,7 @@ loader_is_missing_library(0
   Reason: tried:" Darwin _v)
 expect("a successful run is never the failure" "${_v}" "0")
 loader_is_missing_library(127
-"consumer: error while loading shared libraries: libmoq-core.so: cannot open shared object file: No such file"
+"consumer: error while loading shared libraries: libmoq5-core.so: cannot open shared object file: No such file"
 Linux _v)
 expect("linux missing library recognised" "${_v}" "1")
 loader_is_missing_library(1 "consumer: create failed" Linux _v)

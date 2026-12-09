@@ -12,9 +12,9 @@
 #
 # Args:
 #   1  cmake executable
-#   2  pkg-config package(s): a single package (e.g. libmoq-pico-wt,
-#      libmoq-pico-wt-managed, or libmoq) OR a space-separated list passed
-#      as one arg (e.g. "libmoq-pico-wt-managed libmoq" for the verifier
+#   2  pkg-config package(s): a single package (e.g. libmoq5-pico-wt,
+#      libmoq5-pico-wt-managed, or libmoq) OR a space-separated list passed
+#      as one arg (e.g. "libmoq5-pico-wt-managed libmoq" for the verifier
 #      cross-link). pkg-config resolves multiple packages in one call.
 #   3  consumer .c source (reuses the CMake consumer's main.c)
 #   4  libmoq build dir (already built)

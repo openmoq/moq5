@@ -8,7 +8,7 @@
  * are real references.
  *
  * It is substituted for the SDK's service library through pkg-config alone:
- * run.sh writes a libmoq-service.pc whose Libs name this archive and whose
+ * run.sh writes a libmoq5-service.pc whose Libs name this archive and whose
  * Requires is the real libmoq. Nothing in moq5-sys or moq5 knows it exists.
  *
  * Symbols deliberately absent: moq_media_track_desc_get (the binding reads

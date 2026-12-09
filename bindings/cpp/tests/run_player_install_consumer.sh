@@ -5,7 +5,7 @@
 # Proves `make install` consumption of <moq/media_player.hpp>: install a
 # BUILD_HTTP picoquic and libmoq to a temp prefix, then build the player
 # consumer project against THAT prefix -- not the build tree -- linking only
-# moq::cpp and moq::service via find_package(libmoq COMPONENTS service).
+# moq::cpp and moq::service via find_package(libmoq5 COMPONENTS service).
 # The parent's library type (static or shared) and configuration are what
 # get installed. Both children take the parent's full build context
 # (compilers, flags including sanitizers, Apple architectures and sysroot)
@@ -124,7 +124,7 @@ if [ -n "$WTQUIC_DIR" ]; then
 fi
 "$CMAKE" -C "$PRELOAD" -G "$GENERATOR" -S "$CONSUMER_SRC" -B "$CONB" \
     -DCMAKE_PREFIX_PATH="$P" \
-    -Dlibmoq_DIR="$P/$LIBDIR/cmake/libmoq" \
+    -Dlibmoq5_DIR="$P/$LIBDIR/cmake/libmoq5" \
     -Dpicoquic_DIR="$P/$LIBDIR/cmake/picoquic" \
     -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF \
     -DMOQ_PICOTLS_PREFIX="$PICOTLS_PREFIX" -DPTLS_INCLUDE_DIR="$PTLS_INCLUDE_DIR" \

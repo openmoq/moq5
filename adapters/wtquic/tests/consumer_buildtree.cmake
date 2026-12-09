@@ -1,6 +1,6 @@
 # Build and run the standalone consumer against the libmoq BUILD tree:
-#     find_package(libmoq REQUIRED COMPONENTS adapter-wtquic)
-# resolved via -Dlibmoq_DIR=<build dir> (the generated build-tree config
+#     find_package(libmoq5 REQUIRED COMPONENTS adapter-wtquic)
+# resolved via -Dlibmoq5_DIR=<build dir> (the generated build-tree config
 # bakes the wtquic package location this build resolved).
 #
 # Args (all -D): BUILD (libmoq build dir), SRC (consumer source dir),
@@ -30,7 +30,7 @@ endif()
 
 moq_consumer_execute(
     COMMAND ${CMAKE_COMMAND} -S "${SRC}" -B "${_cbuild}"
-        "-Dlibmoq_DIR=${BUILD}" ${_fwd}
+        "-Dlibmoq5_DIR=${BUILD}" ${_fwd}
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
 if(NOT _rc EQUAL 0)
     message(FATAL_ERROR "consumer configure failed:\n${_out}")

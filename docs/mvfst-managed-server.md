@@ -152,7 +152,7 @@ cmake --build build
 The mvfst adapter is consumed via CMake components:
 
 ```cmake
-find_package(libmoq REQUIRED COMPONENTS adapter-mvfst)
+find_package(libmoq5 REQUIRED COMPONENTS adapter-mvfst)
 target_link_libraries(app PRIVATE moq::adapter-mvfst)
 ```
 
@@ -160,7 +160,7 @@ The public API is C-compatible, but CMake consumers need a C++
 toolchain available to link the mvfst adapter. The component
 config enables CXX automatically if needed.
 
-The adapter is not included in the default `libmoq.pc` to avoid
+The adapter is not included in the default `libmoq5.pc` to avoid
 pulling C++/mvfst dependencies for C-only consumers.
 
 Run the example server:

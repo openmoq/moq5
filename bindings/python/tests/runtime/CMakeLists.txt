@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.26)
 project(moq5_runtime_fixture VERSION 0.1.0 LANGUAGES C)
 
-find_package(libmoq 0.1 CONFIG REQUIRED COMPONENTS service)
+find_package(libmoq5 0.1 CONFIG REQUIRED COMPONENTS service)
 
 option(MOQ5_RUNTIME_WARNINGS_AS_ERRORS "Treat fixture warnings as errors" ON)
 

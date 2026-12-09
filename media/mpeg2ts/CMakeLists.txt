@@ -15,13 +15,13 @@ target_compile_features(moq-mpeg2ts PUBLIC c_std_11)
 
 set_target_properties(moq-mpeg2ts PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-mpeg2ts
+    OUTPUT_NAME moq5-mpeg2ts
     EXPORT_NAME mpeg2ts
 )
 
 moq_set_library_version(moq-mpeg2ts)
 install(TARGETS moq-mpeg2ts
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

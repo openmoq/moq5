@@ -8,7 +8,7 @@
 # OTHER moq_wtquic_* symbol may be. It fails on a missing symbol (visibility
 # breakage) or an extra one — including a leaked white-box test seam.
 #
-# Usage: cmake -DLIB=<path-to-libmoq-adapter-wtquic.a/.dylib/.so>
+# Usage: cmake -DLIB=<path-to-libmoq5-adapter-wtquic.a/.dylib/.so>
 #              -P check_wtquic_adapter_symbols.cmake
 
 if(NOT LIB)

@@ -17,9 +17,9 @@ endfunction()
 function(embedding_no_package build)
     set(package_dir "${build}/producer/libmoq")
     file(GLOB advertised LIST_DIRECTORIES FALSE
-        "${package_dir}/*Targets*.cmake" "${package_dir}/libmoqConfig*.cmake"
-        "${package_dir}/libmoqRelayComponents.cmake" "${package_dir}/MoqWtquicApi.cmake"
-        "${package_dir}/cmake-install/libmoqConfig.cmake")
+        "${package_dir}/*Targets*.cmake" "${package_dir}/libmoq5Config*.cmake"
+        "${package_dir}/libmoq5RelayComponents.cmake" "${package_dir}/MoqWtquicApi.cmake"
+        "${package_dir}/cmake-install/libmoq5Config.cmake")
     if(advertised)
         message(FATAL_ERROR "Packaging OFF advertised LibMoQ package files: ${advertised}")
     endif()
@@ -42,9 +42,9 @@ function(embedding_install build label exports)
             message(FATAL_ERROR "Packaging ${exports} lost installed header ${header}")
         endif()
     endforeach()
-    set(pc_files libmoq.pc libmoq-relay-core.pc libmoq-relay.pc)
+    set(pc_files libmoq5.pc libmoq5-relay-core.pc libmoq5-relay.pc)
     if(has_service)
-        list(APPEND pc_files libmoq-service.pc)
+        list(APPEND pc_files libmoq5-service.pc)
     endif()
     foreach(pc IN LISTS pc_files)
         if(NOT EXISTS "${prefix}/${package_libdir}/pkgconfig/${pc}")
@@ -55,7 +55,7 @@ function(embedding_install build label exports)
         command("${label}-consumer-configure" PASS "${CMAKE_COMMAND}" ${context}
             -S "${fixture}/embedding/consumer" -B "${WORK}/${label}-consumer" -G Ninja
             -DCMAKE_BUILD_TYPE=Debug "-DFIXTURE_SOURCE=${fixture}/embedding"
-            "-Dlibmoq_DIR=${prefix}/${package_libdir}/cmake/libmoq"
+            "-Dlibmoq5_DIR=${prefix}/${package_libdir}/cmake/libmoq5"
             "-Dfixture_provider_DIR=${prefix}/${package_libdir}/cmake/fixture_provider")
         command("${label}-consumer-build" PASS "${CMAKE_COMMAND}" --build "${WORK}/${label}-consumer" --parallel 1)
         embedding_run("${WORK}/${label}-consumer" embedding-consumer.cmake "${label}-consumer"
@@ -84,7 +84,7 @@ foreach(exports OFF ON)
         command(provider-build-consumer-configure PASS "${CMAKE_COMMAND}" ${context}
             -S "${fixture}/embedding/consumer" -B "${WORK}/provider-build-consumer" -G Ninja
             -DCMAKE_BUILD_TYPE=Debug "-DFIXTURE_SOURCE=${fixture}/embedding"
-            "-Dlibmoq_DIR=${build}/producer/libmoq" "-Dfixture_provider_DIR=${build}")
+            "-Dlibmoq5_DIR=${build}/producer/libmoq" "-Dfixture_provider_DIR=${build}")
         command(provider-build-consumer-build PASS "${CMAKE_COMMAND}" --build "${WORK}/provider-build-consumer" --parallel 1)
         embedding_run("${WORK}/provider-build-consumer" embedding-consumer.cmake provider-build-consumer)
     endif()
@@ -98,7 +98,7 @@ command(packaging-off-again-configure PASS "${CMAKE_COMMAND}" ${context}
     "-DMOQ_SOURCE=${MOQ_SOURCE}" "-DBUILD_SHARED_LIBS=${MOQ_SHARED}"
     -DMOQ_BUILD_PACKAGE_EXPORTS=OFF -DFIXTURE_PROVIDER_EXPORTS=OFF -DFIXTURE_SERVICE=OFF)
 embedding_no_package("${build}")
-if(EXISTS "${build}/producer/libmoq/libmoqServiceTargets.cmake")
+if(EXISTS "${build}/producer/libmoq/libmoq5ServiceTargets.cmake")
     message(FATAL_ERROR "Disabled service left its owned module after package OFF")
 endif()
 command(packaging-off-again-build PASS "${CMAKE_COMMAND}" --build "${build}" --parallel 1)

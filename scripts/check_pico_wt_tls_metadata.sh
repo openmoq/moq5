@@ -5,9 +5,9 @@ set -euo pipefail
 
 build_dir=${1:?usage: check_pico_wt_tls_metadata.sh BUILD_DIR BACKEND}
 backend=${2:?usage: check_pico_wt_tls_metadata.sh BUILD_DIR BACKEND}
-pc="$build_dir/adapters/pico_wt/libmoq-pico-wt.pc"
-targets="$build_dir/libmoqPicoWtAdapterTargets.cmake"
-config="$build_dir/libmoqConfig.cmake"
+pc="$build_dir/adapters/pico_wt/libmoq5-pico-wt.pc"
+targets="$build_dir/libmoq5PicoWtAdapterTargets.cmake"
+config="$build_dir/libmoq5Config.cmake"
 
 for path in "$pc" "$targets" "$config"; do
     [ -f "$path" ] || { echo "FAIL: missing generated file: $path"; exit 1; }

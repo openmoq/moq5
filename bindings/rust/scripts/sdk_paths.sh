@@ -3,14 +3,14 @@
 # link mode it was installed with, and the link-search assertion the
 # consumer gates make.
 #
-#   moq5_sdk_pkgconfig <prefix>       the directory holding libmoq-service.pc,
+#   moq5_sdk_pkgconfig <prefix>       the directory holding libmoq5-service.pc,
 #                                     or for an SDK without the service the
-#                                     one holding libmoq-core.pc (plus
+#                                     one holding libmoq5-core.pc (plus
 #                                     MOQ5_SDK_PKG_CONFIG_PATH, see below)
 #   moq5_sdk_libdir <prefix>          the SDK's own library directory
 #   moq5_sdk_top_package <prefix>     the SDK's highest tier package:
-#                                     libmoq-service when it has one, else
-#                                     libmoq-core
+#                                     libmoq5-service when it has one, else
+#                                     libmoq5-core
 #   moq5_sdk_runtime_path <prefix> [package]
 #                                     every -L directory of the package's
 #                                     pkg-config closure (default: the top
@@ -22,7 +22,7 @@
 #                                     an SDK without the service)
 #   moq5_sdk_export_link_mode <prefix> state that mode to the pkg-config crate
 #                                     for every tier package it probes
-#                                     (LIBMOQ_<TIER>_STATIC / _DYNAMIC for the
+#                                     (LIBMOQ5_<TIER>_STATIC / _DYNAMIC for the
 #                                     core, sim, media, locmaf and service), each
 #                                     opposite variable cleared, and set
 #                                     MOQ5_SDK_LINK_MODE; it changes the
@@ -37,7 +37,7 @@
 #                                     describe the SDK's own files
 #   moq5_sdk_owned_view <prefix> <dir> [package left out...]
 #                                     copies of every SDK-owned package
-#                                     (libmoq.pc and libmoq-*.pc) in <dir>:
+#                                     (libmoq5.pc and libmoq5-*.pc) in <dir>:
 #                                     one directory and one version, as one
 #                                     SDK, for a fixture that stands one of
 #                                     them in
@@ -60,11 +60,11 @@
 
 # The tier packages moq5-sys probes, by the variable stem the pkg-config
 # crate derives from each name.
-MOQ5_SDK_TIER_STEMS="LIBMOQ_CORE LIBMOQ_SIM LIBMOQ_MEDIA LIBMOQ_LOCMAF LIBMOQ_SERVICE"
+MOQ5_SDK_TIER_STEMS="LIBMOQ5_CORE LIBMOQ5_SIM LIBMOQ5_MEDIA LIBMOQ5_LOCMAF LIBMOQ5_SERVICE"
 
 moq5_sdk_pkgconfig() {
     local d pc
-    for pc in libmoq-service.pc libmoq-core.pc; do
+    for pc in libmoq5-service.pc libmoq5-core.pc; do
         for d in lib/pkgconfig lib64/pkgconfig; do
             if [ -f "$1/$d/$pc" ]; then
                 echo "$1/$d${MOQ5_SDK_PKG_CONFIG_PATH:+:$MOQ5_SDK_PKG_CONFIG_PATH}"
@@ -72,14 +72,14 @@ moq5_sdk_pkgconfig() {
             fi
         done
     done
-    echo "sdk_paths.sh: no libmoq-service.pc or libmoq-core.pc under $1" >&2
+    echo "sdk_paths.sh: no libmoq5-service.pc or libmoq5-core.pc under $1" >&2
     return 1
 }
 
 moq5_sdk_top_package() {
     local pc
     pc=$(moq5_sdk_pkgconfig "$1") || return 1
-    if [ -f "${pc%%:*}/libmoq-service.pc" ]; then echo libmoq-service; else echo libmoq-core; fi
+    if [ -f "${pc%%:*}/libmoq5-service.pc" ]; then echo libmoq5-service; else echo libmoq5-core; fi
 }
 
 moq5_sdk_libdir() {
@@ -118,14 +118,14 @@ moq5_sdk_export_loader() {
 moq5_sdk_link_mode() {
     local libdir lib
     libdir=$(moq5_sdk_libdir "$1") || return 1
-    for lib in libmoq-service libmoq-core; do
+    for lib in libmoq5-service libmoq5-core; do
         if [ -e "$libdir/$lib.dylib" ] || [ -e "$libdir/$lib.so" ]; then
             echo shared; return 0
         elif [ -e "$libdir/$lib.a" ]; then
             echo static; return 0
         fi
     done
-    echo "sdk_paths.sh: no libmoq-service or libmoq-core library under $libdir" >&2
+    echo "sdk_paths.sh: no libmoq5-service or libmoq5-core library under $libdir" >&2
     return 1
 }
 
@@ -144,7 +144,7 @@ moq5_sdk_export_link_mode() {
 moq5_sdk_version() {
     local pc
     pc=$(moq5_sdk_pkgconfig "$1") || return 1
-    PKG_CONFIG_PATH="$pc" "${PKG_CONFIG:-pkg-config}" --modversion libmoq-core
+    PKG_CONFIG_PATH="$pc" "${PKG_CONFIG:-pkg-config}" --modversion libmoq5-core
 }
 
 moq5_sdk_copy_pc() {
@@ -162,7 +162,7 @@ moq5_sdk_owned_view() {
     local prefix=$1 dir=$2 pc file name left skip packages=()
     shift 2
     pc=$(moq5_sdk_pkgconfig "$prefix") || return 1
-    for file in "${pc%%:*}"/libmoq.pc "${pc%%:*}"/libmoq-*.pc; do
+    for file in "${pc%%:*}"/libmoq5.pc "${pc%%:*}"/libmoq5-*.pc; do
         [ -f "$file" ] || continue
         name=${file##*/}; name=${name%.pc}
         skip=no

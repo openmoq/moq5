@@ -257,7 +257,7 @@ Shutdown order: `stop` → destroy facade → `destroy`.
 ### Build integration
 
 ```cmake
-find_package(libmoq REQUIRED COMPONENTS adapter-picoquic-threaded)
+find_package(libmoq5 REQUIRED COMPONENTS adapter-picoquic-threaded)
 target_link_libraries(myapp PRIVATE moq::adapter-picoquic-threaded)
 ```
 

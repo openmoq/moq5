@@ -37,6 +37,7 @@ target_compile_definitions(moq-adapter-msquic PRIVATE MOQ_BUILDING)
 set_target_properties(moq-adapter-msquic PROPERTIES
     C_VISIBILITY_PRESET hidden
     POSITION_INDEPENDENT_CODE ON
+    OUTPUT_NAME moq5-adapter-msquic
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Own the sibling core lookup, not the external provider lookup.
@@ -65,10 +66,10 @@ if(MOQ_BUILD_MSQUIC_MANAGED)
 endif()
 
 # -- Component install/export ------------------------------------------
-moq_export_component(moq-adapter-msquic adapter-msquic libmoqMsquicAdapterTargets)
+moq_export_component(moq-adapter-msquic adapter-msquic libmoq5MsquicAdapterTargets)
 if(MOQ_BUILD_MSQUIC_MANAGED)
     moq_export_component(moq-adapter-msquic-managed
-        adapter-msquic-managed libmoqMsquicManagedTargets)
+        adapter-msquic-managed libmoq5MsquicManagedTargets)
 endif()
 
 install(FILES include/moq/msquic.h
@@ -85,7 +86,7 @@ endif()
 # module the build used.
 if(MOQ_BUILD_PACKAGE_EXPORTS)
     install(FILES ${PROJECT_SOURCE_DIR}/cmake/FindMsQuic.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq)
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5)
 endif()
 
 # No pkg-config file: MsQuic has no .pc to chain a Requires: onto.

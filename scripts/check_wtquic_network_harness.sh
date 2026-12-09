@@ -150,8 +150,8 @@ if [ "$have_pcp" = 1 ]; then
     key1=$(query_key) || die "runtime scratch-key query failed"
 
     # replace one archive the closure resolves (contents change)
-    target=$(find "$tmp_root" -name 'libmoq-service.a' | head -1)
-    [ -n "$target" ] || die "no libmoq-service.a in the copied closure"
+    target=$(find "$tmp_root" -name 'libmoq5-service.a' | head -1)
+    [ -n "$target" ] || die "no libmoq5-service.a in the copied closure"
     cp "$target" "$target.orig"
     printf '\0' >> "$target"
     key2=$(query_key) || die "runtime scratch-key query failed post-replace"

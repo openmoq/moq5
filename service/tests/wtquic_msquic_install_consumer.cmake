@@ -2,10 +2,10 @@
 # RELOCATABLE and SELF-CONTAINED: build+install a BUILD_HTTP picoquic into a
 # dependency prefix, install libmoq into the same prefix, then consume the
 # service tier from that INSTALLED prefix ONLY --
-#   1. find_package(libmoq REQUIRED COMPONENTS service): the installed config
+#   1. find_package(libmoq5 REQUIRED COMPONENTS service): the installed config
 #      pulls the wtquic MsQuic managed component (and its attach base) and
 #      resolves its picoquic/picohttp dependency from the installed prefix;
-#   2. (when the .pc was generated) pkg-config --cflags --libs libmoq-service.
+#   2. (when the .pc was generated) pkg-config --cflags --libs libmoq5-service.
 # The consumer discovers every dependency through CMAKE_PREFIX_PATH /
 # PKG_CONFIG_PATH -- it is NEVER handed the producer's source checkout. A
 # negative configure against a libmoq-only prefix (no installed picoquic) proves
@@ -100,7 +100,7 @@ configure_file("${SRC}/main.c" "${_csrc}/main.c" COPYONLY)
 file(WRITE "${_csrc}/CMakeLists.txt" "
 cmake_minimum_required(VERSION 3.16)
 project(moq_service_wtquic_msquic_consumer LANGUAGES C)
-find_package(libmoq REQUIRED COMPONENTS service)
+find_package(libmoq5 REQUIRED COMPONENTS service)
 add_executable(consumer main.c)
 target_link_libraries(consumer PRIVATE moq::service)
 ")
@@ -161,7 +161,7 @@ if(DO_PKGCONFIG)
     set(ENV{PKG_CONFIG_PATH}
         "${_prefix}/${LIBDIR}/pkgconfig:${WTQUIC_PREFIX}/${LIBDIR}/pkgconfig")
     execute_process(
-        COMMAND ${_pkgcfg} --static --cflags --libs libmoq-service
+        COMMAND ${_pkgcfg} --static --cflags --libs libmoq5-service
         RESULT_VARIABLE _rc OUTPUT_VARIABLE _flags ERROR_VARIABLE _err)
     if(NOT _rc EQUAL 0)
         message(FATAL_ERROR "pkg-config resolve failed:\n${_err}")

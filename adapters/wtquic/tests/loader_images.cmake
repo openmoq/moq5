@@ -99,7 +99,7 @@ endfunction()
 # Unrelated system and runtime objects are none of its business.
 function(loader_is_relevant path out)
     get_filename_component(_n "${path}" NAME)
-    if(_n MATCHES "^libmoq-" OR _n MATCHES "^libwtquic" OR
+    if(_n MATCHES "^libmoq5-" OR _n MATCHES "^libwtquic" OR
        _n MATCHES "^libmsquic")
         set(${out} 1 PARENT_SCOPE)
     else()

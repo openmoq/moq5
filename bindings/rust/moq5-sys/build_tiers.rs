@@ -185,35 +185,35 @@ impl Features {
     /// nothing else is asked for. LOCMAF's package comes after the
     /// service's or the parsers': a library named twice is linked where it
     /// is named last, so the CMAF library it shares with them stays after
-    /// every library that needs it. `libmoq.pc` is never one of them: it
+    /// every library that needs it. `libmoq5.pc` is never one of them: it
     /// names every component the SDK was built with, adapters included, so
     /// linking it for a lower tier would pull in a QUIC stack.
     pub fn packages(self) -> Vec<&'static str> {
         let mut packages = Vec::new();
         if self.service {
-            packages.push("libmoq-service");
+            packages.push("libmoq5-service");
         } else if self.media {
-            packages.push("libmoq-media");
+            packages.push("libmoq5-media");
         }
         if self.locmaf {
-            packages.push("libmoq-locmaf");
+            packages.push("libmoq5-locmaf");
         }
         if self.sim {
-            packages.push("libmoq-sim");
+            packages.push("libmoq5-sim");
         }
         if packages.is_empty() {
-            packages.push("libmoq-core");
+            packages.push("libmoq5-core");
         }
         packages
     }
 }
 
-/// A package the SDK itself installs: `libmoq` and every `libmoq-*`
+/// A package the SDK itself installs: `libmoq5` and every `libmoq5-*`
 /// package (the tiers and the managed adapters' packages). Everything else
 /// a closure names (wtquic, MsQuic, OpenSSL, ...) is an external provider
 /// with its own prefix and version.
 pub fn is_sdk_owned(package: &str) -> bool {
-    package == "libmoq" || package.starts_with("libmoq-")
+    package == "libmoq5" || package.starts_with("libmoq5-")
 }
 
 /// The package names a `pkg-config --print-requires` (or
@@ -233,7 +233,7 @@ pub fn required_names(output: &str) -> Vec<String> {
 /// answers one package's requirements (both kinds). External packages end
 /// the walk: they are neither listed nor followed. This only reads
 /// metadata; the probes alone decide what links, so the service's
-/// aggregate `libmoq` is inspected here and never linked for a lower tier.
+/// aggregate `libmoq5` is inspected here and never linked for a lower tier.
 pub fn owned_closure(
     probed: &[&str],
     requires: impl Fn(&str) -> Result<Vec<String>, String>,
@@ -274,16 +274,16 @@ pub fn missing_package(
         if plural { "link" } else { "links" },
     );
     let remedy = match package {
-        "libmoq-core" => {
+        "libmoq5-core" => {
             "Every SDK that ships this crate's core tier installs it beside the core library."
         }
-        "libmoq-sim" => "It is installed by an SDK built with MOQ_BUILD_SIM=ON.",
-        "libmoq-locmaf" => "It is installed by an SDK built with MOQ_BUILD_LOCMAF=ON.",
-        "libmoq-media" => {
+        "libmoq5-sim" => "It is installed by an SDK built with MOQ_BUILD_SIM=ON.",
+        "libmoq5-locmaf" => "It is installed by an SDK built with MOQ_BUILD_LOCMAF=ON.",
+        "libmoq5-media" => {
             "It is installed by an SDK that builds every media parser: MOQ_BUILD_LOC, \
              MOQ_BUILD_CMAF, MOQ_BUILD_MPEG2TS, MOQ_BUILD_MEDIA_OBJECT and MOQ_BUILD_MSF."
         }
-        "libmoq-service" => {
+        "libmoq5-service" => {
             "It is installed by an SDK built with MOQ_BUILD_SERVICE=ON whose backend has a \
              pkg-config representation; a service built with mvfst, proxygen or the direct \
              MsQuic managed backend has none, and this crate does not support it."
@@ -293,7 +293,7 @@ pub fn missing_package(
     text.push_str(remedy);
     if libmoq_resolves {
         text.push_str(
-            " `libmoq.pc` resolves on that path, but it is not used in its place: it names \
+            " `libmoq5.pc` resolves on that path, but it is not used in its place: it names \
              every component the SDK was built with, adapters included.",
         );
     }

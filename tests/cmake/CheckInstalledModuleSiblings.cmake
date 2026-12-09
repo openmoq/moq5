@@ -1,7 +1,7 @@
 # Installs the parent build into a scratch prefix and checks that every
 # installed package module only reaches siblings that were installed with it.
 #
-# A module beside libmoqConfig.cmake may name another file through
+# A module beside libmoq5Config.cmake may name another file through
 # ${CMAKE_CURRENT_LIST_DIR} (include(), a CMAKE_PROJECT_<name>_INCLUDE hook,
 # ...) or pull a Find module through find_dependency() after putting its own
 # directory on CMAKE_MODULE_PATH. Both resolve only at the consumer's
@@ -40,9 +40,9 @@ if(NOT install_rc EQUAL 0)
     message(FATAL_ERROR "install into ${MOQ_PREFIX} failed (${install_rc}):\n${install_out}")
 endif()
 
-set(pkg_dir "${MOQ_PREFIX}/${MOQ_LIBDIR}/cmake/libmoq")
-if(NOT EXISTS "${pkg_dir}/libmoqConfig.cmake")
-    message(FATAL_ERROR "no libmoqConfig.cmake under ${pkg_dir}")
+set(pkg_dir "${MOQ_PREFIX}/${MOQ_LIBDIR}/cmake/libmoq5")
+if(NOT EXISTS "${pkg_dir}/libmoq5Config.cmake")
+    message(FATAL_ERROR "no libmoq5Config.cmake under ${pkg_dir}")
 endif()
 file(GLOB modules LIST_DIRECTORIES false "${pkg_dir}/*.cmake")
 

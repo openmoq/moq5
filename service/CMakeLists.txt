@@ -78,7 +78,7 @@ if(MOQ_BUILD_ADAPTER_MVFST)
     # RAW_QUIC over Meta's mvfst (exact-version only; see src/endpoint.c). The
     # managed C facade lives in moq::adapter-mvfst -- there is no separate
     # -managed target. CMake-only: mvfst/folly/fizz ship no pkg-config, so this
-    # backend is NOT advertised in libmoq-service.pc (see below).
+    # backend is NOT advertised in libmoq5-service.pc (see below).
     list(APPEND _MOQ_SERVICE_FACADE_DEFS MOQ_SERVICE_HAVE_MVFST_MANAGED=1)
     list(APPEND _MOQ_SERVICE_FACADE_LIBS moq::adapter-mvfst)
 endif()
@@ -86,8 +86,8 @@ if(MOQ_BUILD_MSQUIC_MANAGED)
     # RAW_QUIC over MsQuic (exact-version, lane pump API; see src/endpoint.c).
     # Opt-in only: reached by an explicit backend = MSQUIC, never by AUTO --
     # picoquic stays the default/preferred RAW_QUIC facade. CMake-only: MsQuic
-    # ships its own CMake package (msquic::msquic) but no libmoq pkg-config, so
-    # this backend is NOT advertised in libmoq-service.pc (see below).
+    # ships its own CMake package (msquic::msquic) but no libmoq5 pkg-config, so
+    # this backend is NOT advertised in libmoq5-service.pc (see below).
     list(APPEND _MOQ_SERVICE_FACADE_DEFS MOQ_SERVICE_HAVE_MSQUIC_MANAGED=1)
     list(APPEND _MOQ_SERVICE_FACADE_LIBS moq::adapter-msquic-managed)
 endif()
@@ -95,7 +95,7 @@ if(MOQ_BUILD_ADAPTER_PROXYGEN)
     # WebTransport over proxygen (multi-version negotiation; see src/endpoint.c).
     # The managed C facade is moq::adapter-proxygen-wt-managed. CMake-only:
     # proxygen/folly/fizz ship no pkg-config, so this backend is NOT advertised
-    # in libmoq-service.pc (see below).
+    # in libmoq5-service.pc (see below).
     list(APPEND _MOQ_SERVICE_FACADE_DEFS MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED=1)
     list(APPEND _MOQ_SERVICE_FACADE_LIBS moq::adapter-proxygen-wt-managed)
 endif()
@@ -105,7 +105,7 @@ if(MOQ_BUILD_WTQUIC_NETWORK_MANAGED)
     # FATAL error off Apple, so this gate never fires elsewhere). Opt-in only:
     # reached by an explicit backend = WTQUIC_NETWORK, never by AUTO --
     # pico_wt stays the default/preferred WEBTRANSPORT facade. Advertised in
-    # libmoq-service.pc via libmoq-wtquic-network-managed (wtquic ships
+    # libmoq5-service.pc via libmoq5-wtquic-network-managed (wtquic ships
     # pkg-config, unlike the C++ stacks).
     list(APPEND _MOQ_SERVICE_FACADE_DEFS MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED=1)
     list(APPEND _MOQ_SERVICE_FACADE_LIBS moq::adapter-wtquic-network-managed)
@@ -114,8 +114,8 @@ if(MOQ_BUILD_WTQUIC_MSQUIC_MANAGED)
     # WebTransport over wtquic's MsQuic backend (real multi-version negotiation,
     # lane pump API; cross-platform, client-only). Opt-in only: reached by an
     # explicit backend = WTQUIC_MSQUIC, never by AUTO -- pico_wt stays the
-    # default/preferred WEBTRANSPORT facade. Advertised in libmoq-service.pc via
-    # libmoq-wtquic-msquic-managed (wtquic ships pkg-config, unlike the C++
+    # default/preferred WEBTRANSPORT facade. Advertised in libmoq5-service.pc via
+    # libmoq5-wtquic-msquic-managed (wtquic ships pkg-config, unlike the C++
     # stacks; its wtquic-msquic dependency carries the MsQuic search path).
     list(APPEND _MOQ_SERVICE_FACADE_DEFS MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED=1)
     list(APPEND _MOQ_SERVICE_FACADE_LIBS moq::adapter-wtquic-msquic-managed)
@@ -159,7 +159,7 @@ target_link_libraries(moq-service PUBLIC ${_MOQ_SERVICE_FACADE_LIBS}
 
 set_target_properties(moq-service PROPERTIES
     C_VISIBILITY_PRESET hidden
-    OUTPUT_NAME moq-service
+    OUTPUT_NAME moq5-service
     EXPORT_NAME service
 )
 
@@ -174,45 +174,45 @@ else()
         PATTERN "media_player.h" EXCLUDE)
 endif()
 
-# pkg-config: a standalone libmoq-service.pc so Meson/autotools/VLC-style
-# consumers can `pkg-config --cflags --libs libmoq-service` (or Meson
-# `dependency('libmoq-service')`) without CMake COMPONENTS. NOT folded into
-# libmoq.pc -- the service tier is an optional higher-level component, like the
-# WT adapter packages. The CMake find_package(libmoq COMPONENTS service) path
+# pkg-config: a standalone libmoq5-service.pc so Meson/autotools/VLC-style
+# consumers can `pkg-config --cflags --libs libmoq5-service` (or Meson
+# `dependency('libmoq5-service')`) without CMake COMPONENTS. NOT folded into
+# libmoq5.pc -- the service tier is an optional higher-level component, like the
+# WT adapter packages. The CMake find_package(libmoq5 COMPONENTS service) path
 # above is unaffected.
 #
-# Requires: libmoq (always; pulls core/codec + the picoquic raw-QUIC facade libs
-# when built) plus libmoq-pico-wt-managed when the managed WebTransport facade
+# Requires: libmoq5 (always; pulls core/codec + the picoquic raw-QUIC facade libs
+# when built) plus libmoq5-pico-wt-managed when the managed WebTransport facade
 # was compiled in, so its static deps come through.
 #
 # When the service is built WITH the mvfst OR proxygen backend, the .pc is NOT
 # generated or installed at all: a static moq-service then references
 # moq_mvfst_managed_* / moq_proxygen_wt_managed_* from endpoint.c.o, whose link
 # chain is mvfst/proxygen/folly/fizz -- a C++ CMake-config stack with no
-# pkg-config representation. A `pkg-config --libs libmoq-service` build would
+# pkg-config representation. A `pkg-config --libs libmoq5-service` build would
 # fail to link. Rather than advertise an unlinkable library, an mvfst/proxygen-
-# enabled service is CMake-only (find_package(libmoq COMPONENTS service) links
+# enabled service is CMake-only (find_package(libmoq5 COMPONENTS service) links
 # the managed adapter). pkg-config consumers must use a service build without
 # those C++ backends. (A future split could keep a pkg-config-linkable
 # picoquic-only service.) MsQuic is the same story: msquic::msquic is a CMake
 # package with no pkg-config, so an MsQuic-enabled service is CMake-only too.
 if(NOT MOQ_BUILD_ADAPTER_MVFST AND NOT MOQ_BUILD_ADAPTER_PROXYGEN
    AND NOT MOQ_BUILD_MSQUIC_MANAGED)
-    set(LIBMOQ_SERVICE_PC_REQUIRES "libmoq")
+    set(LIBMOQ_SERVICE_PC_REQUIRES "libmoq5")
     if(MOQ_BUILD_PICO_WT_MANAGED)
-        string(APPEND LIBMOQ_SERVICE_PC_REQUIRES " libmoq-pico-wt-managed")
+        string(APPEND LIBMOQ_SERVICE_PC_REQUIRES " libmoq5-pico-wt-managed")
     endif()
     if(MOQ_BUILD_WTQUIC_NETWORK_MANAGED)
         # wtquic ships pkg-config (wtquic-network), so an NF-enabled service
         # stays pkg-config-linkable -- unlike the CMake-only C++ backends.
-        string(APPEND LIBMOQ_SERVICE_PC_REQUIRES " libmoq-wtquic-network-managed")
+        string(APPEND LIBMOQ_SERVICE_PC_REQUIRES " libmoq5-wtquic-network-managed")
     endif()
     if(MOQ_BUILD_WTQUIC_MSQUIC_MANAGED)
         # wtquic ships pkg-config (wtquic-msquic), so an MsQuic-WebTransport
         # service stays pkg-config-linkable -- the wtquic-msquic dependency
         # carries the MsQuic search path, unlike the CMake-only msquic::msquic
         # package the DIRECT MsQuic backend pulls in.
-        string(APPEND LIBMOQ_SERVICE_PC_REQUIRES " libmoq-wtquic-msquic-managed")
+        string(APPEND LIBMOQ_SERVICE_PC_REQUIRES " libmoq5-wtquic-msquic-managed")
     endif()
 
     # Relocatable prefix: ascend (libdir depth + 1) levels from
@@ -226,17 +226,17 @@ if(NOT MOQ_BUILD_ADAPTER_MVFST AND NOT MOQ_BUILD_ADAPTER_PROXYGEN
     endforeach()
 
     configure_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq-service.pc.in
-        ${CMAKE_CURRENT_BINARY_DIR}/libmoq-service.pc
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq5-service.pc.in
+        ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-service.pc
         @ONLY)
 
-    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq-service.pc
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-service.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 endif()
 
 # Keep the existing consumer closure on the actual target for both static and
 # shared consumers. Each optional facade retains its own component export set.
-moq_export_component(moq-service service libmoqServiceTargets)
+moq_export_component(moq-service service libmoq5ServiceTargets)
 
 target_compile_definitions(moq-service PRIVATE MOQ_BUILDING)
 
@@ -2181,13 +2181,13 @@ if(MOQ_BUILD_TESTS)
         endif()
 
         # pkg-config consumer: a plain C program built with ONLY
-        # `pkg-config --cflags --libs libmoq-service` from an install prefix --
+        # `pkg-config --cflags --libs libmoq5-service` from an install prefix --
         # the Meson/VLC consumption path. Reuses the WT adapter's installer
         # script (installs picoquic + libmoq to a temp prefix, then compiles the
         # consumer against the installed headers/libs; compile + link + run, no
         # network). Gated on a picoquic source tree (the script installs it) and
         # pkg-config being present. Skipped in mvfst/proxygen builds: no
-        # libmoq-service.pc is installed there (the static link chain pulls the
+        # libmoq5-service.pc is installed there (the static link chain pulls the
         # folly/fizz stack, which pkg-config cannot express -- see the .pc block).
         find_program(PKG_CONFIG_EXECUTABLE pkg-config)
         if(MOQ_PICOQUIC_SOURCE_DIR AND PKG_CONFIG_EXECUTABLE
@@ -2207,7 +2207,7 @@ if(MOQ_BUILD_TESTS)
                 COMMAND ${CMAKE_COMMAND} -E env ${_svc_pkgconfig_cxx_env} bash
                     "${PROJECT_SOURCE_DIR}/adapters/pico_wt/tests/run_pkgconfig_consumer.sh"
                     "${CMAKE_COMMAND}"
-                    "libmoq-service"
+                    "libmoq5-service"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/main.c"
                     "${PROJECT_BINARY_DIR}"
                     "${MOQ_PICOQUIC_SOURCE_DIR}"
@@ -2395,7 +2395,7 @@ if(MOQ_BUILD_TESTS)
 
         # Installed packaging: a relocated-prefix consumer that requests ONLY
         # COMPONENTS service (and, when the .pc is generated, the pkg-config
-        # chain libmoq-service -> libmoq-wtquic-msquic-managed -> wtquic-msquic).
+        # chain libmoq5-service -> libmoq5-wtquic-msquic-managed -> wtquic-msquic).
         # No injected -L: the wtquic-msquic dependency carries the MsQuic search
         # path. The .pc exists unless a CMake-only backend (mvfst/proxygen/direct
         # MsQuic) was also built.
@@ -2512,8 +2512,8 @@ if(MOQ_BUILD_TESTS)
 
         # NF-only installed packaging: CMake COMPONENTS service consumer
         # against a relocated prefix, plus (when the .pc is generated)
-        # the pkg-config chain libmoq-service ->
-        # libmoq-wtquic-network-managed -> wtquic-network.
+        # the pkg-config chain libmoq5-service ->
+        # libmoq5-wtquic-network-managed -> wtquic-network.
         if(MOQ_BUILD_PACKAGE_EXPORTS AND wtquic_DIR)
             get_filename_component(_svc_wtq_prefix "${wtquic_DIR}" DIRECTORY)
             get_filename_component(_svc_wtq_prefix "${_svc_wtq_prefix}" DIRECTORY)

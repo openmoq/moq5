@@ -256,8 +256,8 @@ foreach(pkg IN LISTS packages)
                 "${source}" COPYONLY)
         endif()
         # Named apart from the libraries: the loader check below treats every
-        # loaded image called libmoq-* as one of them.
-        string(REGEX REPLACE "^libmoq-" "" tier "${pkg}")
+        # loaded image called libmoq5-* as one of them.
+        string(REGEX REPLACE "^libmoq5-" "" tier "${pkg}")
         set(exe "${MOQ_WORK}/consumer-${tier}-${lang}")
         tier_consumer_command(${lang} "${compiler}" "${flags}" "${pc_cflags}"
             "${source}" "${exe}" "${pc_libs}" "${link_flags}" "${libdir}"
@@ -311,7 +311,7 @@ foreach(pkg IN LISTS packages)
             loader_parse_images("${loaded}" "${CMAKE_HOST_SYSTEM_NAME}" images)
             # A shared producer: exactly the tier's libraries, each once, from
             # the moved SDK. A static producer: none of them at all. A
-            # libmoq-* image from anywhere else, the build tree included, is
+            # libmoq5-* image from anywhere else, the build tree included, is
             # refused.
             loader_require_images("${images}" "${expected_images}"
                 "${libdir}" "${pkg} ${lang} consumer" why)
@@ -325,7 +325,7 @@ foreach(pkg IN LISTS packages)
 endforeach()
 
 # A tier that was not built must not have left a package behind.
-foreach(pkg IN ITEMS libmoq-core libmoq-sim libmoq-media libmoq-locmaf)
+foreach(pkg IN ITEMS libmoq5-core libmoq5-sim libmoq5-media libmoq5-locmaf)
     list(FIND packages "${pkg}" at)
     if(at EQUAL -1 AND EXISTS "${pcdir}/${pkg}.pc")
         message(FATAL_ERROR "${pkg}.pc is installed but its tier is not built")

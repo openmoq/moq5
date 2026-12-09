@@ -20,7 +20,7 @@ player = ["moq5-sys/player"]
 [dependencies]
 moq5-core = { version = "0.1.0", path = "../moq5-core" }
 moq5-media = { version = "0.1.0", path = "../moq5-media" }
-# The service tier of the bindings: libmoq-service.pc, whose closure brings
+# The service tier of the bindings: libmoq5-service.pc, whose closure brings
 # the core and the media libraries.
 moq5-sys = { version = "0.1.0", path = "../moq5-sys", features = ["service"] }
 

@@ -7,11 +7,11 @@
 //! Cargo unifies features across the graph, so this script builds the
 //! union, from one source: the installed SDK, found through pkg-config.
 //! There is no other source and no fallback: each tier links through its
-//! own package (`libmoq-core`, `libmoq-sim`, `libmoq-media`,
-//! `libmoq-locmaf`, or `libmoq-service`, whose `Requires` closure carries
+//! own package (`libmoq5-core`, `libmoq5-sim`, `libmoq5-media`,
+//! `libmoq5-locmaf`, or `libmoq5-service`, whose `Requires` closure carries
 //! the core, the media parsers and the managed providers the SDK expresses
 //! through pkg-config), every package the graph needs must resolve, and all
-//! of them from one SDK. `libmoq.pc` is never probed for a lower tier: it
+//! of them from one SDK. `libmoq5.pc` is never probed for a lower tier: it
 //! names every component the SDK was built with, adapters included. The
 //! script prints which tiers it bound, from which SDK and why (and writes the
 //! same lines to `provenance.txt` beside the bindings); a missing package or
@@ -22,8 +22,8 @@
 //!   `lib64/pkgconfig`, `share/pkgconfig` when present) in front of the
 //!   search variable the probe reads (`PKG_CONFIG_PATH`, or the host-specific
 //!   spelling of it when one is set).
-//! - `LIBMOQ_CORE_STATIC`, `LIBMOQ_SIM_STATIC`, `LIBMOQ_MEDIA_STATIC`,
-//!   `LIBMOQ_LOCMAF_STATIC`, `LIBMOQ_SERVICE_STATIC` (each with its
+//! - `LIBMOQ5_CORE_STATIC`, `LIBMOQ5_SIM_STATIC`, `LIBMOQ5_MEDIA_STATIC`,
+//!   `LIBMOQ5_LOCMAF_STATIC`, `LIBMOQ5_SERVICE_STATIC` (each with its
 //!   `_DYNAMIC` form) and the
 //!   `PKG_CONFIG_ALL_*` forms: the `pkg-config` crate's own static/shared
 //!   selection for each probe. Unset, the installed libraries decide.
@@ -153,7 +153,7 @@ fn main() {
     // pkg-config emitted the link-search and link-lib lines for each
     // closure; rustc keeps one mention of a library named twice, the last,
     // which keeps the core after every tier that needs it. Dependents get
-    // the include directories through DEP_MOQ_INCLUDE.
+    // the include directories through DEP_MOQ5_INCLUDE.
     let mut include_paths: Vec<PathBuf> = Vec::new();
     for (_, lib) in &libs {
         for dir in &lib.include_paths {
@@ -268,7 +268,7 @@ impl Report {
 
 /// Every SDK-owned package the graph's metadata depends on -- the packages
 /// probed and the SDK-owned packages their `Requires` and
-/// `Requires.private` name, transitively (the service's aggregate `libmoq`
+/// `Requires.private` name, transitively (the service's aggregate `libmoq5`
 /// and its managed adapters' packages among them) -- resolves from one
 /// pkg-config directory and reports one version: one SDK, never a mix.
 /// External providers keep their own prefixes and versions. The metadata
@@ -544,7 +544,7 @@ fn prefix_pkgconfig_dirs(var: &str, prefix: &Path) -> Vec<PathBuf> {
     if dirs.is_empty() {
         panic!(
             "moq5-sys: {var}={} has no lib/pkgconfig, lib64/pkgconfig or \
-             share/pkgconfig directory; it is not a libmoq install prefix",
+             share/pkgconfig directory; it is not a libmoq5 install prefix",
             prefix.display()
         );
     }
@@ -596,7 +596,7 @@ fn configure_cross(host: &str, target: &str) -> Cross {
     if search.is_empty() {
         panic!(
             "moq5-sys: cross build for {target} on {host}: no target SDK is named. Set \
-             MOQ_PREFIX_{target} to the target's libmoq install prefix (or the pkg-config \
+             MOQ_PREFIX_{target} to the target's libmoq5 install prefix (or the pkg-config \
              crate's PKG_CONFIG_PATH_{target} or PKG_CONFIG_LIBDIR_{target}). The host's \
              MOQ_PREFIX and PKG_CONFIG_PATH are not used for a foreign target, a sysroot \
              alone names no search directory, and PKG_CONFIG_ALLOW_CROSS alone is not support."
@@ -733,7 +733,7 @@ fn diagnose(
                 .cargo_metadata(false)
                 .env_metadata(false)
                 .print_system_libs(false)
-                .probe("libmoq")
+                .probe("libmoq5")
                 .is_ok();
             format!(
                 "{}\n{other}",

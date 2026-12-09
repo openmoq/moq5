@@ -18,7 +18,7 @@ target_compile_features(moq-cmaf-packager PUBLIC c_std_11)
 set_target_properties(moq-cmaf-packager PROPERTIES
     C_VISIBILITY_PRESET hidden
     POSITION_INDEPENDENT_CODE ON
-    OUTPUT_NAME moq-cmaf-packager
+    OUTPUT_NAME moq5-cmaf-packager
     EXPORT_NAME cmaf-packager
 )
 if(APPLE)
@@ -29,7 +29,7 @@ endif()
 
 moq_set_library_version(moq-cmaf-packager)
 install(TARGETS moq-cmaf-packager
-    EXPORT libmoqTargets
+    EXPORT libmoq5Targets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

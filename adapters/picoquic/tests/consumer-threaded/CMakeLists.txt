@@ -9,7 +9,7 @@ if(POLICY CMP0179)
     cmake_policy(SET CMP0179 NEW)
 endif()
 
-find_package(libmoq REQUIRED COMPONENTS adapter-picoquic-threaded)
+find_package(libmoq5 REQUIRED COMPONENTS adapter-picoquic-threaded)
 
 add_executable(moq_adapter_threaded_consumer_test main.c)
 target_link_libraries(moq_adapter_threaded_consumer_test

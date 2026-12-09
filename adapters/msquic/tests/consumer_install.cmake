@@ -265,15 +265,15 @@ function(_check_loaded exe sdk_prefix label)
 endfunction()
 
 # The package directory the install actually produced: the one installed
-# libmoqConfig.cmake under the SDK root. The consumer is pointed at it with
-# libmoq_DIR so the layout (lib, lib64, an architecture triplet) is whatever
+# libmoq5Config.cmake under the SDK root. The consumer is pointed at it with
+# libmoq5_DIR so the layout (lib, lib64, an architecture triplet) is whatever
 # the install wrote, not a search rule of the host platform -- Debian's CMake,
 # for one, does not search lib64 under a prefix.
 function(_sdk_package_dir root label out_var)
-    file(GLOB_RECURSE _cfgs "${root}/*/libmoqConfig.cmake")
+    file(GLOB_RECURSE _cfgs "${root}/*/libmoq5Config.cmake")
     list(LENGTH _cfgs _n)
     if(NOT _n EQUAL 1)
-        message(FATAL_ERROR "${label}: expected exactly one installed libmoqConfig.cmake under ${root}, found ${_n}: ${_cfgs}")
+        message(FATAL_ERROR "${label}: expected exactly one installed libmoq5Config.cmake under ${root}, found ${_n}: ${_cfgs}")
     endif()
     cmake_path(GET _cfgs PARENT_PATH _dir)
     message(STATUS "${label}: SDK package directory ${_dir}")
@@ -283,7 +283,7 @@ endfunction()
 # -- 1. consumer against the freshly installed prefix ----------------------
 _sdk_package_dir("${_prefix}" "installed prefix" _pkgdir)
 _step("installed prefix configure" _out ${CMAKE_COMMAND} -S "${SRC}" -B "${_cbuild}"
-      "-DCMAKE_PREFIX_PATH=${_prefix}" "-Dlibmoq_DIR=${_pkgdir}" ${_fwd})
+      "-DCMAKE_PREFIX_PATH=${_prefix}" "-Dlibmoq5_DIR=${_pkgdir}" ${_fwd})
 _read_record("${_cbuild}" "installed prefix")
 _check_sdk_membership("${_prefix}" "installed prefix")
 _check_provider_binding("installed prefix")
@@ -298,7 +298,7 @@ if(EXISTS "${_prefix}")
 endif()
 _sdk_package_dir("${_relocated}" "relocated prefix" _pkgdir2)
 _step("relocated prefix configure" _out ${CMAKE_COMMAND} -S "${SRC}" -B "${_cbuild2}"
-      "-DCMAKE_PREFIX_PATH=${_relocated}" "-Dlibmoq_DIR=${_pkgdir2}" ${_fwd})
+      "-DCMAKE_PREFIX_PATH=${_relocated}" "-Dlibmoq5_DIR=${_pkgdir2}" ${_fwd})
 _read_record("${_cbuild2}" "relocated prefix")
 # the relocated consumer must have resolved the RELOCATED SDK, not a remnant
 _check_sdk_membership("${_relocated}" "relocated prefix")

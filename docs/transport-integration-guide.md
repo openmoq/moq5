@@ -35,11 +35,11 @@ C++ attach mode for callers that already own a `proxygen::WebTransport`
 | | Transport | Stack | Deps | Installed / stable today | Managed C facade | Best fit |
 |---|---|---|---|---|---|---|
 | **picoquic raw** | raw QUIC (ALPN `moqt-16` / `moqt-18` / `moqt-22`) | picoquic (C) | light (C, picotls, OpenSSL or mbedTLS) | yes — `moq/picoquic.h` installed; threaded helper installed when `MOQ_BUILD_PQ_THREADED=ON` | `moq_pq_threaded_t` | default for native apps; smallest dependency footprint |
-| **picoquic WebTransport** | WebTransport over HTTP/3 (ALPN `h3`) | picoquic h3zero/picowt (C) | light (same as picoquic + HTTP/3) | yes (experimental) — `moq/pico_wt.h` installs (CMake + `libmoq-pico-wt.pc`); `moq/pico_wt_managed.h` installs (CMake + `libmoq-pico-wt-managed.pc`) when `MOQ_BUILD_PICO_WT_MANAGED=ON` | `moq_pico_wt_managed_t` (experimental) | browser/WebTransport interop |
+| **picoquic WebTransport** | WebTransport over HTTP/3 (ALPN `h3`) | picoquic h3zero/picowt (C) | light (same as picoquic + HTTP/3) | yes (experimental) — `moq/pico_wt.h` installs (CMake + `libmoq5-pico-wt.pc`); `moq/pico_wt_managed.h` installs (CMake + `libmoq5-pico-wt-managed.pc`) when `MOQ_BUILD_PICO_WT_MANAGED=ON` | `moq_pico_wt_managed_t` (experimental) | browser/WebTransport interop |
 | **mvfst raw** | raw QUIC (one ALPN of `moqt-16` / `moqt-18` / `moqt-22`) | Meta mvfst (C++/folly) | heavy (folly, fizz, mvfst, C++ toolchain) | yes — installed, but **CMake-only** (no `pkg-config` entry) | `moq_mvfst_managed_t` | servers/relays already in the folly ecosystem; multi-connection server |
 | **proxygen WebTransport** | WebTransport | proxygen (C++) | heavy (proxygen/folly) | yes (experimental) — installed as **CMake-only** components `adapter-proxygen-wt` (attach) + `adapter-proxygen-wt-managed` (managed), no `.pc` | `moq_proxygen_wt_managed_t` (experimental) | WebTransport in a proxygen/folly C++ service — see §10 |
-| **wtquic Network.framework** | WebTransport over HTTP/3 (Network.framework) | wtquic `network` component (C, Apple-only) | light (wtquic; no MsQuic for this path) | packaged, but creation is refused — `moq/wtquic_network_managed.h` installs (CMake component `adapter-wtquic-network-managed` + `libmoq-wtquic-network-managed.pc`) when `MOQ_BUILD_WTQUIC_NETWORK_MANAGED=ON` | `moq_wtquic_network_managed_t` returns `MOQ_ERR_UNSUPPORTED` for valid configurations on every draft | Unavailable under the current receive-admission policy |
-| **wtquic MsQuic** | WebTransport over HTTP/3 (MsQuic) | wtquic `msquic` component (C) | MsQuic + wtquic (C) | yes (experimental) — `moq/wtquic_msquic_managed.h` installs (CMake component `adapter-wtquic-msquic-managed` + `libmoq-wtquic-msquic-managed.pc`) when `MOQ_BUILD_WTQUIC_MSQUIC_MANAGED=ON` | `moq_wtquic_msquic_managed_t` (experimental; lane API, coordinator + doorbell worker threads; service-tier client-only) | cross-platform WebTransport over MsQuic; real multi-version negotiation |
+| **wtquic Network.framework** | WebTransport over HTTP/3 (Network.framework) | wtquic `network` component (C, Apple-only) | light (wtquic; no MsQuic for this path) | packaged, but creation is refused — `moq/wtquic_network_managed.h` installs (CMake component `adapter-wtquic-network-managed` + `libmoq5-wtquic-network-managed.pc`) when `MOQ_BUILD_WTQUIC_NETWORK_MANAGED=ON` | `moq_wtquic_network_managed_t` returns `MOQ_ERR_UNSUPPORTED` for valid configurations on every draft | Unavailable under the current receive-admission policy |
+| **wtquic MsQuic** | WebTransport over HTTP/3 (MsQuic) | wtquic `msquic` component (C) | MsQuic + wtquic (C) | yes (experimental) — `moq/wtquic_msquic_managed.h` installs (CMake component `adapter-wtquic-msquic-managed` + `libmoq5-wtquic-msquic-managed.pc`) when `MOQ_BUILD_WTQUIC_MSQUIC_MANAGED=ON` | `moq_wtquic_msquic_managed_t` (experimental; lane API, coordinator + doorbell worker threads; service-tier client-only) | cross-platform WebTransport over MsQuic; real multi-version negotiation |
 
 Quick rules of thumb:
 
@@ -47,7 +47,7 @@ Quick rules of thumb:
   (`moq_pq_threaded_t`). This is what the VLC input module uses today.
 - **Need WebTransport interop →** picoquic WT (`moq_pico_wt_managed_t`),
   accepting that it is experimental (installed under
-  `MOQ_BUILD_PICO_WT_MANAGED=ON`; CMake component or `libmoq-pico-wt-managed.pc`).
+  `MOQ_BUILD_PICO_WT_MANAGED=ON`; CMake component or `libmoq5-pico-wt-managed.pc`).
 - **Already a folly/mvfst service, or need a multi-connection server →**
   mvfst (`moq_mvfst_managed_t`).
 - **proxygen WT →** managed facade `moq_proxygen_wt_managed_t` (drives the
@@ -234,7 +234,7 @@ static int on_lane_pump(moq_pq_threaded_t *t, moq_pq_threaded_lane_t *lane,
 
 Identical pump; the cfg adds WT specifics (`path`, `sni`) and the type
 changes. This header installs (experimental; CMake component or
-`libmoq-pico-wt-managed.pc`) only when libmoq is built with
+`libmoq5-pico-wt-managed.pc`) only when libmoq is built with
 `MOQ_BUILD_PICO_WT_MANAGED=ON` (§9).
 
 ```c
@@ -396,12 +396,12 @@ name the client presents as SNI must match the peer certificate:
 
 The helper lives in the **picoquic adapter**. Raw `moq_pq_threaded`
 consumers already link it (the `adapter-picoquic-threaded` component pulls
-in `adapter-picoquic`, and `libmoq.pc` carries it). **pico WT managed
+in `adapter-picoquic`, and `libmoq5.pc` carries it). **pico WT managed
 consumers get it transitively too**: `moq-adapter-pico-wt-managed` links
 `moq::adapter-picoquic` PUBLIC (the managed client installs the default
 verifier itself), so linking `moq::adapter-pico-wt-managed` — via
-`find_package(libmoq COMPONENTS adapter-pico-wt-managed)` or the
-`libmoq-pico-wt-managed` pkg-config package — already resolves the helper.
+`find_package(libmoq5 COMPONENTS adapter-pico-wt-managed)` or the
+`libmoq5-pico-wt-managed` pkg-config package — already resolves the helper.
 No separate `adapter-picoquic` component is required.
 
 ### How a rejection looks (verify it, don't assume)
@@ -531,25 +531,25 @@ The in-tree managed tests exercise exactly this list; mirror them.
 
 | Artifact | Installed? | Consumption |
 |---|---|---|
-| `moq-core`, `moq/*.h` core headers | yes | CMake + `pkg-config` (`libmoq`) |
-| `moq-adapter-picoquic`, `moq/picoquic.h` | yes | CMake `find_package(libmoq COMPONENTS adapter-picoquic)`; pkg-config via the `libmoq` package (folds in `-lmoq-adapter-picoquic` when built with `MOQ_BUILD_ADAPTER_PICOQUIC=ON`) — no standalone `adapter-picoquic` `.pc` |
-| `moq-adapter-picoquic-threaded`, `moq/picoquic_threaded.h` | yes, when `MOQ_BUILD_PQ_THREADED=ON` | CMake component `adapter-picoquic-threaded`; pkg-config via the `libmoq` package (folds in `-lmoq-adapter-picoquic-threaded`) — no standalone `.pc` |
-| `moq-adapter-pico-wt`, `moq/pico_wt.h` | yes | component `adapter-pico-wt` or `.pc` (`libmoq-pico-wt`); requires picoquic built with `BUILD_HTTP=ON` |
-| `moq-adapter-pico-wt-managed`, `moq/pico_wt_managed.h` | yes (experimental), when `MOQ_BUILD_PICO_WT_MANAGED=ON` | component `adapter-pico-wt-managed` or `.pc` (`libmoq-pico-wt-managed`); pulls in `adapter-pico-wt` |
-| `moq-adapter-mvfst`, `moq/mvfst.h` + `.hpp` | yes | CMake `find_package(libmoq COMPONENTS adapter-mvfst)` only — **no `.pc` entry** (CMake-only by design; see below) |
+| `moq-core`, `moq/*.h` core headers | yes | CMake + `pkg-config` (`libmoq5`) |
+| `moq-adapter-picoquic`, `moq/picoquic.h` | yes | CMake `find_package(libmoq5 COMPONENTS adapter-picoquic)`; pkg-config via the `libmoq5` package (folds in `-lmoq5-adapter-picoquic` when built with `MOQ_BUILD_ADAPTER_PICOQUIC=ON`) — no standalone `adapter-picoquic` `.pc` |
+| `moq-adapter-picoquic-threaded`, `moq/picoquic_threaded.h` | yes, when `MOQ_BUILD_PQ_THREADED=ON` | CMake component `adapter-picoquic-threaded`; pkg-config via the `libmoq5` package (folds in `-lmoq5-adapter-picoquic-threaded`) — no standalone `.pc` |
+| `moq-adapter-pico-wt`, `moq/pico_wt.h` | yes | component `adapter-pico-wt` or `.pc` (`libmoq5-pico-wt`); requires picoquic built with `BUILD_HTTP=ON` |
+| `moq-adapter-pico-wt-managed`, `moq/pico_wt_managed.h` | yes (experimental), when `MOQ_BUILD_PICO_WT_MANAGED=ON` | component `adapter-pico-wt-managed` or `.pc` (`libmoq5-pico-wt-managed`); pulls in `adapter-pico-wt` |
+| `moq-adapter-mvfst`, `moq/mvfst.h` + `.hpp` | yes | CMake `find_package(libmoq5 COMPONENTS adapter-mvfst)` only — **no `.pc` entry** (CMake-only by design; see below) |
 | `moq-adapter-proxygen-wt`, `moq/proxygen_wt.hpp` | yes (experimental) | CMake component `adapter-proxygen-wt` only — **no `.pc`** (CMake-only; needs a C++ compiler + a discoverable `proxygen` package). C++ attach (§10) |
 | `moq-adapter-proxygen-wt-managed`, `moq/proxygen_wt_managed.h` | yes (experimental), when `MOQ_BUILD_ADAPTER_PROXYGEN=ON` | CMake component `adapter-proxygen-wt-managed` only — **no `.pc`**; managed client facade (`moq_proxygen_wt_managed_t`), pulls in `adapter-proxygen-wt` (§10) |
 
 Implications:
 
 - **`pkg-config` consumers (VLC, FFmpeg via Meson/autotools):** the
-  picoquic path is exposed through `libmoq.pc`, and pico WT through its own
-  `libmoq-pico-wt.pc` / `libmoq-pico-wt-managed.pc`. **mvfst is CMake-only**
+  picoquic path is exposed through `libmoq5.pc`, and pico WT through its own
+  `libmoq5-pico-wt.pc` / `libmoq5-pico-wt-managed.pc`. **mvfst is CMake-only**
   (no `.pc` — see "Why mvfst is CMake-only" below); a Meson/autotools build
   cannot pull mvfst via `pkg-config`. VLC's MoQ module is gated on
   `libmoq_dep` + `picoquic_dep` for this reason.
 - **Where those `.pc` files expect PicoQUIC:** picoquic ships no `.pc`, so
-  `libmoq.pc` and `libmoq-pico-wt.pc` name its headers and archives
+  `libmoq5.pc` and `libmoq5-pico-wt.pc` name its headers and archives
   themselves.
   - Built against an **installed picoquic package**, they carry that
     package's own include and library directories: relative to `${prefix}`
@@ -563,7 +563,7 @@ Implications:
     own `CMAKE_INSTALL_INCLUDEDIR` is something else. A picoquic installed
     elsewhere, or with a different include directory, is not described by
     these files.
-- **CMake consumers:** use `find_package(libmoq COMPONENTS ...)` with the
+- **CMake consumers:** use `find_package(libmoq5 COMPONENTS ...)` with the
   component names above. mvfst additionally needs a C++ compiler (the
   config errors out otherwise) and a discoverable `mvfst` package.
 - **pico_wt WebTransport** requires the picoquic dependency built with
@@ -577,7 +577,7 @@ Implications:
   clear message if the source dir is missing.
 - **The managed pico WT facade** installs (experimental) under
   `MOQ_BUILD_PICO_WT_MANAGED=ON` as component `adapter-pico-wt-managed`
-  (CMake) or `.pc` (`libmoq-pico-wt-managed`); expect API churn while
+  (CMake) or `.pc` (`libmoq5-pico-wt-managed`); expect API churn while
   experimental. **proxygen WT** installs (experimental) under
   `MOQ_BUILD_ADAPTER_PROXYGEN=ON` as the CMake-only components
   `adapter-proxygen-wt` (attach) and `adapter-proxygen-wt-managed`
@@ -590,7 +590,7 @@ the honest contract rather than a missing feature:
 
 - mvfst's own dependencies (folly, fizz, wangle, glog, gflags,
   double-conversion, boost, libsodium, …) ship CMake config packages, not
-  `.pc` files. A hand-written `libmoq-mvfst.pc` would have to hard-code
+  `.pc` files. A hand-written `libmoq5-mvfst.pc` would have to hard-code
   that entire transitive `-l`/`-L` set with no upstream `.pc` to compose
   against — brittle, version-specific, and wrong the moment a dependency
   moves. The mvfst CMake package resolves all of it via
@@ -600,9 +600,9 @@ the honest contract rather than a missing feature:
   `pkg-config` line cannot stand alone.
 
 Meson/autotools consumers that need mvfst should drive the libmoq build
-via CMake and consume `find_package(libmoq COMPONENTS adapter-mvfst)`
+via CMake and consume `find_package(libmoq5 COMPONENTS adapter-mvfst)`
 from a small CMake shim, or vendor the mvfst stack through their own CMake
-sub-build. Do not expect a `libmoq-mvfst.pc`.
+sub-build. Do not expect a `libmoq5-mvfst.pc`.
 
 ---
 

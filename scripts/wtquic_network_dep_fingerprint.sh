@@ -6,7 +6,7 @@
 # and queried by check_wtquic_network_harness.sh (never re-derived there).
 #
 # The fingerprint covers the RESOLVED pkg-config closure of
-# libmoq-service:
+# libmoq5-service:
 #   - the resolved --static --cflags/--libs argument string itself
 #     (so .pc content/flag changes re-key even without archive changes),
 #   - the CONTENTS of every static archive the closure's -l entries
@@ -26,8 +26,8 @@ die() { printf '[wtquic_network_dep_fingerprint] ERROR: %s\n' "$*" >&2; exit 1; 
 command -v pkg-config >/dev/null 2>&1 || die "pkg-config not found"
 [ -n "${PKG_CONFIG_PATH:-}" ] || die "PKG_CONFIG_PATH is not set"
 
-flags=$(pkg-config --static --cflags --libs libmoq-service 2>/dev/null) \
-    || die "pkg-config could not resolve libmoq-service (check PKG_CONFIG_PATH)"
+flags=$(pkg-config --static --cflags --libs libmoq5-service 2>/dev/null) \
+    || die "pkg-config could not resolve libmoq5-service (check PKG_CONFIG_PATH)"
 
 # Collect -L directories and -l names from the RESOLVED closure.
 # pkg-config SHELL-ESCAPES its output (a space in a prefix path comes

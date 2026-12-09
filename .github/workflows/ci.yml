@@ -240,7 +240,7 @@ jobs:
             -DMOQ_BUILD_MEDIA_OBJECT=ON -DMOQ_BUILD_SERVICE=ON \
             -DMOQ_WARNINGS_AS_ERRORS=ON
           cmake --build build/service-surface-shared -j3
-          lib="$(find build/service-surface-shared/service -name 'libmoq-service.so*' -type f -print -quit)"
+          lib="$(find build/service-surface-shared/service -name 'libmoq5-service.so*' -type f -print -quit)"
           test -n "$lib"
           # Read the table once: under pipefail, `nm | grep -q` fails when grep
           # exits before nm has written its last block.
@@ -249,7 +249,7 @@ jobs:
             grep -q " $sym\$" <<< "$service_exports" ||
               { echo "missing export: $sym"; exit 1; }
           done
-          core="$(find build/service-surface-shared/core -name 'libmoq-core.so*' -type f -print -quit)"
+          core="$(find build/service-surface-shared/core -name 'libmoq5-core.so*' -type f -print -quit)"
           test -n "$core"
           core_exports="$(nm -D --defined-only "$core")"
           for sym in moq_pub_callbacks_init_sized moq_pub_object_cfg_init_sized moq_pub_begin_object_cfg_init_sized moq_sub_joining_fetch_cfg_init_sized moq_track_delivery_timeouts_cfg_init_sized moq_session_track_properties_add_delivery_timeouts; do
@@ -323,7 +323,7 @@ jobs:
           moq_write_consumer_abi_context("${PROJECT_BINARY_DIR}/consumer-abi-context.cmake")
           CMAKE
           cmake -B build/swift-service \
-            -DCMAKE_PROJECT_libmoq_INCLUDE="$MOQ_LANE_LOGS/consumer-context.cmake" \
+            -DCMAKE_PROJECT_libmoq5_INCLUDE="$MOQ_LANE_LOGS/consumer-context.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
             -DMOQ_BUILD_TESTS=OFF \
             -DMOQ_BUILD_MSF=ON \

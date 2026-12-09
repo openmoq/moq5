@@ -1,5 +1,5 @@
 /* A program that needs the LOCMAF encoder and decoder. Built as C and as
- * C++ from `pkg-config --cflags --libs libmoq-locmaf`. Silent on success.
+ * C++ from `pkg-config --cflags --libs libmoq5-locmaf`. Silent on success.
  *
  * The calls below reach the LOCMAF library, the CMAF parser it takes its
  * track facts from, and the core, so each archive must be on the link line,

@@ -19,7 +19,7 @@
 #     OPENSSL_ROOT_DIR=<root>/prefix
 #
 # The prefix is an external provider for a build on this machine. LibMoQ's
-# install does not copy it, and the installed libmoq.pc refers to it by
+# install does not copy it, and the installed libmoq5.pc refers to it by
 # absolute path.
 #
 # The receipt records the source commit and cleanliness, this script's
