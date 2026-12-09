@@ -82,7 +82,8 @@ for crate in $CRATES; do
         "${clean[@]}" "CARGO_TARGET_DIR=$WORK/target" "$CARGO" package -p "$crate" --allow-dirty \
         --no-verify --exclude-lockfile
 done
-version=$(grep -m1 '^version' "$HERE/moq5/Cargo.toml" | sed 's/.*"\(.*\)"/\1/')
+# The crates' version, which they inherit from the workspace.
+version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$HERE/Cargo.toml")
 for crate in $CRATES; do
     test -f "$WORK/target/package/$crate-$version.crate"
 done

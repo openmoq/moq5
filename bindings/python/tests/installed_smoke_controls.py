@@ -468,11 +468,11 @@ class MutationPathTests(unittest.TestCase):
         self.site = self.venv / "lib" / "python3.12" / "site-packages"
         (self.site / "moq5").mkdir(parents=True)
         (self.site / "moq5" / "_receiver.py").write_text("RECEIVER = 1\n")
-        self.dist = self.site / "moq5-0.1.0.dev0.dist-info"
+        self.dist = self.site / "moq5-0.2.0.dev0.dist-info"
         self.dist.mkdir()
         (self.dist / "RECORD").write_text(
             "moq5/__init__.py,sha256=aaa,10\nmoq5/_receiver.py,sha256=bbb,20\n"
-            "moq5-0.1.0.dev0.dist-info/RECORD,,\n")
+            "moq5-0.2.0.dev0.dist-info/RECORD,,\n")
         self.outside = self.scratch / "outside"
         self.outside.mkdir()
         (self.outside / "victim.py").write_text("VICTIM = 1\n")
@@ -490,7 +490,7 @@ class MutationPathTests(unittest.TestCase):
         omit_record(self.site, self.venv)
         with (self.dist / "RECORD").open(newline="") as stream:
             rows = list(csv.reader(stream))
-        self.assertEqual([row[0] for row in rows], ["moq5/__init__.py", "moq5-0.1.0.dev0.dist-info/RECORD"])
+        self.assertEqual([row[0] for row in rows], ["moq5/__init__.py", "moq5-0.2.0.dev0.dist-info/RECORD"])
         substitute_module(self.site, self.venv)
         self.assertTrue((self.site / "moq5" / "_receiver.py").read_text().endswith("SUBSTITUTED = True\n"))
         omit_module(self.site, self.venv)

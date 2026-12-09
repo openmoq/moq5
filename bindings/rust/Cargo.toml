@@ -5,3 +5,17 @@ members = ["moq5-sys", "moq5-core", "moq5-media", "moq5"]
 # depend on can unify into a build of these crates.
 exclude = ["fake-tests", "consumer", "examples"]
 resolver = "3"
+
+# One version for the four crates, the C library and every binding: the
+# version core/include/moq/version.h declares.
+[workspace.package]
+version = "0.2.0-dev"
+
+# The crates depend on each other at that version. A caret requirement on the
+# full version, pre-release included: it admits the later releases of the
+# same compatibility line, and Cargo refuses a release-only requirement
+# against a pre-release crate.
+[workspace.dependencies]
+moq5-sys = { version = "0.2.0-dev", path = "moq5-sys" }
+moq5-core = { version = "0.2.0-dev", path = "moq5-core" }
+moq5-media = { version = "0.2.0-dev", path = "moq5-media" }

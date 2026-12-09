@@ -351,6 +351,69 @@ pub fn mixed_versions(features: Features, versions: &[(String, String)]) -> Stri
     )
 }
 
+/// The SDK versions this crate binds: its own compatibility line. Before 1.0
+/// the line is MAJOR.MINOR: a 0.Y crate binds a 0.Y SDK and nothing else.
+/// From 1.0 it is MAJOR, from this crate's MAJOR.MINOR up. The bounds are
+/// pkg-config versions compared with the numeric `Version:` an SDK's
+/// packages carry, so a pre-release SDK of the line (an X.Y.Z-rc.N SDK
+/// reports X.Y.Z) is admitted.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SdkLine {
+    /// The lowest admitted version, inclusive.
+    pub min: String,
+    /// The first version past the line, exclusive.
+    pub max: String,
+}
+
+impl SdkLine {
+    /// The line of a crate at version `major.minor.*`.
+    pub fn of(major: u64, minor: u64) -> SdkLine {
+        if major == 0 {
+            SdkLine {
+                min: format!("0.{minor}"),
+                max: format!("0.{}", minor + 1),
+            }
+        } else {
+            SdkLine {
+                min: format!("{major}.{minor}"),
+                max: format!("{}", major + 1),
+            }
+        }
+    }
+
+    /// Whether a package version is on the line, compared as pkg-config
+    /// compares dotted numbers (part by part; with equal parts, the longer
+    /// version is the later one, so X.Y.0 is past X.Y). `None` for a version
+    /// that is not dotted numbers, which only pkg-config itself can judge.
+    pub fn admits(&self, version: &str) -> Option<bool> {
+        let parse = |text: &str| -> Option<Vec<u64>> {
+            text.split('.').map(|part| part.parse().ok()).collect()
+        };
+        let (found, min, max) = (parse(version)?, parse(&self.min)?, parse(&self.max)?);
+        Some(found >= min && found < max)
+    }
+}
+
+/// The refusal of an SDK whose version is off this crate's line. `file` is
+/// the package file the probe found; `found` its version.
+pub fn wrong_version(
+    package: &str,
+    file: &str,
+    found: &str,
+    crate_version: &str,
+    line: &SdkLine,
+) -> String {
+    format!(
+        "moq5-sys: moq5-sys {crate_version} binds a libmoq5 SDK of version >= {min} and < \
+         {max}, its compatibility line; `{package}.pc` ({file}) reports version {found}. \
+         Install a libmoq5 SDK of that line (a release SDK, or `brew install \
+         openmoq/tap/libmoq5`) and point MOQ_PREFIX at its install prefix, or depend on \
+         the moq5 crates of the installed SDK's line.",
+        min = line.min,
+        max = line.max,
+    )
+}
+
 /// A trait bindgen asks about for a type it does not generate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trait {

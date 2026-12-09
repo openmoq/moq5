@@ -5,7 +5,9 @@ use std::ffi::CStr;
 
 use crate::sys;
 
-/// The libmoq version string, e.g. `0.1.0`.
+/// The version string of the native library the program runs on, as
+/// `MOQ_VERSION_STRING` spells it: `MAJOR.MINOR.PATCH`, with any pre-release
+/// suffix.
 #[must_use]
 pub fn libmoq_version() -> &'static str {
     // SAFETY: a static NUL-terminated string.
@@ -221,11 +223,18 @@ mod tests {
     #[test]
     fn version_string() {
         let version = libmoq_version();
-        assert!(!version.is_empty());
+        // MAJOR.MINOR.PATCH, with any pre-release suffix (-rc.1, -dev).
+        let numeric = version
+            .split_once('-')
+            .map_or(version, |(numeric, _)| numeric);
+        assert_eq!(numeric.split('.').count(), 3, "{version}");
         assert!(
-            version.split('.').all(|part| part.parse::<u32>().is_ok()),
+            numeric.split('.').all(|part| part.parse::<u32>().is_ok()),
             "{version}"
         );
+        // The library the test runs on is the one its headers describe.
+        let header = sys::MOQ_VERSION_STRING;
+        assert_eq!(version.as_bytes(), &header[..header.len() - 1]);
     }
 
     #[test]

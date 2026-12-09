@@ -1,6 +1,6 @@
 [package]
 name = "moq5-core"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -13,7 +13,7 @@ publish = false
 
 [dependencies]
 # The core tier only: moq5-sys's default features bind and link the core.
-moq5-sys = { version = "0.1.0", path = "../moq5-sys" }
+moq5-sys = { workspace = true }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

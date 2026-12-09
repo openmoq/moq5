@@ -1,6 +1,6 @@
 [package]
 name = "moq5-sys"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"

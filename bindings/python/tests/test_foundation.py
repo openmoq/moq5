@@ -73,8 +73,12 @@ class FoundationTests(unittest.TestCase):
 
     def test_version_and_testing_identity(self):
         info = moq5.build_info()
-        self.assertEqual(info["compiled_version"], "0.1.0")
-        self.assertEqual(info["runtime_version"], "0.1.0")
+        # The headers the module was compiled against and the library it runs
+        # on carry one version: MAJOR.MINOR.PATCH, with any pre-release suffix.
+        self.assertEqual(info["compiled_version"], info["runtime_version"])
+        self.assertRegex(
+            info["compiled_version"],
+            r"\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\Z")
         self.assertEqual(info["python_abi"], "cp312-abi3")
         self.assertTrue(info["test_backend"])
 

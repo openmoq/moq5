@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: 5120ffc8dcdf
+// libmoq commit: unknown (not a git checkout)
 // SDK: libmoq5-service.pc Requires: libmoq5; libmoq5-locmaf.pc Requires: libmoq5-core; libmoq5-sim.pc Requires: libmoq5-core
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 

@@ -373,11 +373,12 @@ whole() {
     moq5_sdk_owned_view "$PREFIX" "$dir"
     (cd "$dir" && pwd -P)
 }
-# versioned <name> <package>: a whole view in which <package> reports 9.9.9.
+# versioned <name> <package> [<version>]: a whole view in which <package>
+# reports <version>: by default 9.9.9, off moq5-sys's compatibility line.
 versioned() {
     local dir
     dir=$(whole "$1")
-    sed -i.orig 's/^Version: .*/Version: 9.9.9/' "$dir/$2.pc"
+    sed -i.orig "s/^Version: .*/Version: ${3:-9.9.9}/" "$dir/$2.pc"
     rm -f "$dir/$2.pc.orig"
     echo "$dir"
 }
@@ -430,6 +431,13 @@ expect_refusal service-split "one dependency graph links one native SDK" "libmoq
 aggregate=$(versioned service-version libmoq5)
 expect_refusal service-version "report different versions" "libmoq5 9.9.9" \
     -- "PKG_CONFIG_LIBDIR=$aggregate:$providers" -- -p moq5-sys --features service
+# A probed package off moq5-sys's compatibility line is refused by the probe
+# itself, naming the version found and the line wanted.
+offline=$(versioned off-line libmoq5-core)
+expect_refusal off-line "its compatibility line" "\`libmoq5-core.pc\`" "reports version 9.9.9" \
+    -- "PKG_CONFIG_LIBDIR=$offline:$providers" -- -p moq5-sys
+# A version on the SDK's own line that is not the SDK's: the next patch.
+other_patch=$(moq5_sdk_version "$PREFIX" | awk -F. '{ printf "%d.%d.%d", $1, $2, $3 + 1 }')
 matching=$(whole service-matching)
 expect_graph service-matching "$matching" "core + media + service (enabled tier features: media, service)" \
     libmoq5-service "+moq5-service moq5-core" "PKG_CONFIG_LIBDIR=$matching:$providers" -- -p moq5-sys --features service
@@ -448,8 +456,8 @@ if [ -n "$tier_package" ]; then
     split=$(view split "$tier_package")
     expect_refusal mixed-sdks "one dependency graph links one native SDK" "$tier_package.pc from $split" \
         "libmoq5-core.pc from $pc_dir" -- "PKG_CONFIG_LIBDIR=$split:$pc_dir:$providers" -- -p moq5-sys --features "$tier_feature"
-    versions=$(versioned versions "$tier_package")
-    expect_refusal mixed-versions "report different versions" "$tier_package 9.9.9" \
+    versions=$(versioned versions "$tier_package" "$other_patch")
+    expect_refusal mixed-versions "report different versions" "$tier_package $other_patch" \
         -- "PKG_CONFIG_LIBDIR=$versions:$providers" -- -p moq5-sys --features "$tier_feature"
 else
     echo "note the SDK is stated to carry neither the simulator nor the media tier package: the tier package's two-SDK and version refusals need one"
@@ -458,8 +466,8 @@ if [ "$SIM" = 1 ]; then
     split=$(view service-sim-split libmoq5-sim)
     expect_refusal service-sim-split "one dependency graph links one native SDK" "libmoq5-sim.pc from $split" \
         "libmoq5-service.pc from $pc_dir" -- "PKG_CONFIG_LIBDIR=$split:$pc_dir:$providers" -- -p moq5-sys --features service,sim
-    versions=$(versioned service-sim-version libmoq5-sim)
-    expect_refusal service-sim-version "report different versions" "libmoq5-sim 9.9.9" \
+    versions=$(versioned service-sim-version libmoq5-sim "$other_patch")
+    expect_refusal service-sim-version "report different versions" "libmoq5-sim $other_patch" \
         -- "PKG_CONFIG_LIBDIR=$versions:$providers" -- -p moq5-sys --features service,sim
     matching=$(whole service-sim-matching)
     expect_graph service-sim-matching "$matching" \

@@ -1,6 +1,6 @@
 [package]
 name = "moq5-media"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -18,9 +18,9 @@ publish = false
 locmaf = ["moq5-sys/locmaf"]
 
 [dependencies]
-moq5-core = { version = "0.1.0", path = "../moq5-core" }
+moq5-core = { workspace = true }
 # The media tier of the bindings: libmoq5-media.pc, the parsers and the core.
-moq5-sys = { version = "0.1.0", path = "../moq5-sys", features = ["media"] }
+moq5-sys = { workspace = true, features = ["media"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

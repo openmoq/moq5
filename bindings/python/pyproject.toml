@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "moq5"
-version = "0.1.0.dev0"
+version = "0.2.0.dev0"
 description = "Python endpoint, media receiver and media sender binding for the LibMoQ service tier"
 readme = "README.md"
 requires-python = ">=3.12"

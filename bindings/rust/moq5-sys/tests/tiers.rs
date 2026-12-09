@@ -8,7 +8,7 @@
 #[path = "../build_tiers.rs"]
 mod tiers;
 
-use tiers::{Answer, Derives, Features, Trait};
+use tiers::{Answer, Derives, Features, SdkLine, Trait};
 
 /// The features a graph enabling `names` reports, closed as the manifest
 /// closes them.
@@ -316,6 +316,64 @@ fn a_graph_split_across_sdks_is_refused_with_both_sources() {
         text.contains("libmoq5-service 0.1.0, libmoq5-sim 0.2.0"),
         "{text}"
     );
+}
+
+#[test]
+fn the_sdk_line_is_the_minor_before_one_and_the_major_after() {
+    assert_eq!(
+        SdkLine::of(0, 2),
+        SdkLine {
+            min: "0.2".to_owned(),
+            max: "0.3".to_owned()
+        }
+    );
+    assert_eq!(
+        SdkLine::of(1, 3),
+        SdkLine {
+            min: "1.3".to_owned(),
+            max: "2".to_owned()
+        }
+    );
+}
+
+#[test]
+fn the_sdk_line_admits_its_own_versions_only() {
+    let line = SdkLine::of(0, 2);
+    for version in ["0.2", "0.2.0", "0.2.9", "0.2.10"] {
+        assert_eq!(line.admits(version), Some(true), "{version}");
+    }
+    // 0.3.0 is past the exclusive 0.3, as pkg-config compares them.
+    for version in ["0.1.0", "0.1.99", "0.3", "0.3.0", "1.2.0"] {
+        assert_eq!(line.admits(version), Some(false), "{version}");
+    }
+    let one = SdkLine::of(1, 3);
+    assert_eq!(one.admits("1.3.0"), Some(true));
+    assert_eq!(one.admits("1.9.4"), Some(true));
+    assert_eq!(one.admits("1.2.7"), Some(false));
+    assert_eq!(one.admits("2.0.0"), Some(false));
+    // Only dotted numbers are judged here.
+    assert_eq!(line.admits("0.2.0-dev"), None);
+    assert_eq!(line.admits(""), None);
+}
+
+#[test]
+fn an_sdk_off_the_line_names_both_versions_and_the_remedy() {
+    let text = tiers::wrong_version(
+        "libmoq5-core",
+        "/opt/sdk/lib/pkgconfig/libmoq5-core.pc",
+        "0.3.0",
+        "0.2.0-dev",
+        &SdkLine::of(0, 2),
+    );
+    for phrase in [
+        "moq5-sys 0.2.0-dev",
+        ">= 0.2 and < 0.3",
+        "`libmoq5-core.pc` (/opt/sdk/lib/pkgconfig/libmoq5-core.pc) reports version 0.3.0",
+        "brew install openmoq/tap/libmoq5",
+        "MOQ_PREFIX",
+    ] {
+        assert!(text.contains(phrase), "missing {phrase:?} in: {text}");
+    }
 }
 
 #[test]

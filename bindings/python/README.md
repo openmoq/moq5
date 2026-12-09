@@ -68,8 +68,8 @@ For an already installed artifact, run the smoke from outside the checkout:
 
 ```sh
 /path/to/fresh-venv/bin/python -I -W error /path/to/installed_smoke.py \
-    --artifact /path/to/moq5-0.1.0.dev0-cp312-abi3-linux_x86_64.whl \
-    --expected-package-version 0.1.0.dev0 --expected-sdk-version 0.1.0
+    --artifact /path/to/moq5-0.2.0.dev0-cp312-abi3-linux_x86_64.whl \
+    --expected-package-version 0.2.0.dev0 --expected-sdk-version 0.2.0-dev
 ```
 
 Use the exact local archive passed to pip for `--artifact`; the smoke checks

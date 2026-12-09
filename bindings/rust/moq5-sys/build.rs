@@ -17,6 +17,12 @@
 //! same lines to `provenance.txt` beside the bindings); a missing package or
 //! a graph split across SDKs fails the build with the reason.
 //!
+//! Every package is probed with this crate's compatibility line as its
+//! version range: `>= MAJOR.MINOR` and `< MAJOR.(MINOR+1)` before 1.0, and
+//! `< (MAJOR+1)` from 1.0, compared with the numeric `Version:` an SDK's
+//! packages carry, so a `-rc` or `-dev` SDK of the line is admitted. An SDK
+//! off the line fails the build, naming the version found and the one wanted.
+//!
 //! Environment, host builds:
 //! - `MOQ_PREFIX`: a convenience that puts `<prefix>/lib/pkgconfig` (and
 //!   `lib64/pkgconfig`, `share/pkgconfig` when present) in front of the
@@ -142,11 +148,24 @@ fn main() {
          no other source); packages for these tiers: {}",
         packages.join(", ")
     ));
+    // The SDK must be on this crate's compatibility line (build_tiers.rs).
+    let crate_version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let line = tiers::SdkLine::of(version_part("MAJOR"), version_part("MINOR"));
+    report.line(format!(
+        "moq5-sys: SDK version wanted: >= {} and < {}, the line of moq5-sys {crate_version}",
+        line.min, line.max
+    ));
     let mut libs = Vec::new();
     for package in &packages {
-        match pkg_config::Config::new().probe(package) {
+        match pkg_config::Config::new()
+            .range_version(line.min.as_str()..line.max.as_str())
+            .probe(package)
+        {
             Ok(lib) => libs.push((*package, lib)),
-            Err(e) => panic!("{}", diagnose(&e, package, features, cross.as_ref())),
+            Err(e) => panic!(
+                "{}",
+                diagnose(&e, package, features, cross.as_ref(), &line, &crate_version)
+            ),
         }
     }
     check_one_sdk(features, &mut report);
@@ -245,6 +264,14 @@ fn main() {
     }
     write_file(&out_dir.join("provenance.txt"), &report.text);
     report.print();
+}
+
+/// One numeric part of this crate's version, as cargo sets it.
+fn version_part(part: &str) -> u64 {
+    env::var(format!("CARGO_PKG_VERSION_{part}"))
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .expect("cargo sets the package version")
 }
 
 /// The lines that say what the build chose and why: printed on the build
@@ -687,6 +714,8 @@ fn diagnose(
     package: &str,
     features: tiers::Features,
     cross: Option<&Cross>,
+    line: &tiers::SdkLine,
+    crate_version: &str,
 ) -> String {
     let searched = match cross {
         Some(cross) => cross
@@ -704,6 +733,10 @@ fn diagnose(
         }
     };
     let found = package_file(package).map(|file| file.display().to_string());
+    // A package that resolves, with a version off this crate's line.
+    let off_line = pkg_config_query(&["--modversion", package])
+        .ok()
+        .filter(|version| line.admits(version) == Some(false));
     match err {
         pkg_config::Error::Command { command, cause } => format!(
             "moq5-sys: pkg-config could not be run ({command}: {cause}); install \
@@ -716,6 +749,27 @@ fn diagnose(
         ),
         pkg_config::Error::EnvNoPkgConfig(var) => {
             format!("moq5-sys: {var} is set, so pkg-config was not consulted and no SDK was found")
+        }
+        other if off_line.is_some() => {
+            let file = pkg_config_query(&["--variable=pcfiledir", package]).map_or_else(
+                |_| "location unknown".to_owned(),
+                |dir| {
+                    Path::new(&dir)
+                        .join(format!("{package}.pc"))
+                        .display()
+                        .to_string()
+                },
+            );
+            format!(
+                "{}\n{other}",
+                tiers::wrong_version(
+                    package,
+                    &file,
+                    &off_line.unwrap_or_default(),
+                    crate_version,
+                    line
+                )
+            )
         }
         // The package is there, but what it requires is not.
         other if found.is_some() => format!(
