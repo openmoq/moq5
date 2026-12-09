@@ -1,0 +1,15 @@
+# Files whose version numbers are synthetic test fixtures, not the project's
+# version: scripts/release/bump_version.sh never rewrites them, and its search
+# for an old version skips them. A file is listed only after every version
+# number in it has been read and found to be a fixture.
+#
+# The bump script itself: the versions of its self-test and its examples,
+# and the old names its search looks for.
+scripts/release/bump_version.sh
+# Fake cargo and pkg-config output, and pkg-config versions in rule tests.
+bindings/rust/moq5-sys/tests/tiers.rs
+bindings/rust/scripts/gate_controls.sh
+bindings/rust/scripts/tier_graphs.sh
+# A scratch version header, POM and module metadata, and examples in comments.
+bindings/kotlin/tools/check-maven-publication.sh
+bindings/kotlin/tools/selftest-maven-publication.sh

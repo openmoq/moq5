@@ -666,6 +666,12 @@ if(MOQ_BUILD_TESTS)
                 --check-patch-consumers)
         set_tests_properties(dependency_patch_consumers PROPERTIES
             TIMEOUT 30 LABELS "tooling")
+        # The version bump writes every literal derived from version.h: its
+        # self-test rewrites a copy of those files and checks each one.
+        add_test(NAME release_bump_version
+            COMMAND bash "${PROJECT_SOURCE_DIR}/scripts/release/bump_version.sh" --self-test)
+        set_tests_properties(release_bump_version PROPERTIES
+            TIMEOUT 60 LABELS "tooling")
     endif()
     # The media-player dump checker's alignment rules (synthetic runs only;
     # the live checks it serves stay opt-in).
