@@ -1,0 +1,11 @@
+moq_pico_wt_callback
+moq_pico_wt_conn_cfg_init
+moq_pico_wt_conn_cfg_init_sized
+moq_pico_wt_conn_close_code
+moq_pico_wt_conn_create
+moq_pico_wt_conn_destroy
+moq_pico_wt_conn_is_closed
+moq_pico_wt_conn_is_fatal
+moq_pico_wt_conn_notify_transport_closed
+moq_pico_wt_conn_session
+moq_pico_wt_service

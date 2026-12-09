@@ -667,6 +667,9 @@ jobs:
 
       # Static archives conceal private references crossing adapter DSOs.
       # Require complete shared-library links, including the managed facade.
+      # This is the release configuration of record
+      # (cmake/MoqReleaseConfiguration.cmake): every library's exports are
+      # compared exactly with its committed symbol list.
       - name: Configure shared shipping adapters
         run: >
           cmake -B build/pico-wt-shared-ci
@@ -679,7 +682,11 @@ jobs:
           -DMOQ_BUILD_SERVICE=ON
           -DMOQ_BUILD_MSF=ON
           -DMOQ_BUILD_MEDIA_OBJECT=ON
-          -DMOQ_BUILD_TESTS=OFF
+          -DMOQ_BUILD_MPEG2TS=ON
+          -DMOQ_BUILD_CMAF_PACKAGER=ON
+          -DMOQ_BUILD_LOCMAF=ON
+          -DMOQ_BUILD_PLAYBACK=ON
+          -DMOQ_BUILD_TESTS=ON
           -DMOQ_BUILD_EXAMPLES=OFF
           -DMOQ_WARNINGS_AS_ERRORS=ON
           -DMOQ_PICOQUIC_SOURCE_DIR="$MOQ_PICOQUIC_SOURCE_DIR"
@@ -690,6 +697,12 @@ jobs:
 
       - name: Build shared shipping adapters
         run: cmake --build build/pico-wt-shared-ci
+
+      # Each installed library's version, SONAME and exports.
+      - name: Test library versions and exports (release configuration)
+        run: >
+          ctest --test-dir build/pico-wt-shared-ci --output-on-failure --no-tests=error
+          -R '^(cmake_installed_library_versions|abi_exports_.*)$'
 
       - name: Configure (mbedTLS-only)
         run: >

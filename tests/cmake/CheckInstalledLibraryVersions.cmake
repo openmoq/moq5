@@ -19,7 +19,10 @@
 # Inputs: MOQ_BUILD (build tree), MOQ_PREFIX (scratch prefix, recreated),
 # MOQ_LIBDIR (CMAKE_INSTALL_LIBDIR), optional MOQ_CONFIG (multi-config),
 # MOQ_PLATFORM (Linux or Darwin), MOQ_VERSION_HEADER (version.h), optional
-# READELF.
+# READELF, optional
+# MOQ_LISTED (|-separated library names, lib<name> without a suffix: every
+# installed shared library must be one of them, so none ships without a
+# committed symbol list).
 cmake_minimum_required(VERSION 3.20)
 
 foreach(var MOQ_BUILD MOQ_PREFIX MOQ_LIBDIR MOQ_PLATFORM MOQ_VERSION_HEADER)
@@ -171,6 +174,12 @@ foreach(path IN LISTS entries)
             list(APPEND failures "${name}: ${link} resolves to ${target}, not ${real}")
         endif()
     endforeach()
+    if(DEFINED MOQ_LISTED)
+        string(REPLACE "|" ";" listed "${MOQ_LISTED}")
+        if(NOT base IN_LIST listed)
+            list(APPEND failures "${name}: no committed symbol list names ${base}")
+        endif()
+    endif()
     list(APPEND checked "${name} (${identity})")
 endforeach()
 

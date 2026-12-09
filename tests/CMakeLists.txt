@@ -2402,3 +2402,91 @@ if(UNIX)
         set_tests_properties(tier_pkgconfig_registration PROPERTIES TIMEOUT 900)
     endif()
 endif()
+
+# Each library's exports against its committed symbol lists. In the release
+# configuration of record (cmake/MoqReleaseConfiguration.cmake) a library
+# exports exactly its lists; in any other shared build it may export less,
+# but never a name its lists lack: every export a library gains is a list edit.
+# The core's tooling tier (the draft codecs of control.h and control_d18.h)
+# is listed apart from its application exports.
+if(BUILD_SHARED_LIBS AND (APPLE OR CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF"))
+    include("${PROJECT_SOURCE_DIR}/cmake/MoqReleaseConfiguration.cmake")
+    moq_release_configuration(_moq_release _moq_release_why)
+    if(_moq_release)
+        set(_moq_exports_mode exact)
+    else()
+        set(_moq_exports_mode subset)
+    endif()
+    if(APPLE)
+        set(_moq_exports_format MACHO)
+    else()
+        set(_moq_exports_format ELF)
+    endif()
+    set(_moq_export_lists
+        "moq-core|core/abi/core.symbols|core/abi/tooling.symbols"
+        "moq-sim|sim/abi/sim.symbols"
+        "moq-loc|media/loc/abi/loc.symbols"
+        "moq-cmaf|media/cmaf/abi/cmaf.symbols"
+        "moq-mpeg2ts|media/mpeg2ts/tests/mpeg2ts.symbols"
+        "moq-codec-signaling|media/codec_signaling/abi/codec-signaling.symbols"
+        "moq-cmaf-packager|media/cmaf_packager/abi/cmaf-packager.symbols"
+        "moq-locmaf|media/locmaf/tests/locmaf.symbols"
+        "moq-media-object|media/object/abi/media-object.symbols"
+        "moq-playback|media/playback/abi/playback.symbols"
+        "moq-msf|media/msf/tests/msf.symbols|media/msf/tests/msf_media.symbols"
+        "moq-service|service/abi/service.symbols|service/abi/media-player.symbols"
+        "moq-adapter-picoquic|adapters/picoquic/abi/adapter-picoquic.symbols"
+        "moq-adapter-picoquic-threaded|adapters/picoquic/abi/adapter-picoquic-threaded.symbols"
+        "moq-adapter-pico-wt|adapters/pico_wt/abi/adapter-pico-wt.symbols"
+        "moq-adapter-pico-wt-managed|adapters/pico_wt/abi/adapter-pico-wt-managed.symbols")
+    set(MOQ_EXPORT_LISTED_LIBRARIES "")
+    foreach(_entry IN LISTS _moq_export_lists)
+        string(REPLACE "|" ";" _parts "${_entry}")
+        list(POP_FRONT _parts _target)
+        if(NOT TARGET ${_target})
+            continue()
+        endif()
+        get_target_property(_output ${_target} OUTPUT_NAME)
+        list(APPEND MOQ_EXPORT_LISTED_LIBRARIES "lib${_output}")
+        set(_files "")
+        foreach(_file IN LISTS _parts)
+            list(APPEND _files "${PROJECT_SOURCE_DIR}/${_file}")
+        endforeach()
+        list(JOIN _files "|" _files)
+        string(REGEX REPLACE "^moq-" "" _name "${_target}")
+        add_test(NAME abi_exports_${_name}
+            COMMAND ${CMAKE_COMMAND}
+                "-DLIBRARY=$<TARGET_FILE:${_target}>" "-DLISTS=${_files}"
+                -DMODE=${_moq_exports_mode} -DFORMAT=${_moq_exports_format}
+                "-DNM=${CMAKE_NM}" "-DREADELF=${CMAKE_READELF}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckLibraryExports.cmake")
+        set_tests_properties(abi_exports_${_name} PROPERTIES TIMEOUT 60 LABELS "abi")
+    endforeach()
+    # The relay libraries carry their own lists (relay/abi), which their SDK
+    # package check compares.
+    foreach(_target IN ITEMS moq-relay-core moq-relay)
+        if(TARGET ${_target})
+            get_target_property(_output ${_target} OUTPUT_NAME)
+            list(APPEND MOQ_EXPORT_LISTED_LIBRARIES "lib${_output}")
+        endif()
+    endforeach()
+    if(_moq_release AND NOT CMAKE_CROSSCOMPILING AND TEST cmake_installed_library_versions)
+        # Every shared library the release configuration installs has a list.
+        list(JOIN MOQ_EXPORT_LISTED_LIBRARIES "|" _listed)
+        add_test(NAME abi_exports_coverage
+            COMMAND ${CMAKE_COMMAND}
+                "-DMOQ_BUILD=${PROJECT_BINARY_DIR}"
+                "-DMOQ_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/abi-exports-coverage"
+                "-DMOQ_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+                "-DMOQ_CONFIG=$<CONFIG>"
+                "-DMOQ_PLATFORM=${_library_versions_platform}"
+                "-DMOQ_VERSION_HEADER=${PROJECT_SOURCE_DIR}/core/include/moq/version.h"
+                "-DREADELF=${CMAKE_READELF}"
+                "-DMOQ_LISTED=${_listed}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckInstalledLibraryVersions.cmake")
+        set_tests_properties(abi_exports_coverage PROPERTIES TIMEOUT 300 LABELS "abi")
+    elseif(NOT _moq_release)
+        message(STATUS "Library exports: checked as subsets of their lists (not the "
+            "release configuration: ${_moq_release_why})")
+    endif()
+endif()

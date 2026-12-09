@@ -1,0 +1,7 @@
+moq_cmaf_fragment_info_init
+moq_cmaf_init_info_init_sized
+moq_cmaf_object_report_init
+moq_cmaf_parse_fragment
+moq_cmaf_parse_init_sized
+moq_cmaf_sap_from_sample_flags
+moq_cmaf_validate_object

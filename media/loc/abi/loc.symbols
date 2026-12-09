@@ -1,0 +1,11 @@
+moq_loc_encode
+moq_loc_encode_metadata
+moq_loc_encode_metadata_ex
+moq_loc_ext_init_sized
+moq_loc_headers_init
+moq_loc_metadata_init_sized
+moq_loc_parse
+moq_loc_parse_metadata
+moq_loc_parse_metadata_ex
+moq_loc_profile_for_version
+moq_loc_value_max_for_version
