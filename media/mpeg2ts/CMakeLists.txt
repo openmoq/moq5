@@ -19,6 +19,7 @@ set_target_properties(moq-mpeg2ts PROPERTIES
     EXPORT_NAME mpeg2ts
 )
 
+moq_set_library_version(moq-mpeg2ts)
 install(TARGETS moq-mpeg2ts
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

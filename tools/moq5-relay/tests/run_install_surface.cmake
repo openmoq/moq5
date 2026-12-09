@@ -12,9 +12,58 @@ if(NOT rc EQUAL 0)
     message(FATAL_ERROR "cmake --install failed: ${rc}")
 endif()
 
-execute_process(
-    COMMAND "${BASH}" "${GUARD}" "${stage}" "${SRCROOT}" "${DEPLIB}"
-    RESULT_VARIABLE rc)
+if("${LIBRARY_VERSION}" STREQUAL "" OR "${LIBRARY_SOVERSION}" STREQUAL "")
+    message(FATAL_ERROR "LIBRARY_VERSION and LIBRARY_SOVERSION are required")
+endif()
+set(guard_args "${stage}" "${SRCROOT}" "${DEPLIB}"
+    "${LIBRARY_VERSION}" "${LIBRARY_SOVERSION}")
+
+execute_process(COMMAND "${BASH}" "${GUARD}" ${guard_args} RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "install-surface check failed")
 endif()
+
+# Controls on the same stage. The guard admits this version's versioned file
+# names in both the Mach-O and the ELF forms, so both are checked on either
+# platform, and refuses a versioned file of any other version.
+function(surface_control label mode)
+    set(planted "")
+    foreach(name IN LISTS ARGN)
+        if(NOT EXISTS "${stage}/lib/${name}")
+            file(WRITE "${stage}/lib/${name}" "")
+            list(APPEND planted "${stage}/lib/${name}")
+        endif()
+    endforeach()
+    execute_process(COMMAND "${BASH}" "${GUARD}" ${guard_args}
+        RESULT_VARIABLE crc OUTPUT_QUIET ERROR_VARIABLE err)
+    if(planted)
+        file(REMOVE ${planted})
+    endif()
+    if(mode STREQUAL "admit")
+        if(NOT crc EQUAL 0)
+            message(FATAL_ERROR "control ${label}: refused\n${err}")
+        endif()
+    else()
+        list(GET ARGN 0 stray)
+        string(FIND "${err}" "private artifact installed: lib/${stray}" at)
+        if(crc EQUAL 0 OR at EQUAL -1)
+            message(FATAL_ERROR "control ${label}: lib/${stray} was not refused (rc ${crc})\n${err}")
+        endif()
+    endif()
+    message(STATUS "control ${label}: ok")
+endfunction()
+
+if(LIBRARY_SOVERSION STREQUAL "0.9")
+    set(other "0.8")
+else()
+    set(other "0.9")
+endif()
+set(current "")
+foreach(lib libmoq-relay libmoq-relay-core)
+    list(APPEND current
+        "${lib}.${LIBRARY_SOVERSION}.dylib" "${lib}.${LIBRARY_VERSION}.dylib"
+        "${lib}.so.${LIBRARY_SOVERSION}" "${lib}.so.${LIBRARY_VERSION}")
+endforeach()
+surface_control("this version's names" admit ${current})
+surface_control("another version, Mach-O" refuse "libmoq-relay.${other}.dylib")
+surface_control("another version, ELF" refuse "libmoq-relay-core.so.${other}")

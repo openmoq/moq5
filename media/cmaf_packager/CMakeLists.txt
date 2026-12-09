@@ -27,6 +27,7 @@ elseif(UNIX)
     set_target_properties(moq-cmaf-packager PROPERTIES INSTALL_RPATH "$ORIGIN")
 endif()
 
+moq_set_library_version(moq-cmaf-packager)
 install(TARGETS moq-cmaf-packager
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

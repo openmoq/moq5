@@ -11,6 +11,7 @@
 prefix=${pcfiledir}/@LIBMOQ_WTQUIC_PC_UP@
 libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+moq_version_string=@MOQ_VERSION_FULL@
 
 Name: libmoq-wtquic-msquic-managed
 Description: Managed MoQ facade over wtquic MsQuic

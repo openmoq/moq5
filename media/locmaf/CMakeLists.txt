@@ -25,6 +25,7 @@ set_target_properties(moq-locmaf PROPERTIES
     EXPORT_NAME locmaf
 )
 
+moq_set_library_version(moq-locmaf)
 install(TARGETS moq-locmaf
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

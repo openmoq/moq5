@@ -20,6 +20,7 @@ set_target_properties(moq-loc PROPERTIES
     EXPORT_NAME loc
 )
 
+moq_set_library_version(moq-loc)
 install(TARGETS moq-loc
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

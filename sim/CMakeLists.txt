@@ -23,6 +23,7 @@ set_target_properties(moq-sim PROPERTIES
     EXPORT_NAME sim
 )
 
+moq_set_library_version(moq-sim)
 install(TARGETS moq-sim
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

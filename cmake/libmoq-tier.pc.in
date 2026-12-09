@@ -2,9 +2,12 @@
 # relative library directory the prefix is derived from this file's location
 # (<prefix>/<libdir>/pkgconfig), as in libmoq.pc, and the package moves with
 # its directory; an absolute library or include directory is named as it is.
+# Version: is numeric (MAJOR.MINOR.PATCH), so version ranges hold during -rc
+# and -dev; moq_version_string is the full version, pre-release included.
 prefix=@MOQ_TIER_PC_PREFIX@
 libdir=@MOQ_TIER_PC_LIBDIR@
 includedir=@MOQ_TIER_PC_INCLUDEDIR@
+moq_version_string=@MOQ_VERSION_FULL@
 
 Name: @MOQ_TIER_PC_NAME@
 Description: @MOQ_TIER_PC_DESCRIPTION@

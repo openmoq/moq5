@@ -617,6 +617,8 @@ if(TARGET moq::adapter-msquic-managed)
             -DGUARD=${CMAKE_CURRENT_SOURCE_DIR}/tests/check_install_surface.sh
             -DBASH=${MOQR_WIRE_BASH}
             -DDEPLIB=${MOQR_INSTALL_SURFACE_DEPLIBS}
+            -DLIBRARY_VERSION=${MOQ_LIBRARY_VERSION}
+            -DLIBRARY_SOVERSION=${MOQ_LIBRARY_SOVERSION}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_install_surface.cmake)
         set_tests_properties(relay_install_surface PROPERTIES TIMEOUT 300)
     endif()

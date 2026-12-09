@@ -248,10 +248,15 @@ control_equal("paths both absolute: includedir" "${includedir}"
 set(CMAKE_INSTALL_LIBDIR "/opt/moq/lib")
 set(CMAKE_INSTALL_INCLUDEDIR "include")
 set(PROJECT_VERSION "0.0.0")
+set(MOQ_VERSION_FULL "0.0.0-control.1")
 set(rendered "${MOQ_WORK}/libmoq-sim.pc")
 moq_configure_tier_pc(libmoq-sim "control" "libmoq-core" "-lmoq-sim"
     "${rendered}" needs)
 control_equal("rendered: install-time prefix" "${needs}" "TRUE")
+# Version: stays numeric for range checks; the full string is a variable.
+file(STRINGS "${rendered}" lines REGEX "^(Version:|moq_version_string=)")
+control_equal("rendered: versions" "${lines}"
+    "moq_version_string=0.0.0-control.1;Version: 0.0.0")
 file(STRINGS "${rendered}" lines REGEX "^(prefix|libdir|includedir|Requires|Libs|Cflags)[=:]")
 control_equal("rendered: before install" "${lines}"
     "prefix=${MOQ_TIER_PC_PREFIX_TOKEN};libdir=/opt/moq/lib;includedir=\${prefix}/include;Requires: libmoq-core;Libs: -L\${libdir} -lmoq-sim;Cflags: -I\${includedir}")

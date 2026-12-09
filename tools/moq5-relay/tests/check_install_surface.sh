@@ -6,6 +6,11 @@
 #
 #   $1  staged install prefix (already populated by `cmake --install`)
 #   $2  the source tree root
+#   $3  the command's external library directories (may be empty)
+#   $4  the libraries' VERSION and $5 their SOVERSION. A shared library also
+#       ships as lib<name>.<SOVERSION>.dylib and lib<name>.<VERSION>.dylib
+#       (Mach-O) or lib<name>.so.<SOVERSION> and lib<name>.so.<VERSION> (ELF),
+#       for exactly this version.
 set -u
 
 prefix="${1:-}"
@@ -16,8 +21,11 @@ srcroot="${2:-}"
 # NOT carry is a path into the build tree, which is checked separately below and
 # is unaffected by this.
 deplib="${3:-}"
-if [ ! -d "$prefix" ] || [ ! -d "$srcroot" ]; then
-    echo "FAIL: usage: $0 <staged-prefix> <source-root> [dependency-libdir]" >&2
+libversion="${4:-}"
+libsoversion="${5:-}"
+if [ ! -d "$prefix" ] || [ ! -d "$srcroot" ] ||
+   [ -z "$libversion" ] || [ -z "$libsoversion" ]; then
+    echo "FAIL: usage: $0 <staged-prefix> <source-root> <dependency-libdirs> <version> <soversion>" >&2
     exit 2
 fi
 run_installed() {
@@ -63,6 +71,10 @@ while IFS= read -r f; do
     case "$f" in
     */libmoq-relay.a|*/libmoq-relay.so|*/libmoq-relay.dylib|\
     */libmoq-relay-core.a|*/libmoq-relay-core.so|*/libmoq-relay-core.dylib|\
+    */libmoq-relay."$libsoversion".dylib|*/libmoq-relay."$libversion".dylib|\
+    */libmoq-relay.so."$libsoversion"|*/libmoq-relay.so."$libversion"|\
+    */libmoq-relay-core."$libsoversion".dylib|*/libmoq-relay-core."$libversion".dylib|\
+    */libmoq-relay-core.so."$libsoversion"|*/libmoq-relay-core.so."$libversion"|\
     */pkgconfig/libmoq-relay.pc|*/pkgconfig/libmoq-relay-core.pc|\
     */cmake/libmoq/libmoqRelayComponents.cmake|\
     */cmake/libmoq/libmoqRelayTargets*.cmake|\

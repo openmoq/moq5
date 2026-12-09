@@ -19,6 +19,7 @@ set_target_properties(moq-codec-signaling PROPERTIES
     EXPORT_NAME codec-signaling
 )
 
+moq_set_library_version(moq-codec-signaling)
 install(TARGETS moq-codec-signaling
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

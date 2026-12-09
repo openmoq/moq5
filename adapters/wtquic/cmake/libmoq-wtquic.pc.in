@@ -13,6 +13,7 @@
 prefix=${pcfiledir}/@LIBMOQ_WTQUIC_PC_UP@
 libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+moq_version_string=@MOQ_VERSION_FULL@
 
 Name: libmoq-wtquic
 Description: libmoq wtquic WebTransport adapter (<moq/wtquic.h>)

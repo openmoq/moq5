@@ -63,6 +63,7 @@ set_target_properties(moq-core PROPERTIES
     EXPORT_NAME core
 )
 
+moq_set_library_version(moq-core)
 install(TARGETS moq-core
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -19,6 +19,7 @@ set_target_properties(moq-cmaf PROPERTIES
     EXPORT_NAME cmaf
 )
 
+moq_set_library_version(moq-cmaf)
 install(TARGETS moq-cmaf
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

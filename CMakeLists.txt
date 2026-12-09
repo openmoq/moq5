@@ -18,8 +18,12 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND "$ENV{CMAKE_TOOLCHAIN_FILE}" STREQUAL "")
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/MoqAppleAbiProbe.cmake")
 endif()
 
+# The version is core/include/moq/version.h's, read before project() so the
+# project, its libraries and its packages carry it (cmake/MoqVersion.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/MoqVersion.cmake")
+
 project(libmoq
-    VERSION 0.1.0
+    VERSION ${MOQ_LIBRARY_VERSION}
     LANGUAGES C
     DESCRIPTION "Sans-I/O Media over QUIC Transport library"
 )
@@ -508,9 +512,17 @@ configure_package_config_file(
     ${CMAKE_CURRENT_BINARY_DIR}/cmake-install/libmoqConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmoq)
 
+# The package enforces the compatibility line: the minor version while the
+# major is 0, the major from 1.0.
+if(MOQ_VERSION_MAJOR EQUAL 0)
+    set(_moq_package_compatibility SameMinorVersion)
+else()
+    set(_moq_package_compatibility SameMajorVersion)
+endif()
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/libmoqConfigVersion.cmake
-    COMPATIBILITY SameMajorVersion)
+    VERSION ${MOQ_LIBRARY_VERSION}
+    COMPATIBILITY ${_moq_package_compatibility})
 
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/cmake-install/libmoqConfig.cmake

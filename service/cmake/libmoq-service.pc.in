@@ -17,6 +17,7 @@
 prefix=${pcfiledir}/@LIBMOQ_SERVICE_PC_UP@
 libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+moq_version_string=@MOQ_VERSION_FULL@
 
 Name: libmoq-service
 Description: High-level LibMoQ endpoint/media service tier

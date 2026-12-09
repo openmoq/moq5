@@ -43,6 +43,7 @@ function(moqr_component target export_name export_set)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic
             $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
     endif()
+    moq_set_library_version(${target})
     install(TARGETS ${target} EXPORT ${export_set}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

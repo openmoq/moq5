@@ -29,6 +29,7 @@ set_target_properties(moq-media-object PROPERTIES
     EXPORT_NAME media-object
 )
 
+moq_set_library_version(moq-media-object)
 install(TARGETS moq-media-object
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -34,6 +34,7 @@ set_target_properties(moq-msf PROPERTIES
     EXPORT_NAME msf
 )
 
+moq_set_library_version(moq-msf)
 install(TARGETS moq-msf
     EXPORT libmoqTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

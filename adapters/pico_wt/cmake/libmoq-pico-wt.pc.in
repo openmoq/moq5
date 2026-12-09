@@ -20,6 +20,7 @@
 prefix=${pcfiledir}/@LIBMOQ_PICOWT_PC_UP@
 libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+moq_version_string=@MOQ_VERSION_FULL@
 
 Name: libmoq-pico-wt
 Description: libmoq picoquic WebTransport adapter, attach mode (<moq/pico_wt.h>)

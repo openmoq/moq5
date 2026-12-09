@@ -58,6 +58,30 @@ add_test(NAME cmake_install_module_siblings
 set_tests_properties(cmake_install_module_siblings PROPERTIES TIMEOUT 300)
 endif()
 
+# Every installed shared library carries the version and, in its SONAME or
+# install name, the compatibility line. The libraries are found in the
+# installed prefix. Windows DLL names carry no version, and Android ignores
+# SOVERSION.
+if(BUILD_SHARED_LIBS AND NOT CMAKE_CROSSCOMPILING AND
+   (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    if(APPLE)
+        set(_library_versions_platform Darwin)
+    else()
+        set(_library_versions_platform Linux)
+    endif()
+    add_test(NAME cmake_installed_library_versions
+        COMMAND ${CMAKE_COMMAND}
+            "-DMOQ_BUILD=${PROJECT_BINARY_DIR}"
+            "-DMOQ_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/installed-library-versions"
+            "-DMOQ_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+            "-DMOQ_CONFIG=$<CONFIG>"
+            "-DMOQ_PLATFORM=${_library_versions_platform}"
+            "-DMOQ_VERSION_HEADER=${PROJECT_SOURCE_DIR}/core/include/moq/version.h"
+            "-DREADELF=${CMAKE_READELF}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckInstalledLibraryVersions.cmake")
+    set_tests_properties(cmake_installed_library_versions PROPERTIES TIMEOUT 300)
+endif()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ConsumerBuildContext.cmake")
 
 # Permanent POSIX import regression: real service/PicoQUIC/PicoWT graphs plus
