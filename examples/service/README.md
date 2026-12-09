@@ -1,4 +1,50 @@
-# Service-tier examples — start here
+# Media service examples
+
+Build a sender and receiver, then connect them through an existing MoQ relay.
+The examples use the media API and keep network and protocol details inside
+the library.
+
+## Quick start
+
+You need C and C++ compilers, CMake 3.20+, Make, OpenSSL development files,
+a picoquic source checkout, and a built or installed picotls with OpenSSL
+support. Replace the two dependency paths below, then run from the MOQ5
+repository root. CMake builds picoquic from the source checkout.
+
+```sh
+cmake --preset rc-static -DCMAKE_BUILD_TYPE=Release \
+    -DMOQ_BUILD_SERVICE=ON -DMOQ_BUILD_MSF=ON \
+    -DMOQ_BUILD_ADAPTER_PICOQUIC=ON -DMOQ_BUILD_PQ_THREADED=ON \
+    -DMOQ_PICOQUIC_SOURCE_DIR=/path/to/picoquic \
+    -DMOQ_PICOTLS_PREFIX=/path/to/picotls/build
+cmake --build build/rc-static --target moq_example_media_send moq_example_media_receive
+```
+
+Use a relay that accepts raw QUIC and has a trusted TLS certificate. Replace
+`relay.example.com:4433` with its address. Start the sender in one terminal:
+
+```sh
+./build/rc-static/examples/service/moq_example_media_send \
+    moqt://relay.example.com:4433 example video
+```
+
+Start the receiver in another terminal:
+
+```sh
+./build/rc-static/examples/service/moq_example_media_receive \
+    moqt://relay.example.com:4433 example
+```
+
+The receiver prints the discovered track and received objects. The sender
+uses placeholder payloads to demonstrate delivery; they are not playable
+video. Stop either example with Ctrl+C.
+
+For a local relay with a self-signed certificate, append
+`--insecure-skip-verify` to both commands. For WebTransport, a player, or an
+installed SDK, see [Building](#building). The [run examples](#run-against-a-test-relay)
+also show publishing H.264 from FFmpeg.
+
+## Using the examples
 
 These are the consumer-facing examples: the high-level libmoq surface a media
 application (FFmpeg, VLC, OBS, a GStreamer plugin, your own player/encoder)
@@ -157,9 +203,11 @@ For a finite stream (a file, a clip, a stopped capture) call
 track's already-queued objects drain, the service ends each subscription
 with a reliable `END_OF_TRACK` over a subgroup **stream** (not a QUIC datagram,
 so it does not depend on datagram negotiation). A track this sender published
-itself (`publish_tracks`) ends instead with its publication's completion,
-reporting that the track ended, after its streams close; how a relay carries
-that end on to its own subscribers is up to the relay. Receivers surface `MOQ_MEDIA_TRACK_ENDED` and
+itself (`publish_tracks`) sends the END_OF_TRACK status object on its publication
+before completing it with TRACK_ENDED, so a relay can forward and retain the end.
+A destination at Forward 0, a window excluding the terminal location, or the
+group-ID ceiling uses the terminal control message alone. Receivers surface
+`MOQ_MEDIA_TRACK_ENDED` and
 `moq_media_receiver_track_state` returns `ENDED` — the EOS signal a
 GStreamer/FFmpeg/VLC/OBS integration forwards downstream, rather than treating
 connection teardown as the end. Ending one track does **not** end other tracks or
@@ -188,11 +236,14 @@ Codec init/decoder config travels in the **catalog**, not in the media objects:
   even with `validate_cmaf = false`. Missing init returns `MOQ_ERR_INVAL` with a
   NULL output handle and leaves the sender unchanged, so a corrected call can
   retry immediately. The service does not repeat track init in media objects.
-- The receiver gets two forms at `TRACK_ADDED` (both **borrowed** for the event
-  — copy if you retain them):
+- The receiver gets two forms at `TRACK_ADDED`. Like every span and array in
+  the description, both are **owned by the track handle** and remain valid until
+  the receiver is destroyed, across catalog updates:
   - `desc.codec_config` — the **decoder extradata** (SPS/PPS/VPS, AAC ASC), for
-    every packaging. This is what you feed a decoder. For a CMAF track whose
-    init segment parsed, `desc.cmaf` also points at the parsed header record
+    every packaging except MPEG-TS, where it is empty. It is also empty when
+    the track carries no decoder configuration. This is what you feed a decoder.
+    For a CMAF track whose init segment parsed, `desc.cmaf` also points at the
+    parsed header record
     (codec kind, dimensions, sample entry such as `avc1` vs `avc3`, CENC
     parameters); it is NULL for LOC and MPEG-TS tracks.
   - `desc.init_data` — the **full container/init segment** (for CMAF the
@@ -239,8 +290,9 @@ guard on the `has_*`/count fields before reading.
 
 - **SAP starting types** (CMSF §3.5.2) — `desc.has_max_grp_sap` /
   `desc.max_grp_sap` and `desc.has_max_obj_sap` / `desc.max_obj_sap` describe the
-  random-access structure (the strongest SAP type that begins a group / an
-  object). libmoq surfaces them as advisory hints; it does not enforce them.
+  random-access structure: the highest SAP type number that starts a group or
+  an object, respectively. libmoq surfaces them as advisory hints; it does not
+  enforce them.
 - **Content protection** (CMSF §4) — `desc.content_protection_ref_ids[]` lists
   the `contentProtectionRefIDs` for an encrypted track. Resolve each id to its
   root DRM entry (scheme `cenc`/`cbcs`, `defaultKID`s, `drmSystem`) with
@@ -251,27 +303,33 @@ guard on the `has_*`/count fields before reading.
 
 ### Validating CMAF output (sender)
 
-A CMAF **sender** can opt into strict output checking with
 A CMAF **sender** gets strict output checking by default:
 `moq_media_sender_cfg_t.validate_cmaf = true` after the cfg initializers. The
-service validates each written CMAF object against CMSF §3.3: it matches the
-object's `track_ID` to the track's CMAF init segment and rejects a group-start
-object whose first sample is known **not** to be a SAP (an `UNKNOWN` SAP type is
-allowed through). It applies only to CMAF tracks; RAW/LOC writes are unaffected.
+service validates each written CMAF object against CMSF §§3.3 and 3.4, matching
+its `track_ID` to the parsed CMAF init segment when available. At a group start,
+a declared SAP type must be TYPE_1 or TYPE_2. Without a declaration, the first
+sample must be a sync sample; its exact SAP type may be unknown, but a non-sync
+sample is rejected. These checks apply to CMAF and LOCMAF tracks; RAW/LOC writes
+are unaffected.
 Set `validate_cmaf = false` after init only for deliberate passthrough in hot
 paths where you trust the muxer.
 
-### Catalog retrieval (SUBSCRIBE + Joining FETCH)
+### Catalog retrieval
 
-Per MSF-01 §5 the receiver obtains the catalog by **subscribing** to the catalog
-track (so it sees later catalog updates) **and** issuing a **Joining
-FETCH(offset = 0)** against that subscription — which pulls the latest complete
-catalog immediately, even when the application joins long after the catalog was
-first published. This happens inside the receiver; the application just observes
-`TRACK_ADDED` / `CATALOG_READY`. A relay/origin that does not serve the FETCH
-(it errors or ignores it) is non-fatal: the catalog SUBSCRIBE still delivers
-subsequent live catalog generations. (A plain SUBSCRIBE does not replay the
-retained base generation — that is obtained via the Joining FETCH.)
+The receiver subscribes to the catalog track for discovery and later updates.
+The application observes `TRACK_ADDED` / `CATALOG_READY`; bootstrap depends on
+the negotiated draft:
+
+- **Drafts 16/18:** SUBSCRIBE plus a **Joining FETCH(offset = 0)** retrieves the
+  retained catalog. If the FETCH fails, a later live independent catalog can
+  still establish discovery. A plain SUBSCRIBE does not replay the retained
+  base generation.
+- **Draft 22:** SUBSCRIBE includes an **initial fill**. Discovery waits for its
+  independent base and all deltas through the initial acknowledgement's Largest.
+  A failed or incomplete fill latches `CATALOG_UNUSABLE` on the receiver; a later
+  live generation cannot replace the failed history. If the acknowledgement has
+  no Largest and the fill ends with NO_STREAM, the receiver instead waits for
+  the first live independent catalog.
 
 ## Building
 
@@ -293,21 +351,13 @@ returns `MOQ_ERR_UNSUPPORTED` at runtime.
 
 ### Build to actually connect (raw QUIC via picoquic)
 
-Add the picoquic adapter + threaded facade. The picoquic adapter needs the
-picoquic source tree and picotls headers (no `.pc` is shipped), so pass their
-locations:
+Follow the [quick start](#quick-start) above to build the sender and receiver
+with the picoquic adapter and threaded facade.
 
-```
-cmake --preset rc-static \
-    -DMOQ_BUILD_SERVICE=ON -DMOQ_BUILD_MSF=ON \
-    -DMOQ_BUILD_ADAPTER_PICOQUIC=ON -DMOQ_BUILD_PQ_THREADED=ON \
-    -DMOQ_PICOQUIC_SOURCE_DIR=/path/to/picoquic \
-    -DMOQ_PICOTLS_PREFIX=/path/to/picotls/build
-cmake --build build/rc-static --target moq_example_media_receive moq_example_media_send
-```
-
-(For WebTransport instead, use `-DMOQ_BUILD_ADAPTER_PICO_WT=ON
--DMOQ_BUILD_PICO_WT_MANAGED=ON` and an `https://host:port/path` URL.)
+For WebTransport, add `-DMOQ_BUILD_ADAPTER_PICO_WT=ON` and
+`-DMOQ_BUILD_PICO_WT_MANAGED=ON` to those options and use an
+`https://host:port/path` URL. Keep the picoquic adapter enabled and supply the
+same picoquic source and picotls paths.
 
 ### Run (against a test relay)
 
@@ -352,8 +402,10 @@ against a relay.
 
 ### Consuming an installed libmoq5 (Meson / pkg-config)
 
-After `cmake --install`, the service tier ships its own pkg-config file, so a
-non-CMake build consumes it without `find_package` COMPONENTS:
+The service tier ships a pkg-config file unless the build enables mvfst,
+proxygen or the direct MsQuic managed backend. Those configurations require
+CMake consumers. For other configurations, after `cmake --install`, a non-CMake
+build can use:
 
 ```
 pkg-config --cflags --libs libmoq5-service
@@ -366,8 +418,9 @@ moq_service = dependency('libmoq5-service')
 executable('player', 'player.c', dependencies: moq_service)
 ```
 
-`libmoq5-service.pc` `Requires: libmoq5` (and `libmoq5-pico-wt-managed` when the
-WebTransport facade was built), so the core/codec and transport link chain comes
+`libmoq5-service.pc` requires `libmoq5` and, when built,
+`libmoq5-pico-wt-managed`, `libmoq5-wtquic-network-managed` and
+`libmoq5-wtquic-msquic-managed`. The core/codec and transport link chain comes
 through in one `pkg-config` call. It is a separate package from `libmoq5.pc` —
 the service tier is optional and not folded into the core `.pc`.
 

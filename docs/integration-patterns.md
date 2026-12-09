@@ -214,11 +214,29 @@ The output (`moq_media_parsed_object_t`) contains:
 Codec configuration comes from MSF catalog `initData` or the
 playback pipeline's CONFIGURE commands, not from the normalizer.
 
-The sized mapping above, the sized CMAF parser and the receiver's
-`desc.cmaf` pointer replace the unsized exports and the embedded init record
-of earlier builds. That change breaks both source and ABI: rebuild the
-library, its bindings and the application together (see "Track metadata: a
-deliberate source and ABI break" in the top-level README).
+### Track metadata migration
+
+The parsed CMAF header record changed shape, and its previous forms were
+removed rather than kept beside the new ones:
+
+- `moq_media_track_desc_t` no longer embeds a `moq_cmaf_init_info_t init` or
+  carries `has_init`. The decoder extradata is `desc.codec_config` for every
+  packaging, the catalog's init bytes stay `desc.init_data`, and the parsed
+  CMAF header is `desc.cmaf`, a pointer that is NULL unless the track's init
+  data is a CMAF header that parsed.
+- `moq_cmaf_init_info_t` gains `sample_entry` and is a sized record:
+  `moq_cmaf_parse_init_sized` replaces `moq_cmaf_parse_init`, and
+  `moq_cmaf_init_info_init_sized` replaces the exported
+  `moq_cmaf_init_info_init` (which remains as a macro passing the caller's
+  size). A reader uses a field only when the record's `struct_size` covers
+  all of it.
+- `moq_msf_track_to_media_info_sized` takes the init record's size; the
+  unsized `moq_msf_track_to_media_info` is removed.
+
+The track description's layout changed with it, so a binary built against
+the previous headers is not compatible with this library. Rebuild libmoq, the
+C++, Rust, Swift and Python bindings, and every application against the same
+headers, together.
 
 ### MPEG-2 TS packaging (`mpeg2ts`)
 
