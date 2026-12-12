@@ -252,6 +252,19 @@ and is not:
   round-trips over separate ordered demand channels. Those channels carry
   owned copies and have leaf mutexes; they never introduce a lock into a
   shard core.
+- **A SUBSCRIBE reaches every matching publisher.** A new track sends
+  SUBSCRIBE to every session whose PUBLISH_NAMESPACE is a prefix of the
+  track's namespace (draft-16 Section 8.5, draft-18 Section 9.5), one per
+  session at its longest matching prefix, longest first; each is a source with
+  its own generation. The first SUBSCRIBE_OK accepts the parked subscribers. A
+  refusal ends only that source; parked subscribers are refused only when no
+  source is left to answer, with the refusal of the longest-namespace
+  publisher that refused, if any. A SUBSCRIBE_OK sets the track properties
+  unless a longer source is already established. Source records come from a
+  bounded pool (`max_sources`, every track keeping one), and a publisher left
+  out for want of one is counted under the `sources` refusal reason. Cluster
+  mode keeps its single cost-based route, and a core of several shards one
+  source per track.
 - **Exact namespaces have one active source per shard.** When another
   connection publishes an exact namespace already owned locally, the binding
   uses the newer PUBLISH_NAMESPACE request as the deterministic winner. It

@@ -174,6 +174,10 @@ typedef uint8_t r_track_source_t;
 
 #define R_SRC_NIL UINT32_MAX
 
+/* The most pull sources one source set can open: one per announce on a
+ * namespace's path, the root and 32 parts. */
+#define R_SRC_TRACK_MAX 33u
+
 typedef uint8_t r_src_state_t;
 
 #define R_SRC_PENDING     1u   /* SUBSCRIBE sent, no answer yet              */
@@ -187,6 +191,7 @@ typedef struct r_src {
     bool             used;
     r_track_source_t kind;        /* R_TRACK_SOURCE_PULL / _PUSH           */
     r_src_state_t    state;
+    bool             refused;     /* released by its own refusal           */
     uint32_t         next;        /* the track's list (R_SRC_NIL = end)    */
     /* The source generation its intents and answers carry: the track's
      * track_gen when the source opened, so each source has its own. */
@@ -221,12 +226,19 @@ typedef struct r_track {
      * the first live source after none. Sources joining or leaving the set
      * keep it, so what was offered for the set stays offered. */
     uint64_t        src_epoch;
+    /* The refusal from the longest-namespace source of the current set that
+     * refused while another source could still answer (refusal_depth, below,
+     * its namespace length): what the parked subscribers get if every source
+     * refuses. */
+    uint64_t        refusal_code;
     uint64_t        cluster_route_lifetime;
     uint64_t        cluster_origin;
     uint64_t        cluster_requester_hop, cluster_requester_correlation;
     bool            cluster_group_floor_set;
     uint64_t        cluster_group_floor;
     bool            has_largest;
+    bool            has_refusal;      /* refusal_code is set              */
+    uint8_t         refusal_depth;    /* at most R_SRC_TRACK_MAX          */
     bool            metadata_managed; /* sticky for this retained identity */
     uint32_t        fetch_count;      /* live fetch cursors reading it     */
     uint64_t        largest_group;
@@ -657,12 +669,14 @@ struct moqr_core {
     uint64_t      *ready_words;
     uint32_t       ready_count;
     r_track_t     *tracks;
-    /* Track source records, one per track slot. A track holds at most one
-     * record (its source, live or released), so a track opening a source
-     * always finds one free. */
+    /* Track source records (max_sources). One stays available for every
+     * track slot whose track holds none (track_src_spare), so a track always
+     * gets its first source; extra sources take the rest. */
     r_src_t       *srcs;
     uint32_t       max_srcs;
     uint32_t       src_free;     /* free-record list head (R_SRC_NIL = none) */
+    uint32_t       src_free_count;
+    uint32_t       src_tracks;   /* tracks holding at least one record     */
     r_sub_t       *subs;
     uint32_t       subs_reserved;   /* free slots held for later requests */
     uint32_t       intent_reserved; /* intent room held by prepared updates */

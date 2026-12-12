@@ -567,6 +567,12 @@ relay_bind_test_peer_drain(rig_t *r, conn_t *cn, peer_state_t *ps, bool auto_acc
                 ps->has_largest = ev->u.subscribe_ok.has_largest;
                 ps->largest_group = ev->u.subscribe_ok.largest_group;
                 ps->largest_object = ev->u.subscribe_ok.largest_object;
+                ps->ok_props_len = ev->u.subscribe_ok.track_properties.len;
+                if (ps->ok_props_len != 0) {
+                    memcpy(ps->ok_props, ev->u.subscribe_ok.track_properties.data,
+                           ps->ok_props_len < sizeof(ps->ok_props)
+                               ? ps->ok_props_len : sizeof(ps->ok_props));
+                }
                 break;
             case MOQ_EVENT_SUBGROUP_RESET:
                 if (ps->subgroup_resets <

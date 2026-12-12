@@ -111,6 +111,7 @@ moqr_refuse_reason_name(moqr_refuse_reason_t reason)
     case MOQR_REFUSE_BINDINGS:   return "bindings";
     case MOQR_REFUSE_NAME_BYTES: return "name_bytes";
     case MOQR_REFUSE_FETCHES:    return "fetches";
+    case MOQR_REFUSE_SOURCES:    return "sources";
     default:                     return "unknown";
     }
 }

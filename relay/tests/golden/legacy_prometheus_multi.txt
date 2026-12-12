@@ -28,6 +28,7 @@ moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",r
 moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",reason="bindings"} 0
 moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",reason="name_bytes"} 17
 moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",reason="fetches"} 0
+moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",reason="sources"} 0
 moqrelay_refusals_total{shard="1",transport="wtquic-msquic",version="moqt-18+moqt-16",reason="tracks"} 0
 moqrelay_refusals_total{shard="1",transport="wtquic-msquic",version="moqt-18+moqt-16",reason="subs"} 31
 moqrelay_refusals_total{shard="1",transport="wtquic-msquic",version="moqt-18+moqt-16",reason="ns_nodes"} 0
@@ -35,6 +36,7 @@ moqrelay_refusals_total{shard="1",transport="wtquic-msquic",version="moqt-18+moq
 moqrelay_refusals_total{shard="1",transport="wtquic-msquic",version="moqt-18+moqt-16",reason="bindings"} 0
 moqrelay_refusals_total{shard="1",transport="wtquic-msquic",version="moqt-18+moqt-16",reason="name_bytes"} 17
 moqrelay_refusals_total{shard="1",transport="wtquic-msquic",version="moqt-18+moqt-16",reason="fetches"} 0
+moqrelay_refusals_total{shard="1",transport="wtquic-msquic",version="moqt-18+moqt-16",reason="sources"} 0
 # HELP moqrelay_process_refusals_total Admission requests refused, by exhausted resource.
 # TYPE moqrelay_process_refusals_total counter
 moqrelay_process_refusals_total{reason="tracks"} 0
@@ -44,6 +46,7 @@ moqrelay_process_refusals_total{reason="ns_subs"} 0
 moqrelay_process_refusals_total{reason="bindings"} 0
 moqrelay_process_refusals_total{reason="name_bytes"} 34
 moqrelay_process_refusals_total{reason="fetches"} 0
+moqrelay_process_refusals_total{reason="sources"} 0
 # HELP moqrelay_auth_decisions_total Authorization decisions, by action and verdict.
 # TYPE moqrelay_auth_decisions_total counter
 moqrelay_auth_decisions_total{shard="0",transport="msquic",version="moqt-18+moqt-16",action="client_setup",verdict="allow"} 0

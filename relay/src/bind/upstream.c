@@ -252,6 +252,20 @@ bind_ingest_track(moqr_bind_t *b, b_conn_t *cn, moq_subscription_t sub,
 }
 
 
+/* Whether a retrieval opened on `track_gen` may go on: that source is live,
+ * or the generation is the track's newest -- the two rules the core keeps a
+ * retrieval valid by (pinned to an established source, or opened with none
+ * established). A change of leader alone does not end it. */
+bool
+bind_track_gen_current(moqr_bind_t *b, moqr_track_t track, uint64_t track_gen)
+{
+    uint64_t newest = 0;
+    return moqr_core_internal_source_live(b->core, track, track_gen) ||
+           (moqr_core_track_current_generation(b->core, track, &newest) ==
+                MOQR_OK && newest == track_gen);
+}
+
+
 /* A request terminal can arrive after a source was replaced while its
  * cancellation waited for output credit. The retained track handle alone
  * does not authorize effects on its new source. An intentionally idled

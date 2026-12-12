@@ -540,10 +540,14 @@ fwd_on_up_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev, uint64_t now_us)
          * A lawful new complete set replaces the directory even if this
          * separate Joining FETCH cannot retain its transaction. Its owned
          * reply remains unchanged. A failed directory copy publishes
-         * UNAVAILABLE; a stale source generation cannot update a new source.
+         * UNAVAILABLE; a stale source generation cannot update a new source,
+         * and a source no longer leading -- another, longer one established
+         * since -- cannot replace the leader's set.
          * This callback precedes processing any following FETCH objects. */
-        (void)moqr_bind_meta_replace(b, t->track, t->track_gen, &input,
-                                     now_us, NULL);
+        if (moqr_core_internal_source_leads(b->core, t->track, t->track_gen)) {
+            (void)moqr_bind_meta_replace(b, t->track, t->track_gen, &input,
+                                         now_us, NULL);
+        }
         return true;
     }
     case MOQ_EVENT_FETCH_OBJECT: {

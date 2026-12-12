@@ -138,6 +138,8 @@ typedef struct peer_state {
     size_t             last_props_len;
     uint8_t            last_props[16];
     bool               subscribe_ok;
+    size_t             ok_props_len;  /* the last SUBSCRIBE_OK's track      */
+    uint8_t            ok_props[16];  /* properties (first 16 bytes)       */
     int                subscribe_errors;
     bool               publish_error;
     bool               has_largest;

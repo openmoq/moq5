@@ -172,6 +172,26 @@ static moqr_intent_t subscribe_track(moqr_core_t *c, moqr_binding_t d, moqr_ns_t
     return it[0];
 }
 
+/* Cluster mode keeps one cost-based route per track: with publishers at
+ * nested prefixes, a new track still sends one SUBSCRIBE, along the route
+ * selected at the longest prefix. */
+static void test_nested_publishers_one_route(void)
+{
+    moqr_core_t *c = new_core(50, 8, 8);
+    moqr_binding_t a = binding(c, 1, 10, 1), b = binding(c, 2, 20, 1);
+    moqr_binding_t d = binding(c, 3, 30, 1);
+    moq_bytes_t parts[2];
+    moqr_ns_t ns = demo(parts), deep = {parts, 2};
+    uint64_t pa[] = {99, 10}, pb[] = {99, 20};
+    moq_cluster_metadata_t ma = {pa, 2, true, 0}, mb = {pb, 2, true, 0};
+    REQUIRE(moqr_core_announce_cluster(c, a, ns, 1, &ma, false) == MOQ_OK);
+    REQUIRE(moqr_core_announce_cluster(c, b, deep, 2, &mb, false) == MOQ_OK);
+    moqr_sub_t sub;
+    moqr_intent_t up = subscribe_track(c, d, deep, 1, &sub);   /* exactly one */
+    REQUIRE(up.kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE && up.binding_cookie == 2);
+    moqr_core_destroy(c);
+}
+
 static void test_source_pinning_warm_and_origins(void)
 {
     moqr_core_t *c = new_core(50, 8, 8);
@@ -874,6 +894,7 @@ int main(int argc, char **argv)
     test_alternatives();
     test_selection_and_limits();
     test_source_pinning_warm_and_origins();
+    test_nested_publishers_one_route();
     puts("relay cluster: ok");
     return 0;
 }

@@ -306,6 +306,18 @@ track_src_pool_init(moqr_core_t *c)
         c->srcs[i].next = i + 1u < c->max_srcs ? i + 1u : R_SRC_NIL;
     }
     c->src_free = c->max_srcs != 0 ? 0 : R_SRC_NIL;
+    c->src_free_count = c->max_srcs;
+    c->src_tracks = 0;
+}
+
+
+/* Records a track may take for sources beyond its first: the free ones
+ * minus one held for every track slot whose track holds none. */
+uint32_t
+track_src_spare(const moqr_core_t *c)
+{
+    uint32_t held = c->max_tracks - c->src_tracks;
+    return c->src_free_count > held ? c->src_free_count - held : 0;
 }
 
 
@@ -324,6 +336,10 @@ track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
     bool opens_set = track_src_lead(c, t) == NULL;
     r_src_t *r = &c->srcs[i];
     c->src_free = r->next;
+    c->src_free_count--;
+    if (t->src_head == R_SRC_NIL) {
+        c->src_tracks++;
+    }
     memset(r, 0, sizeof(*r));
     r->used = true;
     r->kind = kind;
@@ -331,6 +347,7 @@ track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
     r->source_gen = ++t->track_gen;
     if (opens_set) {
         t->src_epoch = r->source_gen;
+        t->has_refusal = false;
     }
     r->binding = binding;
     r->binding_gen = binding_gen;
@@ -355,6 +372,9 @@ track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
 void
 track_src_free_all(moqr_core_t *c, r_track_t *t)
 {
+    if (t->src_head != R_SRC_NIL) {
+        c->src_tracks--;
+    }
     while (t->src_head != R_SRC_NIL) {
         uint32_t i = t->src_head;
         r_src_t *r = &c->srcs[i];
@@ -365,14 +385,15 @@ track_src_free_all(moqr_core_t *c, r_track_t *t)
         memset(r, 0, sizeof(*r));
         r->next = c->src_free;
         c->src_free = i;
+        c->src_free_count++;
     }
 }
 
 
 /* Give the track a new source in place of every record it holds: the
  * released source set it supersedes as provenance, or the source a failover
- * replaces. Each track holds at most one record and the pool holds one per
- * track slot, so a record is always free once this track's are returned. */
+ * replaces. Once this track's records are returned it holds none, so the
+ * record track_src_spare keeps for it is free. */
 r_src_t *
 track_src_open(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
                uint32_t binding, uint32_t binding_gen, uint32_t ann_node)
@@ -488,6 +509,7 @@ track_src_drop(moqr_core_t *c, r_track_t *t, r_src_t *r)
     memset(r, 0, sizeof(*r));
     r->next = c->src_free;
     c->src_free = i;
+    c->src_free_count++;
     t->state = track_src_other(c, t, NULL, true) ? R_TRACK_ACTIVE
                                                  : R_TRACK_PENDING;
     return true;
@@ -523,6 +545,94 @@ track_gen_current(const moqr_core_t *c, const r_track_t *t, uint64_t gen)
 {
     return track_src_find(c, t, gen) != NULL ||
            (track_src_lead(c, t) == NULL && t->track_gen == gen);
+}
+
+
+/* The announce nodes a new pull source set subscribes to: every session
+ * whose announce is a prefix of `ns`, the root's included, once, at its
+ * longest such announce -- longest first (draft-16 §8.5, draft-18 §9.5,
+ * draft-22 §7.6: "Relays MUST send SUBSCRIBE messages to all matching
+ * publishers"). A sharded core, or a namespace a mirrored announce of
+ * another shard matches, keeps the single longest choice: a remote feed
+ * shares no record opener with local sources. Writes at most
+ * R_SRC_TRACK_MAX and returns the count. */
+uint32_t
+track_fanout_nodes(const moqr_core_t *c, moqr_ns_t ns, uint32_t *nodes)
+{
+    uint32_t path[R_SRC_TRACK_MAX];
+    uint32_t n = 0;
+    bool single = c->shard_count > 1;
+    uint32_t node = 0;
+    for (size_t i = 0; ; i++) {
+        const r_trie_node_t *nd = &c->nodes[node];
+        if (nd->has_announce && n < R_SRC_TRACK_MAX) {
+            path[n++] = node;
+            single = single ||
+                     c->bindings[nd->ann_binding].cookie >= MOQR_SHARD_COOKIE_BASE;
+        }
+        if (i == ns.count) {
+            break;
+        }
+        node = trie_find_child(c, node, ns.parts[i]);
+        if (node == UINT32_MAX) {
+            break;
+        }
+    }
+    uint32_t out = 0;
+    for (uint32_t k = n; k-- > 0 && !(single && out == 1);) {
+        const r_trie_node_t *nd = &c->nodes[path[k]];
+        bool seen = false;
+        for (uint32_t j = 0; j < out && !seen; j++) {
+            seen = c->nodes[nodes[j]].ann_binding == nd->ann_binding &&
+                   c->nodes[nodes[j]].ann_binding_gen == nd->ann_binding_gen;
+        }
+        if (!seen) {
+            nodes[out++] = path[k];
+        }
+    }
+    return out;
+}
+
+
+/* Open the track's source set on `nodes` (track_fanout_nodes order), one
+ * pending pull source and one UPSTREAM_SUBSCRIBE each; the caller reserved
+ * `n` intents, which an empty ring always holds (each node is an announce
+ * of its own, and the ring holds max_ns_nodes). A node past the records
+ * track_src_spare leaves is declined and counted as MOQR_REFUSE_SOURCES.
+ * Each subscribe is traced with
+ * `trace_kind` and `trace_who` (UINT32_MAX: the source's binding). Returns
+ * the first (leading) source. */
+const r_src_t *
+track_open_pull_set(moqr_core_t *c, uint32_t tslot, const uint32_t *nodes,
+                    uint32_t n, uint32_t trace_kind, uint32_t trace_who)
+{
+    r_track_t *t = &c->tracks[tslot];
+    const r_src_t *lead = NULL;
+    for (uint32_t k = 0; k < n; k++) {
+        const r_trie_node_t *nd = &c->nodes[nodes[k]];
+        const r_src_t *src;
+        if (k == 0) {
+            src = track_src_open(c, t, R_TRACK_SOURCE_PULL, nd->ann_binding,
+                                 nd->ann_binding_gen, nodes[k]);
+            lead = src;
+        } else if (track_src_spare(c) > 0) {
+            src = &c->srcs[track_src_add(c, t, R_TRACK_SOURCE_PULL,
+                                         R_SRC_PENDING, nd->ann_binding,
+                                         nd->ann_binding_gen, nodes[k])];
+        } else {
+            c->refusals[MOQR_REFUSE_SOURCES]++;
+            continue;
+        }
+        moqr_intent_t *it = intent_push(c, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
+        it->binding_cookie = c->bindings[src->binding].cookie;
+        it->track = track_handle(c, tslot);
+        it->track_gen = src->source_gen;
+        intent_set_ns_from_key(it, &t->key);
+        r_trace(c, MOQR_TRACE_UPSTREAM_SUBSCRIBE, trace_kind, tslot,
+                src->source_gen,
+                trace_who != UINT32_MAX ? trace_who : src->binding, 0);
+    }
+    return lead;
 }
 
 

@@ -5,6 +5,7 @@
 #include "fetch_joining_internal.h"
 #include "metadata_internal.h"
 #include "request_answers_internal.h"
+#include "upstream_internal.h"
 
 /* The only way a fetch slot becomes used: it also keeps fetch_hw above the
  * slot, so the per-pump walks bounded by it still reach it. */
@@ -81,15 +82,14 @@ retrieve_previous(moqr_retrieve_location_t at)
 }
 
 
-/* A fill's parent subscription is still the live, accepted one for the
- * track generation; a standalone FETCH's track is still that generation. */
+/* A fill's parent subscription is still the live, accepted one on the
+ * track, and the source generation the retrieval was opened on still guards
+ * it; a standalone FETCH's track is still guarded by that generation. */
 static bool
 retrieve_parent_current(moqr_bind_t *b, const moqr_retrieve_request_t *r)
 {
     if (r->standalone) {
-        uint64_t gen = 0;
-        return moqr_core_track_current_generation(b->core, r->track, &gen) ==
-                   MOQR_OK && gen == r->track_gen;
+        return bind_track_gen_current(b, r->track, r->track_gen);
     }
     moqr_track_t track = MOQR_TRACK_INVALID;
     uint64_t gen = 0;
@@ -97,7 +97,8 @@ retrieve_parent_current(moqr_bind_t *b, const moqr_retrieve_request_t *r)
     return moqr_core_sub_state(b->core, r->parent, &state) == MOQR_OK &&
            state == MOQR_SUB_ACTIVE &&
            moqr_core_sub_track(b->core, r->parent, &track, &gen) == MOQR_OK &&
-           moqr_track_eq(track, r->track) && gen == r->track_gen;
+           moqr_track_eq(track, r->track) &&
+           bind_track_gen_current(b, r->track, r->track_gen);
 }
 
 

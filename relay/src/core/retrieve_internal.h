@@ -147,9 +147,11 @@ MOQR_CORE_API moqr_result_t moqr_core_internal_next_eligible(
 MOQR_CORE_API moqr_result_t moqr_core_internal_rendezvous_expire(moqr_core_t *core,
                                                                  uint64_t now_us);
 
-/* True only for the same retained track immediately after one ordinary
- * source release. Permits queued old OPEN cleanup after idle linger, while
- * refusing active/pending replacement generations and replaced track handles. */
+/* True only for the same retained track after an ordinary release of the
+ * source set `old_source_gen` belonged to, before any new source opens.
+ * Permits queued old OPEN cleanup after idle linger, while refusing
+ * active/pending replacement generations, a source refused before it was
+ * answered, and replaced track handles. */
 MOQR_CORE_API bool moqr_core_internal_source_idle(const moqr_core_t *core,
     moqr_track_t track, uint64_t old_source_gen);
 
@@ -162,12 +164,23 @@ MOQR_CORE_API bool moqr_core_internal_source_idle(const moqr_core_t *core,
 MOQR_CORE_API bool moqr_core_internal_source_live(const moqr_core_t *core,
     moqr_track_t track, uint64_t source_gen);
 
+/* True while `source_gen` names a live source of the track that leads or
+ * would lead once established: no established source precedes it (the
+ * sources are ordered longest namespace first, a PUBLISH ahead of them).
+ * Its SUBSCRIBE_OK's track properties are then the track's; a source behind
+ * an established one leaves them alone. Pure; false for a NULL core, a dead
+ * or replaced handle, or a source that is not live. */
+MOQR_CORE_API bool moqr_core_internal_source_leads(const moqr_core_t *core,
+    moqr_track_t track, uint64_t source_gen);
+
 /* The track is malformed, found through the established source `track_gen`
  * names: every downstream subscriber is terminated with `status` at once
  * and every source ends -- the named one by its owner, which cancels it,
  * every other live one by an UPSTREAM_UNSUBSCRIBE. Reserve-before-mutate:
  * MOQR_ERR_WOULD_BLOCK with no state change when the intent ring cannot take
- * one intent per subscriber and per other live source. MOQR_OK,
+ * one intent per subscriber and per other live source -- except when even an
+ * empty ring could not: then the subscribers are terminated first and
+ * MOQR_ERR_WOULD_BLOCK asks for the retry that ends the sources. MOQR_OK,
  * MOQR_ERR_INVAL, MOQR_ERR_STALE_HANDLE (no such live source) or
  * MOQR_ERR_WRONG_STATE (the source has had no answer yet). */
 MOQR_CORE_API moqr_result_t moqr_core_internal_source_malformed(

@@ -388,10 +388,21 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                 moqr_binding_t binding = cn->binding;
                 moqr_track_t track = cn->usubs[i].track;
                 uint64_t gen = cn->usubs[i].track_gen;
-                moqr_bind_meta_ref_t input = bind_meta_input(
-                    cn, raw, gen, ev->u.subscribe_ok.track_properties);
-                moqr_result_t mrc = moqr_bind_meta_replace(
-                    b, track, gen, &input, now_us, NULL);
+                /* An answer for a source that has already ended (released,
+                 * or dropped while its cancel waits) changes nothing. */
+                if (!moqr_core_internal_source_live(b->core, track, gen)) {
+                    break;
+                }
+                /* Only the leading source's properties are the track's: a
+                 * source behind an established longer one is accepted
+                 * without replacing them. */
+                moqr_result_t mrc = MOQR_OK;
+                if (moqr_core_internal_source_leads(b->core, track, gen)) {
+                    moqr_bind_meta_ref_t input = bind_meta_input(
+                        cn, raw, gen, ev->u.subscribe_ok.track_properties);
+                    mrc = moqr_bind_meta_replace(b, track, gen, &input, now_us,
+                                                 NULL);
+                }
                 /* replace seals older intents and can detach a source. Byte
                  * exhaustion published UNAVAILABLE; this ACK may still make
                  * the core active, but each child will be refused locally. */

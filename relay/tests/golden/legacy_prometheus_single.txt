@@ -16,6 +16,7 @@ moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",r
 moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",reason="bindings"} 0
 moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",reason="name_bytes"} 17
 moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",reason="fetches"} 0
+moqrelay_refusals_total{shard="0",transport="msquic",version="moqt-18+moqt-16",reason="sources"} 0
 # HELP moqrelay_auth_decisions_total Authorization decisions, by action and verdict.
 # TYPE moqrelay_auth_decisions_total counter
 moqrelay_auth_decisions_total{shard="0",transport="msquic",version="moqt-18+moqt-16",action="client_setup",verdict="allow"} 0

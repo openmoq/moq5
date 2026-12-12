@@ -274,6 +274,17 @@ typedef struct moqr_core_relay_cfg {
      * array; like the byte budget, pressure on it evicts the oldest groups. */
     uint32_t log_max_chunk_nodes;       /* def 8192                         */
 
+    /* Track source records: one per upstream subscription or accepted
+     * PUBLISH a track holds, and, on a track whose sources were released,
+     * one per source of its last set, kept until a new set opens or the
+     * track is freed. Every track keeps one record available, so a track
+     * always gets its first source; further sources -- the other matching
+     * publishers a SUBSCRIBE goes to -- take the rest while they last, and
+     * a publisher left out for want of one is counted as
+     * MOQR_REFUSE_SOURCES. 0 = default (4 x max_tracks); floored to
+     * max_tracks. */
+    uint32_t max_sources;               /* def 4 x max_tracks               */
+
 } moqr_core_relay_cfg_t;
 
 MOQR_CORE_API void moqr_core_relay_cfg_init_sized(moqr_core_relay_cfg_t *cfg,
@@ -682,6 +693,10 @@ MOQR_CORE_API moqr_result_t moqr_core_unannounce(moqr_core_t *core, moqr_binding
  *
  * The one narrower guarantee that does hold: if there is not room for the
  * FIRST track unit, the call returns WOULD_BLOCK before mutating anything.
+ * A track unit is its subscribers' terminals and its sources' upstream
+ * releases; a track with so many sources that its unit would not fit even
+ * an empty ring terminates its subscribers first, as a unit of their own,
+ * and leaves its sources for the retry.
  *
  * The FINAL namespace effects — clearing the announce, the NS_GONE fan-out and
  * the publisher cancel — happen only after every track unit has completed, so
@@ -980,9 +995,19 @@ MOQR_CORE_API void moqr_subscribe_req_init_sized(moqr_subscribe_req_t *req,
  * Get-or-create + coalescing (REGISTRY semantics):
  *  - Track ACTIVE/WARM: ACCEPT_SUB intent immediately (largest from track
  *    state); retained content serves at once; WARM re-issues
- *    UPSTREAM_SUBSCRIBE.
- *  - No track: longest-prefix announced publisher found in the trie →
- *    track PENDING_UPSTREAM, ONE UPSTREAM_SUBSCRIBE intent, the sub parks.
+ *    UPSTREAM_SUBSCRIBE to the longest-prefix announced publisher (in
+ *    cluster mode, along the selected route).
+ *  - No track: every session whose announced namespace is a prefix of the
+ *    track's is a matching publisher (draft-16 §8.5, draft-18 §9.5: relays
+ *    send SUBSCRIBE to all of them) → track PENDING_UPSTREAM, one
+ *    UPSTREAM_SUBSCRIBE intent per matching session, at its longest matching
+ *    announce, longest first, each with its own source generation; the sub
+ *    parks, and the first source answered OK accepts it. A session left out
+ *    for want of a source record (max_sources) is counted as
+ *    MOQR_REFUSE_SOURCES. Cluster mode sends one, along its selected route;
+ *    a core of several shards, or a namespace an announce mirrored from
+ *    another shard matches, one, to the longest. MOQR_ERR_WOULD_BLOCK with
+ *    no change while the ring cannot take them all (an empty ring can).
  *  - Track PENDING: the sub parks (no duplicate upstream intent).
  *  - No publisher: REJECT_SUB intent (DOES_NOT_EXIST-shaped error_code).
  */
@@ -1100,7 +1125,11 @@ MOQR_CORE_API moqr_result_t moqr_core_sub_track(moqr_core_t *core, moqr_sub_t su
 
 /*
  * Resolve a full retained-track handle in any live state (PENDING, ACTIVE or
- * WARM) and return its current source generation. NULL core/output is INVAL;
+ * WARM) and return its newest generation: that of the source opened last,
+ * or, once its sources are released, the one after it, which names none.
+ * With several sources it need not be the leading one's
+ * (moqr_core_sub_track): the others keep theirs, and the generation guards
+ * (moqr_core_track_key) accept any live source's. NULL core/output is INVAL;
  * an invalid, retired or replaced handle is STALE_HANDLE. Failure leaves the
  * output unchanged. Pure O(1) owner-lane observation: no allocation, time
  * advance, mutation, intents, borrowed storage or lifetime pin. A changed
@@ -1204,7 +1233,9 @@ MOQR_CORE_API moqr_result_t moqr_core_upstream_ok(moqr_core_t *core, moqr_track_
 
 /* The source's UPSTREAM_SUBSCRIBE was refused. Only that source ends while
  * another live source remains. When it was the last, every parked subscriber
- * is rejected with `error_code` (REJECT_SUB), every subscriber already
+ * is rejected (REJECT_SUB) with the refusal of the longest-namespace source
+ * that refused -- `error_code`, or that of a longer source that refused
+ * while this one could still answer -- every subscriber already
  * accepted -- by a WARM rejoin, or kept through a failover or a source
  * loss -- ends with TRACK_ENDED (SUB_DONE) unless a finished source already
  * owes it its terminal, and the track is released. MOQR_ERR_WRONG_STATE
@@ -1790,6 +1821,7 @@ typedef struct moqr_core_limits {
     uint32_t parked_bytes;
     uint32_t grant_bytes;
     uint32_t fetch_pin_bytes;      /* pre log-floor (create floors later)  */
+    uint32_t max_sources;          /* track source records                 */
 } moqr_core_limits_t;
 
 MOQR_CORE_API void moqr_core_get_limits(const moqr_core_t *core, moqr_core_limits_t *out);
@@ -1872,7 +1904,11 @@ typedef uint32_t moqr_refuse_reason_t;
 #define MOQR_REFUSE_BINDINGS   4u
 #define MOQR_REFUSE_NAME_BYTES 5u
 #define MOQR_REFUSE_FETCHES    6u
-#define MOQR_REFUSE__COUNT     7u
+/* A matching publisher a SUBSCRIBE was not sent to: the source records
+ * (max_sources) could take no further source for the track. The
+ * subscription itself goes ahead with the others. */
+#define MOQR_REFUSE_SOURCES    7u
+#define MOQR_REFUSE__COUNT     8u
 
 /* Stable lower-snake label token for a reason (e.g. "name_bytes"); the
  * enum's own name for an out-of-range value is "unknown". */

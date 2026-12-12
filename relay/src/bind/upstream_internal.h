@@ -17,6 +17,9 @@ bind_ingest_track(moqr_bind_t *b, b_conn_t *cn, moq_subscription_t sub,
                   moq_publication_t pub);
 
 bool
+bind_track_gen_current(moqr_bind_t *b, moqr_track_t track, uint64_t track_gen);
+
+bool
 bind_terminal_owns_track(moqr_bind_t *b, moqr_track_t track, uint64_t source_gen);
 
 uint32_t

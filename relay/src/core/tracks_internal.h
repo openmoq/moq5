@@ -33,6 +33,9 @@ void
 track_src_pool_init(moqr_core_t *c);
 
 uint32_t
+track_src_spare(const moqr_core_t *c);
+
+uint32_t
 track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
               r_src_state_t state, uint32_t binding, uint32_t binding_gen,
               uint32_t ann_node);
@@ -71,6 +74,13 @@ track_src_gen(const moqr_core_t *c, const r_track_t *t);
 
 bool
 track_gen_current(const moqr_core_t *c, const r_track_t *t, uint64_t gen);
+
+uint32_t
+track_fanout_nodes(const moqr_core_t *c, moqr_ns_t ns, uint32_t *nodes);
+
+const r_src_t *
+track_open_pull_set(moqr_core_t *c, uint32_t tslot, const uint32_t *nodes,
+                    uint32_t n, uint32_t trace_kind, uint32_t trace_who);
 
 r_track_source_t
 track_src_kind(const moqr_core_t *c, const r_track_t *t);

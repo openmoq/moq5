@@ -481,7 +481,7 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     }
     R_POOL_ALLOC(bindings, c->max_bindings);
     R_POOL_ALLOC(tracks, c->max_tracks);
-    c->max_srcs = c->max_tracks;
+    c->max_srcs = lim.max_sources;
     R_POOL_ALLOC(srcs, c->max_srcs);
     R_POOL_ALLOC(subs, c->max_subs);
     R_POOL_ALLOC(nodes, c->max_ns_nodes);
@@ -860,8 +860,9 @@ moqr_core_internal_rendezvous_expire(moqr_core_t *c, uint64_t now_us)
 /* Held rendezvous subscriptions (§9.20.6), one track at a time, each unit
  * reserving its own intents so a short ring only delays the rest:
  *  - a track whose namespace now has an announced publisher resumes ordinary
- *    admission (one UPSTREAM_SUBSCRIBE; the subscriptions stay parked and are
- *    answered by the upstream's outcome, never early);
+ *    admission (an UPSTREAM_SUBSCRIBE to each matching publisher; the
+ *    subscriptions stay parked and are answered by the upstreams' outcome,
+ *    never early);
  *  - otherwise each subscription whose deadline has passed is refused with
  *    TIMEOUT and retired;
  *  - a track left with no subscription is freed. */
@@ -887,18 +888,19 @@ rendezvous_sweep(moqr_core_t *c, uint64_t now_us)
             parts[p] = key_part(&t->key, p);
         }
         moqr_ns_t ns = { .parts = parts, .count = count < 32 ? count : 32 };
-        uint32_t pub_node = c->cluster_enabled && t->subs_head != R_SUB_NIL
-            ? cluster_select_node(c, ns, c->subs[t->subs_head].binding,
-                                  c->subs[t->subs_head].binding_gen)
-            : trie_longest_announce(c, ns);
-        if (pub_node != UINT32_MAX) {
-            if (!intent_space(c, 1)) {
+        /* Live subscriptions only: an empty track was freed above. */
+        uint32_t nodes[R_SRC_TRACK_MAX];
+        uint32_t n = track_pull_nodes(c, ns, c->subs[t->subs_head].binding,
+                                      c->subs[t->subs_head].binding_gen,
+                                      nodes);
+        if (n != 0) {
+            if (!intent_space(c, n)) {
                 continue;   /* next tick; the deadline does not move */
             }
             t->state = R_TRACK_PENDING;
-            const r_src_t *src = track_src_open(
-                c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
-                c->nodes[pub_node].ann_binding_gen, pub_node);
+            const r_src_t *src = track_open_pull_set(c, i, nodes, n,
+                                                     3 /* rendezvous */,
+                                                     UINT32_MAX);
         cluster_pin_track(c, t);
             if (c->cluster_enabled && t->subs_head != R_SUB_NIL) {
                 const r_binding_t *requester = &c->bindings[c->subs[t->subs_head].binding];
@@ -910,13 +912,6 @@ rendezvous_sweep(moqr_core_t *c, uint64_t now_us)
                  k = c->subs[k].track_next) {
                 c->subs[k].rendezvous = false;
             }
-            moqr_intent_t *up = intent_push(c, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
-            up->binding_cookie = c->bindings[src->binding].cookie;
-            up->track = track_handle(c, i);
-            up->track_gen = t->track_gen;
-            intent_set_ns_from_key(up, &t->key);
-            r_trace(c, MOQR_TRACE_UPSTREAM_SUBSCRIBE, 3 /* rendezvous */, i,
-                    t->track_gen, src->binding, 0);
             continue;
         }
         for (uint32_t k = t->subs_head; k != R_SUB_NIL;) {
@@ -1140,7 +1135,7 @@ core_cluster_capacity(const moqr_core_relay_cfg_t *cfg,
     s = moqr_cap_add(s, moqr_cap_mul(ready_word_count(lim.max_bindings),
                                      sizeof(uint64_t)));
     s = moqr_cap_add(s, moqr_cap_mul(tracks, sizeof(r_track_t)));
-    s = moqr_cap_add(s, moqr_cap_mul(tracks, sizeof(r_src_t)));   /* one each */
+    s = moqr_cap_add(s, moqr_cap_mul(lim.max_sources, sizeof(r_src_t)));
     s = moqr_cap_add(s, moqr_cap_mul(subs, sizeof(r_sub_t)));
     s = moqr_cap_add(s, moqr_cap_mul(nodes, sizeof(r_trie_node_t)));
     s = moqr_cap_add(s, moqr_cap_mul(ns_subs, sizeof(r_ns_sub_t)));

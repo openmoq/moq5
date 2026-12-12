@@ -109,7 +109,10 @@ typedef struct r_track_baseline {
     uint32_t        src_head;
     uint64_t        track_gen;
     uint64_t        src_epoch;
+    uint64_t        refusal_code;
     bool            has_largest;
+    bool            has_refusal;
+    uint8_t         refusal_depth;
     uint64_t        largest_group;
     uint64_t        largest_object;
     uint64_t        linger_deadline_us;
@@ -729,9 +732,9 @@ test_index_capacity_delta(void)
     /* Each track slot also carries one discovery offer state per track
      * subscription slot (max_ns_subs, the default here). */
     uint64_t per_track_offers = (uint64_t)R_DEF_NS_SUBS * sizeof(r_offer_t);
-    /* ...and one source record. */
+    /* ...and the source records the default max_sources gives it (4). */
     uint64_t per_track = sizeof(r_track_t) + per_track_offers +
-                         sizeof(r_src_t) + logc.structure_bytes +
+                         4 * sizeof(r_src_t) + logc.structure_bytes +
                          logc.header_bytes;
     uint64_t t4 = describe_structure(&a, 16, 4);
     uint64_t t6 = describe_structure(&a, 16, 6);
@@ -747,7 +750,7 @@ test_index_capacity_delta(void)
     MOQ_TEST_CHECK_EQ_U64((uint64_t)(c24 - c16), 8 * sizeof(r_sub_t));
     MOQ_TEST_CHECK_EQ_U64((uint64_t)(ct6 - c16),
                           2 * (sizeof(r_track_t) + per_track_offers +
-                               sizeof(r_src_t)));
+                               4 * sizeof(r_src_t)));
     MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
 
     MOQ_TEST_PASS("index_capacity_delta");

@@ -534,7 +534,10 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
                 moqr_intent_t *it = intent_push(c, MOQR_INTENT_REJECT_SUB);
                 it->cookie = sub->cookie;
                 it->binding_cookie = c->bindings[sub->binding].cookie;
-                it->error_code = R_ERR_DOES_NOT_EXIST;
+                /* A longer source's refusal, kept while this one could
+                 * still answer, is the subscribers' answer. */
+                it->error_code = t->has_refusal ? t->refusal_code
+                                                : R_ERR_DOES_NOT_EXIST;
                 sub_retire(c, s, now_us);
             }
         }

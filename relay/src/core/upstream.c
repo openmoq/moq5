@@ -102,7 +102,18 @@ moqr_core_upstream_error(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
     if (src->state != R_SRC_PENDING) {
         return MOQR_ERR_WRONG_STATE;
     }
-    /* Another live source may still answer: the refusal ends only this one. */
+    /* Another live source may still answer: the refusal ends only this one,
+     * and the most specific publisher's refusal is kept for the end. */
+    uint64_t reject_code = error_code;
+    if (!t->has_refusal || src->depth > t->refusal_depth) {
+        if (track_src_other(c, t, src, false)) {
+            t->has_refusal = true;
+            t->refusal_depth = (uint8_t)src->depth;   /* a pull source's */
+            t->refusal_code = error_code;
+        }
+    } else {
+        reject_code = t->refusal_code;   /* a longer one refused before */
+    }
     if (track_src_drop(c, t, src)) {
         r_trace(c, MOQR_TRACE_UPSTREAM_RESOLVE, 1 /* error */, tslot,
                 track_gen, 0, error_code);
@@ -144,10 +155,11 @@ moqr_core_upstream_error(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
             it->error_code = R_DONE_TRACK_ENDED;
             it->pd = core_local_done(MOQR_PD_TRACK_ENDED);
         } else {
-            it->error_code = error_code;
+            it->error_code = reject_code;
         }
         sub_retire(c, i, now_us);
     }
+    src->refused = true;   /* never idle: it was not answered */
     track_src_release(c, t);
     moqr_log_stats_t ls;
     moqr_log_get_stats(t->log, &ls);

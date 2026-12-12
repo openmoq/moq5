@@ -1268,12 +1268,22 @@ moqr_core_limits_resolve(const moqr_core_relay_cfg_t *cfg,
     L_RESOLVE(grant_bytes, grant_bytes, R_DEF_GRANT_BYTES);
     L_RESOLVE(max_fetches, max_fetches, R_DEF_FETCHES);
     L_RESOLVE(max_cancels, max_cancels, out->max_bindings);
+    {
+        uint64_t four = (uint64_t)out->max_tracks * 4u;
+        L_RESOLVE(max_sources, max_sources,
+                  four > UINT32_MAX ? UINT32_MAX : (uint32_t)four);
+        if (out->max_sources < out->max_tracks) {
+            out->max_sources = out->max_tracks;
+        }
+    }
     L_RESOLVE(fetch_pin_bytes, fetch_pin_bytes, R_DEF_FETCH_PIN_BYTES);
 #undef L_RESOLVE
     /* Atomicity invariant: every single *atomic* reservation must fit an
      * empty intent ring, so a binding that fully drains can always retry to
      * success. The reservations, by call:
-     *   subscribe               2 (ACCEPT + UPSTREAM_SUBSCRIBE)
+     *   subscribe               2 (ACCEPT + UPSTREAM_SUBSCRIBE on a WARM
+     *                           rejoin); a new track's SUBSCRIBEs: one per
+     *                           matching announce node, <= max_ns_nodes
      *   upstream_ok / _error    <= max_subs    (parked-sub fan-out)
      *   announce / unannounce   <= max_ns_subs (one namespace's watchers)
      *   ns_subscribe            <= max_ns_nodes (matching announce nodes)
@@ -1292,7 +1302,13 @@ moqr_core_limits_resolve(const moqr_core_relay_cfg_t *cfg,
             need = out->max_ns_nodes;
         }
         /* force_withdraw purges one track per unit: that track's
-         * subscriber terminals plus its one upstream release. */
+         * subscriber terminals plus its upstream releases. A track with
+         * several sources can outgrow the ring; its subscribers'
+         * terminals (<= max_subs) then go as a unit of their own, before
+         * the releases (<= max_ns_nodes: one source per matching
+         * announce), and a malformed track splits the same way. The
+         * linger and upstream_cancel release every live source at once,
+         * which the max_ns_nodes term covers. */
         if ((uint64_t)out->max_subs + 1u > need) {
             need = (uint64_t)out->max_subs + 1u;
         }
@@ -1329,6 +1345,7 @@ moqr_core_get_limits(const moqr_core_t *c, moqr_core_limits_t *out)
     out->grant_bytes = (uint32_t)c->grant_bytes_cap;
     out->fetch_pin_bytes = (uint32_t)c->fetch_pin_cap;
     out->max_fetches = c->max_fetches;
+    out->max_sources = c->max_srcs;
 }
 
 
@@ -1471,7 +1488,8 @@ moqr_core_source_done(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
  * live one by an UPSTREAM_UNSUBSCRIBE -- since no source can be told apart
  * from the copies the track already merged. Reserve-before-mutate: one
  * intent per subscriber and per other live source, MOQR_ERR_WOULD_BLOCK with
- * no state change. */
+ * no state change; only a unit larger than the whole ring is split, the
+ * subscribers first. */
 moqr_result_t
 moqr_core_internal_source_malformed(moqr_core_t *c, moqr_track_t th,
                                     uint64_t track_gen, moqr_pd_desc_t status,
@@ -1487,8 +1505,17 @@ moqr_core_internal_source_malformed(moqr_core_t *c, moqr_track_t th,
     if (rc != MOQR_OK) {
         return rc;
     }
-    uint32_t n = track_sub_count(c, tslot) + track_src_live_count(c, t) - 1u;
-    if (n > 0 && !intent_space(c, n)) {
+    uint32_t subs = track_sub_count(c, tslot);
+    uint32_t others = track_src_live_count(c, t) - 1u;
+    if (!intent_space(c, subs + others)) {
+        if ((uint64_t)subs + others <= c->max_intents || subs == 0 ||
+            !intent_space(c, subs)) {
+            return MOQR_ERR_WOULD_BLOCK;   /* fits once the ring drains */
+        }
+        /* Even an empty ring could not take it all: the subscribers'
+         * terminals go first, as a unit of their own; the sources end on
+         * the retry. */
+        subs_done_all(c, tslot, status, now_us);
         return MOQR_ERR_WOULD_BLOCK;
     }
     subs_done_all(c, tslot, status, now_us);

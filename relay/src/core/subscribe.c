@@ -301,20 +301,25 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
 
 
     if (tslot == UINT32_MAX) {
-        /* New track: needs an announced publisher. */
-        uint32_t pub_node = (c->cluster_enabled ? cluster_select_node(c, req->ns, bslot, b->gen) : trie_longest_announce(c, req->ns));
-        if (pub_node == UINT32_MAX && req_wait) {
+        /* New track: needs an announced publisher -- every matching one
+         * gets a SUBSCRIBE (track_pull_nodes). */
+        uint32_t nodes[R_SRC_TRACK_MAX];
+        uint32_t n = track_pull_nodes(c, req->ns, bslot, b->gen, nodes);
+        if (n == 0 && req_wait) {
             /* §9.20.6: hold the subscription, without an answer, until a
              * publisher appears or its one deadline passes. */
             return rendezvous_hold(c, bslot, b, req, hash, req_forward,
                                    req_holds, location, req_deadline, out);
         }
-        if (pub_node == UINT32_MAX) {
+        if (n == 0) {
             moqr_intent_t *it = intent_push(c, MOQR_INTENT_REJECT_SUB);
             it->binding_cookie = b->cookie;
             it->cookie = req->cookie;
             it->error_code = R_ERR_DOES_NOT_EXIST;
             return MOQR_OK;
+        }
+        if (!intent_space(c, n)) {   /* one UPSTREAM_SUBSCRIBE each */
+            return MOQR_ERR_WOULD_BLOCK;
         }
         uint32_t sslot = sub_slot_find(c);
         if (sslot == UINT32_MAX) {
@@ -324,19 +329,8 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         if (rc != MOQR_OK) {
             return rc;
         }
-        /* Making room may have compacted the trie; announced nodes are
-         * never freed, only moved, so look the publisher up again. */
-        pub_node = (c->cluster_enabled ? cluster_select_node(c, req->ns, bslot, b->gen) : trie_longest_announce(c, req->ns));
         r_track_t *t = &c->tracks[tslot];
         t->state = R_TRACK_PENDING;
-        const r_src_t *src = track_src_open(
-            c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
-            c->nodes[pub_node].ann_binding_gen, pub_node);
-        cluster_pin_track(c, t);
-        t->cluster_requester_hop = b->peer_hop_id;
-        t->cluster_requester_correlation = b->correlation_id;
-
-        t->metadata_managed = c->bindings[src->binding].metadata_managed;
         r_sub_t *s = &c->subs[sslot];
         uint32_t gen = r_gen_open(s->gen);
         memset(s, 0, sizeof(*s));
@@ -370,13 +364,14 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         }
         sub_list_push(c, bslot, sslot);
         track_sub_link(c, tslot, sslot);
-        moqr_intent_t *it = intent_push(c, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
-        it->binding_cookie = c->bindings[src->binding].cookie;
-        it->track = track_handle(c, tslot);
-        it->track_gen = t->track_gen;
-        intent_set_ns_from_key(it, &t->key);
-        r_trace(c, MOQR_TRACE_UPSTREAM_SUBSCRIBE, 0, tslot, t->track_gen,
-                bslot, 0);
+        /* Making room may have compacted the trie; announced nodes are
+         * never freed, only moved, so look the publishers up again. */
+        n = track_pull_nodes(c, req->ns, bslot, b->gen, nodes);
+        const r_src_t *src = track_open_pull_set(c, tslot, nodes, n, 0, bslot);
+        cluster_pin_track(c, t);
+        t->cluster_requester_hop = b->peer_hop_id;
+        t->cluster_requester_correlation = b->correlation_id;
+        t->metadata_managed = c->bindings[src->binding].metadata_managed;
         *out = sub_handle(c, sslot);
         return MOQR_OK;
     }
@@ -769,8 +764,18 @@ moqr_core_internal_source_idle(const moqr_core_t *c, moqr_track_t th,
 {
     if (c == NULL || old_source_gen == UINT64_MAX) return false;
     const r_track_t *t = track_resolve((moqr_core_t *)(uintptr_t)c, th, NULL);
-    return t != NULL && t->state == R_TRACK_WARM &&
-        track_src_lead(c, t) == NULL && t->track_gen == old_source_gen + 1;
+    if (t == NULL || t->state != R_TRACK_WARM || track_src_lead(c, t) != NULL ||
+        t->track_gen <= old_source_gen) {
+        return false;
+    }
+    /* One of the sources the last release ended: its records stay as the
+     * track's provenance until a new source set replaces them. */
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        if (c->srcs[i].source_gen == old_source_gen) {
+            return !c->srcs[i].refused;
+        }
+    }
+    return false;
 }
 
 
@@ -781,6 +786,26 @@ moqr_core_internal_source_live(const moqr_core_t *c, moqr_track_t th,
     if (c == NULL) return false;
     const r_track_t *t = track_resolve((moqr_core_t *)(uintptr_t)c, th, NULL);
     return t != NULL && track_src_find(c, t, source_gen) != NULL;
+}
+
+
+bool
+moqr_core_internal_source_leads(const moqr_core_t *c, moqr_track_t th,
+                                uint64_t source_gen)
+{
+    if (c == NULL) return false;
+    const r_track_t *t = track_resolve((moqr_core_t *)(uintptr_t)c, th, NULL);
+    if (t == NULL) return false;
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        const r_src_t *r = &c->srcs[i];
+        if (r->state != R_SRC_RELEASED && r->source_gen == source_gen) {
+            return true;
+        }
+        if (r->state == R_SRC_ESTABLISHED) {
+            return false;
+        }
+    }
+    return false;
 }
 
 

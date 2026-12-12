@@ -5,6 +5,7 @@
 #include "metadata_internal.h"
 #include "request_answers_internal.h"
 #include "subscription_update_internal.h"
+#include "upstream_internal.h"
 
 void bind_fill_request(moqr_bind_t *b, b_conn_t *cn,
                        const moq_fill_request_event_t *fr,
@@ -177,9 +178,11 @@ bind_fill_cursor_open(moqr_bind_t *b, b_conn_t *cn, b_fetch_t *bf,
     uint64_t track_gen = 0;
     if (moqr_core_sub_track(b->core, bf->fill_rsub, &track, &track_gen) !=
             MOQR_OK ||
-        !moqr_track_eq(track, bf->fill_track) || track_gen != bf->fill_track_gen) {
+        !moqr_track_eq(track, bf->fill_track) ||
+        !bind_track_gen_current(b, track, bf->fill_track_gen)) {
         return BIND_FILL_FAILED;
     }
+    track_gen = bf->fill_track_gen;   /* the source it was opened on */
     if (b->has_fill_src && !bf->fill_src_used) {
         /* The source claims the part of the range this shard's log cannot
          * hold, if any; the log serves whatever follows it. */

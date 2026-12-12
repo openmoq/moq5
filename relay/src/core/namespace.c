@@ -217,6 +217,22 @@ cluster_longest_node(const moqr_core_t *c, moqr_ns_t ns)
 }
 
 
+/* The announce nodes a new pull source set for `ns` subscribes to: in
+ * cluster mode the node of the one cost-based route (the cluster routing
+ * policy: peer relays carry one origin's content), otherwise every matching
+ * publisher (track_fanout_nodes). */
+uint32_t
+track_pull_nodes(moqr_core_t *c, moqr_ns_t ns, uint32_t requester,
+                 uint32_t requester_gen, uint32_t *nodes)
+{
+    if (c->cluster_enabled) {
+        nodes[0] = cluster_select_node(c, ns, requester, requester_gen);
+        return nodes[0] != UINT32_MAX ? 1u : 0u;
+    }
+    return track_fanout_nodes(c, ns, nodes);
+}
+
+
 uint32_t
 cluster_select_node(moqr_core_t *c, moqr_ns_t ns, uint32_t requester,
     uint32_t requester_gen)
@@ -400,7 +416,7 @@ cluster_unannounce(moqr_core_t *c, uint32_t bs, uint32_t bg, uint32_t node,
             moqr_intent_t *old = intent_push(c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
             old->binding_cookie = c->bindings[src->binding].cookie;
             old->track = track_handle(c, ti);
-            old->track_gen = t->track_gen;
+            old->track_gen = src->source_gen;
             old->cookie = src->upstream_cookie;
         }
         if (t->state == R_TRACK_ACTIVE) {
@@ -810,7 +826,7 @@ moqr_core_internal_cluster_upstream_route(const moqr_core_t *c, moqr_track_t th,
     if (c == NULL || out == NULL || requester_hop_id == NULL ||
         requester_correlation_id == NULL || !c->cluster_enabled) return MOQR_ERR_INVAL;
     r_track_t *t = track_resolve((moqr_core_t *)(uintptr_t)c, th, NULL);
-    if (t == NULL || t->track_gen != track_gen) return MOQR_ERR_STALE_HANDLE;
+    if (t == NULL || !track_gen_current(c, t, track_gen)) return MOQR_ERR_STALE_HANDLE;
     for (uint32_t i = 0; i < c->max_cluster_routes; i++) {
         const r_cluster_route_t *r = &c->cluster_routes[i];
         if (r->used && r->lifetime == t->cluster_route_lifetime) {
@@ -905,7 +921,7 @@ cluster_reparent_sweep(moqr_core_t *c)
         moqr_intent_t *old = intent_push(c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
         old->binding_cookie = c->bindings[src->binding].cookie;
         old->track = track_handle(c, ti);
-        old->track_gen = t->track_gen;
+        old->track_gen = src->source_gen;
         old->cookie = src->upstream_cookie;
         bool retargeted;
         (void)track_source_failover(c, ti, src->binding, src->binding_gen, t->cluster_route_lifetime, 0, &retargeted);
@@ -1253,13 +1269,21 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
         } else if (t->state == R_TRACK_ACTIVE) {
             unit += track_sub_count(c, ti);
         }
+        uint32_t releases = 0;
         for (uint32_t k = t->src_head; k != R_SRC_NIL; k = c->srcs[k].next) {
             if (c->srcs[k].state != R_SRC_RELEASED &&
                 (c->bindings[c->srcs[k].binding].gen & 1u) != 0) {
-                unit++;   /* its upstream release */
+                releases++;   /* its upstream release */
             }
         }
-        if (!intent_space(c, unit)) {
+        /* With several sources the whole unit can outgrow even an empty
+         * ring: then the subscribers' terminals go first, as a unit of
+         * their own, and the track stays an ordinary sourced track with no
+         * subscribers -- which the retry, a binding close or the linger
+         * ends -- until the sources' releases follow. */
+        bool whole = intent_space(c, unit + releases);
+        if (!whole && ((uint64_t)unit + releases <= c->max_intents ||
+                       unit == 0 || !intent_space(c, unit))) {
             return MOQR_ERR_WOULD_BLOCK;   /* partial; drain and retry */
         }
         uint32_t tgen = t->gen;
@@ -1291,6 +1315,9 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
                 it->pd = core_local_done(MOQR_PD_TRACK_ENDED);
                 sub_retire(c, si, now_us);
             }
+        }
+        if (!whole) {
+            return MOQR_ERR_WOULD_BLOCK;   /* the sources follow on the retry */
         }
         /* Fetches on this track: unpin + invalidate the handle so no held object
          * replays (next peek is STALE_HANDLE, before the track-gone guard). */
