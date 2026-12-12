@@ -285,10 +285,19 @@ struct moq_proxygen_wt_managed {
     std::atomic<bool>       init_done{false};
     std::atomic<moq_result_t> init_result{MOQ_ERR_INTERNAL};
 
-    /* wait()/activity signalling. */
+    /* wait()/activity signalling. Every publication a waiter's predicate
+     * reads (activity, and the terminal flags behind wait_closed()) is
+     * followed by taking wait_mu before notifying, so it cannot land between
+     * a waiter's predicate check and its sleep. */
     std::mutex              wait_mu;
     std::condition_variable wait_cv;
     std::atomic<bool>       activity{false};
+    /* Advanced with every activity mark (under wait_mu): a wait that is
+     * blocked returns once it moves, so one mark releases every waiter,
+     * while `activity` keeps a mark no wait was blocked for. */
+    uint64_t                activity_gen = 0;
+    /* Serializes stop(): one caller joins, a concurrent one waits for it. */
+    std::mutex              stop_mu;
 
     bool on_net_thread() const { return std::this_thread::get_id() == net_tid; }
 
@@ -298,8 +307,18 @@ struct moq_proxygen_wt_managed {
         init_cv.notify_all();
     }
     void mark_activity() {
-        activity.store(true);
+        {
+            std::lock_guard<std::mutex> lk(wait_mu);
+            activity.store(true);
+            activity_gen++;
+        }
         wait_cv.notify_all();
+    }
+    /* wait() returns MOQ_ERR_CLOSED: stopped or pump-exited, fatal,
+     * clean-closed, or the network thread has exited. */
+    bool wait_closed() const {
+        return !running.load() || fatal.load() || closed.load() ||
+               thread_exited.load();
     }
     void set_fatal(uint64_t code) {
         fatal_code_val.store(code);
@@ -843,8 +862,14 @@ moq_result_t moq_proxygen_wt_managed_stop(moq_proxygen_wt_managed_t *m)
     if (!m) return MOQ_ERR_INVAL;
     if (m->joined.load()) return MOQ_OK;
     if (m->on_net_thread()) return MOQ_ERR_INVAL;
+    std::lock_guard<std::mutex> stop_lk(m->stop_mu);
+    if (m->joined.load()) return MOQ_OK;   /* a concurrent stop joined */
+#ifdef MOQ_PROXYGEN_WT_TESTING
+    if (moq_proxygen_wt_test_stop_entered) moq_proxygen_wt_test_stop_entered(m);
+#endif
     m->running.store(false);
     m->evb.terminateLoopSoon();
+    { std::lock_guard<std::mutex> lk(m->wait_mu); }
     m->wait_cv.notify_all();
     if (m->thread && m->thread->joinable()) m->thread->join();
     m->joined.store(true);
@@ -878,16 +903,30 @@ moq_result_t moq_proxygen_wt_managed_wait(moq_proxygen_wt_managed_t *m,
                                           uint64_t timeout_us)
 {
     if (!m) return MOQ_ERR_INVAL;
-    if (m->thread_exited.load()) return MOQ_ERR_CLOSED;
     std::unique_lock<std::mutex> lk(m->wait_mu);
+    if (m->wait_closed()) return MOQ_ERR_CLOSED;
     if (m->activity.exchange(false)) return MOQ_OK;
     if (timeout_us == 0) return MOQ_DONE;
-    auto pred = [m]() { return m->activity.load() || m->thread_exited.load(); };
-    bool got = (timeout_us == UINT64_MAX)
-        ? (m->wait_cv.wait(lk, pred), true)
-        : m->wait_cv.wait_for(lk, std::chrono::microseconds(timeout_us), pred);
-    if (m->thread_exited.load()) return MOQ_ERR_CLOSED;
-    if (got && m->activity.exchange(false)) return MOQ_OK;
+    /* Another waiter may consume `activity` first: the generation still shows
+     * activity that happened while this wait was blocked. */
+    const uint64_t gen = m->activity_gen;
+    auto ready = [m, gen]() {
+        bool r = m->activity_gen != gen || m->wait_closed();
+#ifdef MOQ_PROXYGEN_WT_TESTING
+        if (!r && moq_proxygen_wt_test_wait_sleeping)
+            moq_proxygen_wt_test_wait_sleeping(m);
+#endif
+        return r;
+    };
+    if (timeout_us == UINT64_MAX)
+        m->wait_cv.wait(lk, ready);
+    else
+        m->wait_cv.wait_for(lk, std::chrono::microseconds(timeout_us), ready);
+    if (m->wait_closed()) return MOQ_ERR_CLOSED;
+    if (m->activity_gen != gen) {
+        m->activity.store(false);
+        return MOQ_OK;
+    }
     return MOQ_DONE;
 }
 
@@ -1006,5 +1045,7 @@ void moq_proxygen_wt_test_set_keepalive_probe(moq_proxygen_keepalive_probe *prob
 {
     keepalive_probe = probe;
 }
+void (*moq_proxygen_wt_test_stop_entered)(moq_proxygen_wt_managed_t *m) = nullptr;
+void (*moq_proxygen_wt_test_wait_sleeping)(moq_proxygen_wt_managed_t *m) = nullptr;
 
 #endif /* MOQ_PROXYGEN_WT_TESTING */

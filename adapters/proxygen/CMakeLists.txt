@@ -283,6 +283,31 @@ if(MOQ_BUILD_TESTS)
     add_test(NAME proxygen_wt_managed_scheduler COMMAND test_wt_managed_scheduler)
     set_tests_properties(proxygen_wt_managed_scheduler PROPERTIES TIMEOUT 40)
 
+    # wait() and stop() against the network thread and each other: the
+    # interleaving hooks hold one side where it must not lose the other's
+    # publication. Same seam object, fake WebTransport, no dial.
+    add_executable(test_wt_managed_stop_wait tests/test_wt_managed_stop_wait.cpp)
+    target_include_directories(test_wt_managed_stop_wait PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_wt_managed_stop_wait PRIVATE
+        moq-adapter-proxygen-wt-managed-test-internals
+        moq::adapter-proxygen-wt proxygen::proxygen)
+    if(_cares_dir)
+        target_link_directories(test_wt_managed_stop_wait PRIVATE "${_cares_dir}")
+    endif()
+    target_compile_features(test_wt_managed_stop_wait PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(test_wt_managed_stop_wait PRIVATE
+            -Wall -Wextra -Wpedantic
+            $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+    endif()
+    foreach(_row stop waiters stops)
+        add_test(NAME proxygen_wt_managed_stop_wait_${_row}
+            COMMAND test_wt_managed_stop_wait ${_row})
+        set_tests_properties(proxygen_wt_managed_stop_wait_${_row}
+            PROPERTIES TIMEOUT 60)
+    endforeach()
+
     # Managed keepalive: keep_alive_interval_ms reaches the client connection's
     # QUIC settings; 0 and prefix-sized callers leave it off. Same seam object.
     add_executable(test_wt_managed_keepalive tests/test_wt_managed_keepalive.cpp)

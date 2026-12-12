@@ -163,9 +163,10 @@ MOQ_API moq_result_t moq_proxygen_wt_managed_create(
     const moq_proxygen_wt_managed_cfg_t *cfg,
     moq_proxygen_wt_managed_t **out);
 
-/* Request clean shutdown; idempotent; joins the network thread. Must NOT be
- * called from on_pump/on_activity. Returns MOQ_ERR_INVAL from the managed
- * thread. */
+/* Request clean shutdown; idempotent, also across threads (a call that finds
+ * another stop in progress waits for it to finish); joins the network thread.
+ * Must NOT be called from on_pump/on_activity. Returns MOQ_ERR_INVAL from the
+ * managed thread. */
 MOQ_API moq_result_t moq_proxygen_wt_managed_stop(moq_proxygen_wt_managed_t *m);
 
 /* Destroy and free all resources; calls stop() if needed. destroy(NULL) is a
@@ -182,7 +183,9 @@ MOQ_API moq_session_t *moq_proxygen_wt_managed_session(
 MOQ_API moq_result_t moq_proxygen_wt_managed_wake(moq_proxygen_wt_managed_t *m);
 
 /* Wait for activity or timeout. Returns MOQ_OK (activity), MOQ_DONE (timeout),
- * or MOQ_ERR_CLOSED. timeout_us==0 polls; UINT64_MAX waits indefinitely. */
+ * or MOQ_ERR_CLOSED once stopped, pump-exited, fatal, clean-closed or the
+ * network thread has exited. Activity returns every wait blocked at the time.
+ * timeout_us==0 polls; UINT64_MAX waits indefinitely. */
 MOQ_API moq_result_t moq_proxygen_wt_managed_wait(
     moq_proxygen_wt_managed_t *m, uint64_t timeout_us);
 

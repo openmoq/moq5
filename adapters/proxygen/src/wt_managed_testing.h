@@ -32,4 +32,12 @@ struct moq_proxygen_keepalive_probe {
 };
 void moq_proxygen_wt_test_set_keepalive_probe(moq_proxygen_keepalive_probe *probe);
 
+/* Interleaving hooks, process-wide; nullptr (the default) is off. Each runs on
+ * the calling thread: stop_entered inside the stop() that will join, holding
+ * the facade's stop lock, before it asks the thread to stop; wait_sleeping
+ * inside wait(), holding the facade's wait lock, when the wait has found
+ * nothing to return for and is about to sleep. */
+extern void (*moq_proxygen_wt_test_stop_entered)(moq_proxygen_wt_managed_t *m);
+extern void (*moq_proxygen_wt_test_wait_sleeping)(moq_proxygen_wt_managed_t *m);
+
 #endif
