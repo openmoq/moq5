@@ -2101,9 +2101,11 @@ moq_result_t moq_media_player_wait(moq_media_player_t *p, uint64_t now_us,
      * unless a deadline of other work comes first. */
     if (paused_work(p) && d == UINT64_MAX) return MOQ_DONE;
     if (receiver_terminal && p->input_exhausted) return MOQ_DONE;
+    /* A deadline due exactly when the caller's timeout runs out has come: the
+     * sleep ends with work for tick, so it reports OK, not DONE. */
     uint64_t sleep = timeout_us;
     bool deadline_first = false;
-    if (d != UINT64_MAX && d - now_us < sleep) {
+    if (d != UINT64_MAX && d - now_us <= sleep) {
         sleep = d - now_us;
         deadline_first = true;
     }

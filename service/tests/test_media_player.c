@@ -4143,6 +4143,74 @@ out:
     if (failures == before) printf("PASS: %s\n", row);
 }
 
+/* A deadline due exactly when the caller's timeout runs out has come: wait
+ * returns OK there, not DONE, when it sleeps on the receiver and when a held
+ * input has it sleep on the endpoint. In each case a timeout one microsecond
+ * short of the deadline is DONE first: the control that the sleep really
+ * times out there, so the OK is the deadline's. */
+static void test_wait_deadline_tie(moq_version_t ver)
+{
+    static char label[64];
+    snprintf(label, sizeof(label), "wait_deadline_tie_%s", vname(ver));
+    row = label;
+    unsigned before = failures;
+    pf_t f;
+    /* Receiver sleep: an error done arms the end tail wait. */
+    REQUIRE(pf_setup(&f, ver, k_cat_v, k_v, 1, NULL));
+    moq_endpoint_test_set_waitable(f.ep);
+    REQUIRE(select_plain(&f, "video") == MOQ_OK);
+    cycles(&f, 16);
+    write_loc(&f, "video", 0, 0, true, 0, 0);
+    end_group(&f, "video");
+    cycles(&f, 8);
+    outputs(&f, NULL);
+    events(&f, NULL);
+    CHECK(moq_pub_finish_subscribers(f.pub, pf_pub(&f, "video"), 0x4u, f.now) == MOQ_OK);
+    cycles(&f, 4);
+    outputs(&f, NULL);
+    events(&f, NULL);
+    uint64_t d = moq_media_player_next_deadline_us(f.p);
+    REQUIRE(d != UINT64_MAX && d > f.now + 1);
+    CHECK(pstats(&f).held_objects == 0);
+    /* A wake retained from earlier activity may end one wait at once. */
+    (void)moq_media_player_wait(f.p, f.now, 0);
+    CHECK(moq_media_player_wait(f.p, f.now, d - f.now - 1) == MOQ_DONE);
+    CHECK(moq_media_player_wait(f.p, f.now, d - f.now) == MOQ_OK);
+    pf_teardown(&f);
+
+    /* Held-input sleep: video's engine is full behind (0, 1), missing for
+     * good, with an object held, when its subscription ends normally for
+     * good; the end tail wait is the deadline. */
+    static const char *const names[] = { "video", "audio" };
+    static const char cat[] = CATALOG(LOC_VOD_VIDEO("video", "") "," LOC_AUDIO("audio", "opus", ""));
+    pf_opts_t o = { .gap_timeout_us = UINT64_MAX, .max_buffered_objects = 2 };
+    REQUIRE(pf_setup(&f, ver, cat, names, 2, &o));
+    moq_endpoint_test_set_waitable(f.ep);
+    REQUIRE(select_plain(&f, "video") == MOQ_OK);
+    REQUIRE(select_plain(&f, "audio") == MOQ_OK);
+    cycles(&f, 16);
+    write_loc(&f, "video", 0, 0, true, 0, 0);
+    write_loc(&f, "audio", 0, 0, true, 0, 0);
+    cycles(&f, 8);
+    outputs(&f, NULL);
+    for (uint64_t ob = 2; ob <= 4; ob++) write_loc(&f, "video", 0, ob, ob == 2, 0, 0);
+    cycles(&f, 4);
+    REQUIRE(pstats(&f).held_objects == 1);
+    terminal_normal_done(&f, ver, "video");
+    REQUIRE(until_receiver_ended(&f, "video"));
+    outputs(&f, NULL);
+    events(&f, NULL);
+    d = moq_media_player_next_deadline_us(f.p);
+    REQUIRE(d != UINT64_MAX && d > f.now + 1);
+    CHECK(pstats(&f).held_objects == 1);
+    (void)moq_media_player_wait(f.p, f.now, 0);
+    CHECK(moq_media_player_wait(f.p, f.now, d - f.now - 1) == MOQ_DONE);
+    CHECK(moq_media_player_wait(f.p, f.now, d - f.now) == MOQ_OK);
+out:
+    pf_teardown(&f);
+    if (failures == before) printf("PASS: %s\n", row);
+}
+
 /* A refusal of the player's own is recorded where it happened: a
  * media-time object on a wall-clock draft-22 track is dropped TIME_DOMAIN,
  * and the engine's wait on its id reports LOCAL_REFUSAL, not an unknown
@@ -5220,6 +5288,7 @@ int main(void)
         test_fill_failure_keeps_parent(vers[i], true);
         test_fill_failure_keeps_parent(vers[i], false);
         test_paused_keeps_other_timer(vers[i]);
+        test_wait_deadline_tie(vers[i]);
         test_player_replacement(vers[i]);
         test_player_replacement_chain(vers[i]);
         test_player_replacement_refused(vers[i]);
