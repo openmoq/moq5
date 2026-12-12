@@ -781,14 +781,22 @@ MOQ_API void moq_endpoint_set_interrupted(moq_endpoint_t *ep, bool interrupted);
  * Lifetime contract (normative, exactly-once):
  *  - post() after the endpoint is terminal returns MOQ_ERR_CLOSED and never
  *    runs fn -- the caller still owns ctx.
- *  - If post() returns MOQ_OK, fn is invoked EXACTLY ONCE, on the managed
- *    execution context: either normally (live session) or during stop()/terminal drain
- *    with session == NULL as the closed marker; fn cleans up ctx only in
- *    that case. No accepted task is silently dropped.
+ *  - If post() returns MOQ_OK, fn is invoked EXACTLY ONCE, in one of two
+ *    ways. Normally it runs on the managed execution context with the
+ *    endpoint's session. A task that has not run by the time the endpoint
+ *    stops runs instead with session == NULL as the closed marker, on the
+ *    thread that calls moq_endpoint_stop() (or moq_endpoint_destroy() on an
+ *    endpoint that was never stopped), after the managed execution context
+ *    has finished; fn cleans up ctx only in that case, and must not depend
+ *    on running on the managed context for it. A task posted before the
+ *    endpoint has a session (while its connection is still being set up)
+ *    waits for one, so such a task still waiting at stop takes this path.
+ *    No accepted task is silently dropped.
  *  - Accepted tasks run in submission order (FIFO).
- *  - fn MUST NOT block: it runs on the managed execution context; a
- *    blocking fn stalls every attachment on this endpoint (and, on
- *    wtquic-Network, the transport's own serial domain).
+ *  - fn MUST NOT block: on the managed execution context a blocking fn
+ *    stalls every attachment on this endpoint (and, on wtquic-Network, the
+ *    transport's own serial domain), and during stop it delays stop's
+ *    return.
  *  - Memory visibility: everything fn writes before returning is visible to
  *    an app thread once that thread's next blocking call on this endpoint or
  *    any attachment returns, and once any poll_* on an attachment returns an
