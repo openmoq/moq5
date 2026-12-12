@@ -296,29 +296,150 @@ trie_child_get_or_create(moqr_core_t *c, uint32_t node, moq_bytes_t part,
 }
 
 
-/* Set a live track's source-announce node, keeping each node's src_refs
- * count of the tracks that name it. */
+/* -- track sources ---------------------------------------------------------- */
+
+/* Thread the whole pool onto the free list (create). */
 void
-track_src_set(moqr_core_t *c, r_track_t *t, uint32_t node)
+track_src_pool_init(moqr_core_t *c)
 {
-    if (t->src_ann_node != UINT32_MAX) {
-        c->nodes[t->src_ann_node].src_refs--;
+    for (uint32_t i = 0; i < c->max_srcs; i++) {
+        c->srcs[i].next = i + 1u < c->max_srcs ? i + 1u : R_SRC_NIL;
     }
-    t->src_ann_node = node;
-    if (node != UINT32_MAX) {
-        c->nodes[node].src_refs++;
+    c->src_free = c->max_srcs != 0 ? 0 : R_SRC_NIL;
+}
+
+
+/* Link a new record into the track's list: after every record of equal or
+ * greater depth, so the list stays longest namespace first and records of
+ * one depth keep their opening order. UINT32_MAX when the pool is empty. */
+uint32_t
+track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
+              r_src_state_t state, uint32_t binding, uint32_t binding_gen,
+              uint32_t ann_node)
+{
+    uint32_t i = c->src_free;
+    if (i == R_SRC_NIL) {
+        return UINT32_MAX;
+    }
+    r_src_t *r = &c->srcs[i];
+    c->src_free = r->next;
+    memset(r, 0, sizeof(*r));
+    r->used = true;
+    r->kind = kind;
+    r->state = state;
+    r->binding = binding;
+    r->binding_gen = binding_gen;
+    r->ann_node = ann_node;
+    /* A push names the exact track: it outranks every announced prefix. */
+    r->depth = kind == R_TRACK_SOURCE_PUSH ? UINT32_MAX
+             : ann_node != UINT32_MAX ? node_depth(c, ann_node) : 0;
+    if (ann_node != UINT32_MAX) {
+        c->nodes[ann_node].src_refs++;
+    }
+    uint32_t *link = &t->src_head;
+    while (*link != R_SRC_NIL && c->srcs[*link].depth >= r->depth) {
+        link = &c->srcs[*link].next;
+    }
+    r->next = *link;
+    *link = i;
+    return i;
+}
+
+
+/* Return every record of the track to the pool. */
+void
+track_src_free_all(moqr_core_t *c, r_track_t *t)
+{
+    while (t->src_head != R_SRC_NIL) {
+        uint32_t i = t->src_head;
+        r_src_t *r = &c->srcs[i];
+        t->src_head = r->next;
+        if (r->ann_node != UINT32_MAX) {
+            c->nodes[r->ann_node].src_refs--;
+        }
+        memset(r, 0, sizeof(*r));
+        r->next = c->src_free;
+        c->src_free = i;
     }
 }
 
 
-/* Point every live track whose src_ann_node is `from` at `to`. */
+/* Give the track a new source in place of every record it holds: the
+ * released source set it supersedes as provenance, or the source a failover
+ * replaces. Each track holds at most one record and the pool holds one per
+ * track slot, so a record is always free once this track's are returned. */
+r_src_t *
+track_src_open(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
+               uint32_t binding, uint32_t binding_gen, uint32_t ann_node)
+{
+    track_src_free_all(c, t);
+    uint32_t i = track_src_add(c, t, kind,
+                               kind == R_TRACK_SOURCE_PUSH ? R_SRC_ESTABLISHED
+                                                           : R_SRC_PENDING,
+                               binding, binding_gen, ann_node);
+    return &c->srcs[i];
+}
+
+
+/* The leading source: the first established record in list order (the
+ * longest namespace), else the first pending one; NULL when the track has no
+ * live source. */
+r_src_t *
+track_src_lead(const moqr_core_t *c, const r_track_t *t)
+{
+    r_src_t *pending = NULL;
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        r_src_t *r = &c->srcs[i];
+        if (r->state == R_SRC_ESTABLISHED) {
+            return r;
+        }
+        if (r->state == R_SRC_PENDING && pending == NULL) {
+            pending = r;
+        }
+    }
+    return pending;
+}
+
+
+/* The record a track without a live source keeps as its provenance (the
+ * source it last had), or NULL when it has a live source or never had one. */
+r_src_t *
+track_src_provenance(const moqr_core_t *c, const r_track_t *t)
+{
+    if (t->src_head == R_SRC_NIL || track_src_lead(c, t) != NULL) {
+        return NULL;
+    }
+    return &c->srcs[t->src_head];
+}
+
+
+/* The leading source's kind, R_TRACK_SOURCE_NONE without a live source. */
+r_track_source_t
+track_src_kind(const moqr_core_t *c, const r_track_t *t)
+{
+    const r_src_t *r = track_src_lead(c, t);
+    return r != NULL ? r->kind : R_TRACK_SOURCE_NONE;
+}
+
+
+/* The upstream is gone from every live source: each record stays as the
+ * track's provenance. */
+void
+track_src_release(moqr_core_t *c, r_track_t *t)
+{
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        c->srcs[i].state = R_SRC_RELEASED;
+    }
+}
+
+
+/* Point every record whose ann_node is `from` at `to`. */
 static void
 track_src_rewrite(moqr_core_t *c, uint32_t from, uint32_t to)
 {
-    for (uint32_t t = 0; t < c->max_tracks; t++) {
-        if ((c->tracks[t].gen & 1u) != 0 &&
-            c->tracks[t].src_ann_node == from) {
-            c->tracks[t].src_ann_node = to;
+    for (uint32_t i = 0; i < c->max_srcs; i++) {
+        if (c->srcs[i].used && c->srcs[i].ann_node == from) {
+            c->srcs[i].ann_node = to;
         }
     }
 }
@@ -620,7 +741,7 @@ track_free_slot_reason(moqr_core_t *c, uint32_t slot, uint32_t reason)
     moqr_log_destroy(t->log);
     t->log = NULL;
     key_release(c, &t->key);
-    track_src_set(c, t, UINT32_MAX);
+    track_src_free_all(c, t);
     /* The gen bump below ends every remaining member's track membership at
      * once; clear their index links now so a later retire of a stale member
      * never unlinks through a dead track's list. */
@@ -658,7 +779,7 @@ track_reclaimable(const moqr_core_t *c, uint32_t slot)
 {
     const r_track_t *t = &c->tracks[slot];
     return (t->gen & 1u) != 0 && t->state == R_TRACK_WARM &&
-           !t->has_upstream_binding && t->source_kind == R_TRACK_SOURCE_NONE &&
+           track_src_lead(c, t) == NULL &&
            track_sub_count(c, slot) == 0 && track_fetch_count(c, slot) == 0;
 }
 
@@ -954,7 +1075,7 @@ track_install(moqr_core_t *c, uint32_t slot, r_key_t key, uint64_t hash,
     t->hash = hash;
     t->log = log;
     t->track_gen = 0;
-    t->src_ann_node = UINT32_MAX;   /* 0 is the valid root node, so set explicitly */
+    t->src_head = R_SRC_NIL;
     track_touch(c, slot);
     r_bump_route_epoch(c);
     r_trace(c, MOQR_TRACE_ROUTE_ADD, 1 /* track */, slot, hash, 0, 0);

@@ -106,8 +106,8 @@ typedef struct r_trie_node {
     uint32_t  last_child;
     uint32_t  next_sib;
     uint32_t  prev_sib;
-    /* Live tracks whose src_ann_node names this node. Only a hint that lets
-     * a free or move skip the track scan when nothing refers here. */
+    /* Source records whose ann_node names this node. Only a hint that lets
+     * a free or move skip the record scan when nothing refers here. */
     uint32_t  src_refs;
     bool      has_announce;
     uint32_t  ann_binding;      /* binding slot                            */
@@ -163,6 +163,41 @@ typedef uint8_t r_track_source_t;
 #define R_TRACK_SOURCE_PUSH 2u
 
 
+/* -- track sources ----------------------------------------------------------
+ * A track's upstreams: a SUBSCRIBE the relay sent to an announcing session
+ * (pull) or a publisher's PUBLISH (push). Records come from c->srcs and are
+ * linked per track, longest matched namespace first (the order the leading
+ * source is chosen in, track_src_lead). A released record no longer carries
+ * an upstream: it stays as the track's provenance -- the announces a
+ * force-withdraw purges the track for -- until the next source set replaces
+ * it. */
+
+#define R_SRC_NIL UINT32_MAX
+
+typedef uint8_t r_src_state_t;
+
+#define R_SRC_PENDING     1u   /* SUBSCRIBE sent, no answer yet              */
+
+#define R_SRC_ESTABLISHED 2u   /* answered OK, or an accepted PUBLISH        */
+
+#define R_SRC_RELEASED    3u   /* the upstream is gone; provenance only      */
+
+
+typedef struct r_src {
+    bool             used;
+    r_track_source_t kind;        /* R_TRACK_SOURCE_PULL / _PUSH           */
+    r_src_state_t    state;
+    uint32_t         next;        /* the track's list (R_SRC_NIL = end)    */
+    uint32_t         depth;       /* matched namespace length              */
+    uint32_t         binding;     /* the upstream session                  */
+    uint32_t         binding_gen;
+    /* The announce that sourced it, owned by binding/binding_gen;
+     * UINT32_MAX = none (an unannounced push). */
+    uint32_t         ann_node;
+    uint64_t         upstream_cookie;  /* the upstream's answer handle     */
+} r_src_t;
+
+
 typedef struct r_track {
     uint32_t        gen;          /* odd = live                            */
     /* Head of the per-track subscriber index (R_SUB_NIL when empty). */
@@ -171,26 +206,18 @@ typedef struct r_track {
     uint64_t        hash;
     moqr_log_t     *log;
     r_track_state_t state;
+    /* Head of the track's source records (R_SRC_NIL = none), longest
+     * namespace first. Force-withdraw purges by their stored announce
+     * identity, never a re-derived longest prefix. */
+    uint32_t        src_head;
     uint64_t        track_gen;    /* upstream attempt identity guard       */
-    r_track_source_t source_kind;
-    bool            has_upstream_binding;
-    bool            metadata_managed; /* sticky for this retained identity */
-    uint32_t        up_binding;
-    uint32_t        up_binding_gen;
-    /* The announce that sourced this track, captured when the upstream was
-     * chosen (subscribe-create / WARM rejoin / a self-owned publish_open).
-     * UINT32_MAX = no announce source (an unannounced direct push). Force-withdraw
-     * purges by this stored identity, never a re-derived longest-prefix. */
-    uint32_t        src_ann_node;
-    uint32_t        src_ann_binding;
-    uint32_t        src_ann_binding_gen;
     uint64_t        cluster_route_lifetime;
     uint64_t        cluster_origin;
     uint64_t        cluster_requester_hop, cluster_requester_correlation;
     bool            cluster_group_floor_set;
     uint64_t        cluster_group_floor;
-    uint64_t        upstream_cookie;
     bool            has_largest;
+    bool            metadata_managed; /* sticky for this retained identity */
     uint32_t        fetch_count;      /* live fetch cursors reading it     */
     uint64_t        largest_group;
     uint64_t        largest_object;
@@ -615,6 +642,12 @@ struct moqr_core {
     uint64_t      *ready_words;
     uint32_t       ready_count;
     r_track_t     *tracks;
+    /* Track source records, one per track slot. A track holds at most one
+     * record (its source, live or released), so a track opening a source
+     * always finds one free. */
+    r_src_t       *srcs;
+    uint32_t       max_srcs;
+    uint32_t       src_free;     /* free-record list head (R_SRC_NIL = none) */
     r_sub_t       *subs;
     uint32_t       subs_reserved;   /* free slots held for later requests */
     uint32_t       intent_reserved; /* intent room held by prepared updates */

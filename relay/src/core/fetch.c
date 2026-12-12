@@ -221,12 +221,13 @@ ns_held_by_shard(const moqr_core_t *c, moqr_ns_t ns)
 static bool
 track_largest_is_relays(const moqr_core_t *c, const r_track_t *t)
 {
-    if (t->has_upstream_binding &&
-        binding_is_shard(c, t->up_binding, t->up_binding_gen)) {
+    const r_src_t *src = track_src_lead(c, t);
+    if (src != NULL && binding_is_shard(c, src->binding, src->binding_gen)) {
         return t->state == R_TRACK_ACTIVE;
     }
-    if (!t->has_upstream_binding && t->src_ann_node != UINT32_MAX &&
-        binding_is_shard(c, t->src_ann_binding, t->src_ann_binding_gen)) {
+    src = track_src_provenance(c, t);
+    if (src != NULL && src->ann_node != UINT32_MAX &&
+        binding_is_shard(c, src->binding, src->binding_gen)) {
         return false;
     }
     return true;
@@ -296,13 +297,14 @@ static int loc_cmp(uint64_t ag, uint64_t ao, uint64_t bg, uint64_t bo);
 static uint64_t
 track_remote_cookie(const moqr_core_t *c, const r_track_t *t)
 {
-    if (t->has_upstream_binding &&
-        binding_is_shard(c, t->up_binding, t->up_binding_gen)) {
-        return c->bindings[t->up_binding].cookie;
+    const r_src_t *src = track_src_lead(c, t);
+    if (src != NULL && binding_is_shard(c, src->binding, src->binding_gen)) {
+        return c->bindings[src->binding].cookie;
     }
-    if (!t->has_upstream_binding && t->src_ann_node != UINT32_MAX &&
-        binding_is_shard(c, t->src_ann_binding, t->src_ann_binding_gen)) {
-        return c->bindings[t->src_ann_binding].cookie;
+    src = track_src_provenance(c, t);
+    if (src != NULL && src->ann_node != UINT32_MAX &&
+        binding_is_shard(c, src->binding, src->binding_gen)) {
+        return c->bindings[src->binding].cookie;
     }
     return 0;
 }
@@ -1339,8 +1341,7 @@ moqr_core_upstream_lost(moqr_core_t *c, moqr_track_t th, uint64_t track_gen)
     if (t->state != R_TRACK_ACTIVE) {
         return MOQR_ERR_WRONG_STATE;
     }
-    t->has_upstream_binding = false;
-    t->source_kind = R_TRACK_SOURCE_NONE;
+    track_src_release(c, t);
     t->track_gen++;
     moqr_log_stats_t ls;
     moqr_log_get_stats(t->log, &ls);
@@ -1413,8 +1414,7 @@ moqr_core_source_done(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
     /* Release the upstream, mirroring moqr_core_upstream_lost: bump the gen so a
      * late upstream resolution is refused; keep retained content WARM for a
      * rejoin, or free the track when nothing remains. */
-    t->has_upstream_binding = false;
-    t->source_kind = R_TRACK_SOURCE_NONE;
+    track_src_release(c, t);
     t->track_gen++;
     moqr_log_stats_t ls;
     moqr_log_get_stats(t->log, &ls);
@@ -1481,8 +1481,7 @@ source_end_by_scan(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
             ready_mark(c, s->binding);
         }
     }
-    t->has_upstream_binding = false;
-    t->source_kind = R_TRACK_SOURCE_NONE;
+    track_src_release(c, t);
     t->track_gen++;
     moqr_log_stats_t ls;
     moqr_log_get_stats(t->log, &ls);

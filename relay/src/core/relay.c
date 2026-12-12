@@ -481,6 +481,8 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     }
     R_POOL_ALLOC(bindings, c->max_bindings);
     R_POOL_ALLOC(tracks, c->max_tracks);
+    c->max_srcs = c->max_tracks;
+    R_POOL_ALLOC(srcs, c->max_srcs);
     R_POOL_ALLOC(subs, c->max_subs);
     R_POOL_ALLOC(nodes, c->max_ns_nodes);
     R_POOL_ALLOC(ns_subs, c->max_ns_subs);
@@ -504,7 +506,8 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
         }
     }
     if ((c->cluster_enabled && (c->cluster_routes == NULL || c->cluster_hops == NULL)) ||
-        c->bindings == NULL || c->tracks == NULL || c->subs == NULL ||
+        c->bindings == NULL || c->tracks == NULL || c->srcs == NULL ||
+        c->subs == NULL ||
         c->ready_words == NULL ||
         c->nodes == NULL || c->ns_subs == NULL || c->intents == NULL ||
         c->tsubs == NULL || c->offers == NULL || c->rtoks == NULL ||
@@ -515,6 +518,8 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
         moqr_core_destroy(c);
         return MOQR_ERR_NOMEM;
     }
+
+    track_src_pool_init(c);
 
     /* Root trie node. */
     c->nodes[0].parent = UINT32_MAX;
@@ -547,6 +552,9 @@ moqr_core_destroy(moqr_core_t *c)
             }
         }
         a.free(c->tracks, (size_t)c->max_tracks * sizeof(*c->tracks), a.ctx);
+    }
+    if (c->srcs != NULL) {
+        a.free(c->srcs, (size_t)c->max_srcs * sizeof(*c->srcs), a.ctx);
     }
     if (c->ready_words != NULL) {
         a.free(c->ready_words,
@@ -888,32 +896,28 @@ rendezvous_sweep(moqr_core_t *c, uint64_t now_us)
                 continue;   /* next tick; the deadline does not move */
             }
             t->state = R_TRACK_PENDING;
-            t->source_kind = R_TRACK_SOURCE_PULL;
             t->track_gen++;
-            t->has_upstream_binding = true;
-            t->up_binding = c->nodes[pub_node].ann_binding;
-            t->up_binding_gen = c->nodes[pub_node].ann_binding_gen;
-            track_src_set(c, t, pub_node);
-            t->src_ann_binding = c->nodes[pub_node].ann_binding;
-            t->src_ann_binding_gen = c->nodes[pub_node].ann_binding_gen;
+            const r_src_t *src = track_src_open(
+                c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
+                c->nodes[pub_node].ann_binding_gen, pub_node);
         cluster_pin_track(c, t);
             if (c->cluster_enabled && t->subs_head != R_SUB_NIL) {
                 const r_binding_t *requester = &c->bindings[c->subs[t->subs_head].binding];
                 t->cluster_requester_hop = requester->peer_hop_id;
                 t->cluster_requester_correlation = requester->correlation_id;
             }
-            t->metadata_managed = c->bindings[t->up_binding].metadata_managed;
+            t->metadata_managed = c->bindings[src->binding].metadata_managed;
             for (uint32_t k = t->subs_head; k != R_SUB_NIL;
                  k = c->subs[k].track_next) {
                 c->subs[k].rendezvous = false;
             }
             moqr_intent_t *up = intent_push(c, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
-            up->binding_cookie = c->bindings[t->up_binding].cookie;
+            up->binding_cookie = c->bindings[src->binding].cookie;
             up->track = track_handle(c, i);
             up->track_gen = t->track_gen;
             intent_set_ns_from_key(up, &t->key);
             r_trace(c, MOQR_TRACE_UPSTREAM_SUBSCRIBE, 3 /* rendezvous */, i,
-                    t->track_gen, t->up_binding, 0);
+                    t->track_gen, src->binding, 0);
             continue;
         }
         for (uint32_t k = t->subs_head; k != R_SUB_NIL;) {
@@ -958,25 +962,24 @@ moqr_core_tick(moqr_core_t *c, uint64_t now_us)
             (void)moqr_log_tick(t->log, now_us);
         }
         if (t->state == R_TRACK_ACTIVE &&
-            t->source_kind == R_TRACK_SOURCE_PULL &&
+            track_src_kind(c, t) == R_TRACK_SOURCE_PULL &&
             t->linger_deadline_us != 0 &&
             now_us >= t->linger_deadline_us &&
             track_sub_count(c, i) == 0) {
             if (!intent_space(c, 1)) {
                 continue;   /* retry next tick; deterministic given inputs */
             }
+            const r_src_t *src = track_src_lead(c, t);
             moqr_intent_t *it = intent_push(c,
                                             MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
             it->track = track_handle(c, i);
             it->track_gen = t->track_gen;
-            it->cookie = t->upstream_cookie;
-            if (t->has_upstream_binding &&
-                (c->bindings[t->up_binding].gen & 1u) != 0) {
-                it->binding_cookie = c->bindings[t->up_binding].cookie;
+            it->cookie = src->upstream_cookie;
+            if ((c->bindings[src->binding].gen & 1u) != 0) {
+                it->binding_cookie = c->bindings[src->binding].cookie;
             }
             t->linger_deadline_us = 0;
-            t->has_upstream_binding = false;
-            t->source_kind = R_TRACK_SOURCE_NONE;
+            track_src_release(c, t);
             t->track_gen++;
             t->state = R_TRACK_WARM;
             track_touch(c, i);   /* source released: last use */
@@ -1038,7 +1041,7 @@ moqr_core_next_deadline_us(const moqr_core_t *c)
             continue;
         }
         if (t->state == R_TRACK_ACTIVE &&
-            t->source_kind == R_TRACK_SOURCE_PULL &&
+            track_src_kind(c, t) == R_TRACK_SOURCE_PULL &&
             t->linger_deadline_us != 0 && t->linger_deadline_us < dl &&
             track_sub_count(c, i) == 0) {
             dl = t->linger_deadline_us;
@@ -1141,6 +1144,7 @@ core_cluster_capacity(const moqr_core_relay_cfg_t *cfg,
     s = moqr_cap_add(s, moqr_cap_mul(ready_word_count(lim.max_bindings),
                                      sizeof(uint64_t)));
     s = moqr_cap_add(s, moqr_cap_mul(tracks, sizeof(r_track_t)));
+    s = moqr_cap_add(s, moqr_cap_mul(tracks, sizeof(r_src_t)));   /* one each */
     s = moqr_cap_add(s, moqr_cap_mul(subs, sizeof(r_sub_t)));
     s = moqr_cap_add(s, moqr_cap_mul(nodes, sizeof(r_trie_node_t)));
     s = moqr_cap_add(s, moqr_cap_mul(ns_subs, sizeof(r_ns_sub_t)));

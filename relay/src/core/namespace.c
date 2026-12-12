@@ -241,7 +241,7 @@ cluster_route_warm(const moqr_core_t *c, uint32_t ri)
     for (uint32_t ti = 0; ti < c->max_tracks; ti++) {
         const r_track_t *t = &c->tracks[ti];
         if ((t->gen & 1u) != 0 && t->state == R_TRACK_ACTIVE &&
-            t->has_upstream_binding && t->cluster_route_lifetime == r->lifetime &&
+            track_src_lead(c, t) != NULL && t->cluster_route_lifetime == r->lifetime &&
             track_sub_count(c, ti) != 0) return true;
     }
     return false;
@@ -395,12 +395,13 @@ cluster_unannounce(moqr_core_t *c, uint32_t bs, uint32_t bg, uint32_t node,
         r_track_t *t = &c->tracks[ti];
         if ((t->gen & 1u) == 0 || t->cluster_route_lifetime != lifetime_id) continue;
         bool retargeted = false;
-        if (t->has_upstream_binding) {
+        const r_src_t *src = track_src_lead(c, t);
+        if (src != NULL) {
             moqr_intent_t *old = intent_push(c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
-            old->binding_cookie = c->bindings[t->up_binding].cookie;
+            old->binding_cookie = c->bindings[src->binding].cookie;
             old->track = track_handle(c, ti);
             old->track_gen = t->track_gen;
-            old->cookie = t->upstream_cookie;
+            old->cookie = src->upstream_cookie;
         }
         if (t->state == R_TRACK_ACTIVE) {
             (void)track_source_failover(c, ti, bs, bg, lifetime_id, 0, &retargeted);
@@ -421,9 +422,8 @@ cluster_unannounce(moqr_core_t *c, uint32_t bs, uint32_t bg, uint32_t node,
         }
         if (!retargeted) {
             track_fetch_invalidate(c, ti, t->gen);
-            t->has_upstream_binding = false;
+            track_src_release(c, t);
             t->state = R_TRACK_WARM;
-            t->source_kind = R_TRACK_SOURCE_NONE;
             t->track_gen++;
             track_touch(c, ti);
         }
@@ -593,13 +593,14 @@ moqr_core_announce_cluster(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
 void
 cluster_pin_track(moqr_core_t *c, r_track_t *t)
 {
-    if (!c->cluster_enabled || t->src_ann_node == UINT32_MAX) return;
-    const r_trie_node_t *node = &c->nodes[t->src_ann_node];
+    const r_src_t *src = track_src_lead(c, t);
+    if (!c->cluster_enabled || src == NULL || src->ann_node == UINT32_MAX) return;
+    const r_trie_node_t *node = &c->nodes[src->ann_node];
     uint32_t ri = node->cluster_route_index;
     if (!node->has_announce || ri >= c->max_cluster_routes) return;
     const r_cluster_route_t *r = &c->cluster_routes[ri];
-    if (r->used && r->node == t->src_ann_node &&
-        r->binding == t->src_ann_binding && r->binding_gen == t->src_ann_binding_gen) {
+    if (r->used && r->node == src->ann_node &&
+        r->binding == src->binding && r->binding_gen == src->binding_gen) {
         t->cluster_route_lifetime = r->lifetime;
         t->cluster_origin = cluster_path(c, ri)[0];
     }
@@ -610,14 +611,16 @@ static bool
 cluster_direct_push(const moqr_core_t *c, const r_track_t *t,
     uint32_t requester, uint32_t requester_gen)
 {
-    if (c->cluster_forced.serial != 0 || t->source_kind != R_TRACK_SOURCE_PUSH ||
+    const r_src_t *src = track_src_lead(c, t);
+    if (c->cluster_forced.serial != 0 || src == NULL ||
+        src->kind != R_TRACK_SOURCE_PUSH ||
         t->state != R_TRACK_ACTIVE || t->cluster_route_lifetime != 0 ||
-        !t->has_upstream_binding || t->up_binding >= c->max_bindings ||
-        c->bindings[t->up_binding].gen != t->up_binding_gen) return false;
+        src->binding >= c->max_bindings ||
+        c->bindings[src->binding].gen != src->binding_gen) return false;
     if (requester == UINT32_MAX) return true;
     if (requester >= c->max_bindings || c->bindings[requester].gen != requester_gen ||
-        (requester == t->up_binding && requester_gen == t->up_binding_gen)) return false;
-    const r_binding_t *a = &c->bindings[requester], *b = &c->bindings[t->up_binding];
+        (requester == src->binding && requester_gen == src->binding_gen)) return false;
+    const r_binding_t *a = &c->bindings[requester], *b = &c->bindings[src->binding];
     return !(a->peer_hop_id != 0 && a->peer_hop_id == b->peer_hop_id) &&
            !(a->correlation_id != 0 && a->correlation_id == b->correlation_id);
 }
@@ -877,9 +880,9 @@ cluster_reparent_sweep(moqr_core_t *c)
     if (!c->cluster_enabled) return;
     for (uint32_t ti = 0; ti < c->max_tracks; ti++) {
         r_track_t *t = &c->tracks[ti];
-        if ((t->gen & 1u) == 0 || t->state != R_TRACK_ACTIVE ||
-            !t->has_upstream_binding || track_sub_count(c, ti) == 0 ||
-            t->cluster_origin == 0) continue;
+        const r_src_t *src = (t->gen & 1u) != 0 ? track_src_lead(c, t) : NULL;
+        if (src == NULL || t->state != R_TRACK_ACTIVE ||
+            track_sub_count(c, ti) == 0 || t->cluster_origin == 0) continue;
         uint32_t current = UINT32_MAX;
         for (uint32_t ri = 0; ri < c->max_cluster_routes; ri++)
             if (c->cluster_routes[ri].used && c->cluster_routes[ri].lifetime == t->cluster_route_lifetime)
@@ -889,7 +892,7 @@ cluster_reparent_sweep(moqr_core_t *c)
         uint32_t count = key_part_count(&t->key);
         for (uint32_t p = 0; p < count; p++) parts[p] = key_part(&t->key, p);
         moqr_ns_t ns = {parts, count};
-        uint32_t node = cluster_failover_node(c, ns, t, t->up_binding, t->up_binding_gen, t->cluster_route_lifetime);
+        uint32_t node = cluster_failover_node(c, ns, t, src->binding, src->binding_gen, t->cluster_route_lifetime);
         if (node == UINT32_MAX) continue;
         uint32_t target = c->nodes[node].cluster_route_index;
         if (target == UINT32_MAX) continue;
@@ -900,12 +903,12 @@ cluster_reparent_sweep(moqr_core_t *c)
             !cluster_should_reparent(ns, c->cluster_hop_id, ids[r->hop_count - 1])) continue;
         if (!intent_space(c, 2)) continue;
         moqr_intent_t *old = intent_push(c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
-        old->binding_cookie = c->bindings[t->up_binding].cookie;
+        old->binding_cookie = c->bindings[src->binding].cookie;
         old->track = track_handle(c, ti);
         old->track_gen = t->track_gen;
-        old->cookie = t->upstream_cookie;
+        old->cookie = src->upstream_cookie;
         bool retargeted;
-        (void)track_source_failover(c, ti, t->up_binding, t->up_binding_gen, t->cluster_route_lifetime, 0, &retargeted);
+        (void)track_source_failover(c, ti, src->binding, src->binding_gen, t->cluster_route_lifetime, 0, &retargeted);
     }
 }
 
@@ -1163,13 +1166,24 @@ cancel_free_slot(const moqr_core_t *c)
 }
 
 
-/* A track is purged by force-withdraw iff its STORED source-announce identity is
- * the withdrawn node + owner (not a re-derived longest-prefix). */
+/* A track is purged by force-withdraw iff one of its STORED source records --
+ * a live source, or the provenance a released one keeps -- names the withdrawn
+ * node + owner (never a re-derived longest prefix). */
 static bool
-track_sourced_by(const r_track_t *t, uint32_t node, uint32_t bslot, uint32_t bgen)
+track_sourced_by(const moqr_core_t *c, const r_track_t *t, uint32_t node,
+                 uint32_t bslot, uint32_t bgen)
 {
-    return (t->gen & 1u) != 0 && t->src_ann_node == node &&
-           t->src_ann_binding == bslot && t->src_ann_binding_gen == bgen;
+    if ((t->gen & 1u) == 0) {
+        return false;
+    }
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        const r_src_t *r = &c->srcs[i];
+        if (r->ann_node == node && r->binding == bslot &&
+            r->binding_gen == bgen) {
+            return true;
+        }
+    }
+    return false;
 }
 
 
@@ -1224,7 +1238,7 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
     }
     for (uint32_t ti = 0; ti < c->max_tracks; ti++) {
         r_track_t *t = &c->tracks[ti];
-        if (!track_sourced_by(t, node, ann_bslot, ann_bgen)) {
+        if (!track_sourced_by(c, t, node, ann_bslot, ann_bgen)) {
             continue;
         }
         uint32_t unit = 0;
@@ -1239,8 +1253,8 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
         } else if (t->state == R_TRACK_ACTIVE) {
             unit += track_sub_count(c, ti);
         }
-        if (t->has_upstream_binding &&
-            (c->bindings[t->up_binding].gen & 1u) != 0) {
+        const r_src_t *src = track_src_lead(c, t);
+        if (src != NULL && (c->bindings[src->binding].gen & 1u) != 0) {
             unit++;
         }
         if (!intent_space(c, unit)) {
@@ -1290,14 +1304,13 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
          * outlives the purged track, and the NEXT generation's fresh
          * demand dies as a duplicate — an accepted re-announcement that
          * can never carry data again. */
-        if (t->has_upstream_binding &&
-            (c->bindings[t->up_binding].gen & 1u) != 0) {
+        if (src != NULL && (c->bindings[src->binding].gen & 1u) != 0) {
             moqr_intent_t *ui =
                 intent_push(c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
             ui->track = track_handle(c, ti);
             ui->track_gen = t->track_gen;
-            ui->cookie = t->upstream_cookie;
-            ui->binding_cookie = c->bindings[t->up_binding].cookie;
+            ui->cookie = src->upstream_cookie;
+            ui->binding_cookie = c->bindings[src->binding].cookie;
         }
         track_free_slot(c, ti);   /* pool-gen bump orphans any stragglers */
     }
@@ -1987,13 +2000,14 @@ moqr_core_tracks_unsubscribe(moqr_core_t *c, moqr_binding_t bh, uint64_t cookie)
 /* A track the binding may be offered: a live source that is not the
  * binding's own (§3.6 excludes the subscriber's own publications). */
 static bool
-track_offerable(const r_track_t *t, uint32_t bslot, uint32_t bgen)
+track_offerable(const moqr_core_t *c, const r_track_t *t, uint32_t bslot,
+                uint32_t bgen)
 {
     if ((t->gen & 1u) == 0 || t->state != R_TRACK_ACTIVE) {
         return false;
     }
-    return !(t->has_upstream_binding && t->up_binding == bslot &&
-             t->up_binding_gen == bgen);
+    const r_src_t *src = track_src_lead(c, t);
+    return !(src != NULL && src->binding == bslot && src->binding_gen == bgen);
 }
 
 
@@ -2020,7 +2034,7 @@ moqr_core_next_discovery(moqr_core_t *c, moqr_binding_t bh, moqr_discovery_t *ou
         }
         for (uint32_t k = 0; k < c->max_tracks; k++) {
             const r_track_t *t = &c->tracks[k];
-            if (!track_offerable(t, bslot, b->gen) ||
+            if (!track_offerable(c, t, bslot, b->gen) ||
                 !cluster_track_eligible(c, t, bslot, b->gen)) {
                 continue;
             }

@@ -30,7 +30,31 @@ trie_child_get_or_create(moqr_core_t *c, uint32_t node, moq_bytes_t part,
                          uint32_t *out);
 
 void
-track_src_set(moqr_core_t *c, r_track_t *t, uint32_t node);
+track_src_pool_init(moqr_core_t *c);
+
+uint32_t
+track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
+              r_src_state_t state, uint32_t binding, uint32_t binding_gen,
+              uint32_t ann_node);
+
+void
+track_src_free_all(moqr_core_t *c, r_track_t *t);
+
+r_src_t *
+track_src_open(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
+               uint32_t binding, uint32_t binding_gen, uint32_t ann_node);
+
+r_src_t *
+track_src_lead(const moqr_core_t *c, const r_track_t *t);
+
+r_src_t *
+track_src_provenance(const moqr_core_t *c, const r_track_t *t);
+
+r_track_source_t
+track_src_kind(const moqr_core_t *c, const r_track_t *t);
+
+void
+track_src_release(moqr_core_t *c, r_track_t *t);
 
 uint32_t
 trie_reclaimable_count(const moqr_core_t *c);

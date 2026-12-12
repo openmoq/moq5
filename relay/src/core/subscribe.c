@@ -146,7 +146,6 @@ rendezvous_hold(moqr_core_t *c, uint32_t bslot, r_binding_t *b,
     }
     r_track_t *t = &c->tracks[tslot];
     t->state = R_TRACK_RENDEZVOUS;
-    t->source_kind = R_TRACK_SOURCE_NONE;
     r_sub_t *s = &c->subs[sslot];
     uint32_t gen = r_gen_open(s->gen);
     memset(s, 0, sizeof(*s));
@@ -330,19 +329,15 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         pub_node = (c->cluster_enabled ? cluster_select_node(c, req->ns, bslot, b->gen) : trie_longest_announce(c, req->ns));
         r_track_t *t = &c->tracks[tslot];
         t->state = R_TRACK_PENDING;
-        t->source_kind = R_TRACK_SOURCE_PULL;
         t->track_gen++;
-        t->has_upstream_binding = true;
-        t->up_binding = c->nodes[pub_node].ann_binding;
-        t->up_binding_gen = c->nodes[pub_node].ann_binding_gen;
-        track_src_set(c, t, pub_node);
-        t->src_ann_binding = c->nodes[pub_node].ann_binding;
-        t->src_ann_binding_gen = c->nodes[pub_node].ann_binding_gen;
+        const r_src_t *src = track_src_open(
+            c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
+            c->nodes[pub_node].ann_binding_gen, pub_node);
         cluster_pin_track(c, t);
         t->cluster_requester_hop = b->peer_hop_id;
         t->cluster_requester_correlation = b->correlation_id;
 
-        t->metadata_managed = c->bindings[t->up_binding].metadata_managed;
+        t->metadata_managed = c->bindings[src->binding].metadata_managed;
         r_sub_t *s = &c->subs[sslot];
         uint32_t gen = r_gen_open(s->gen);
         memset(s, 0, sizeof(*s));
@@ -377,7 +372,7 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         sub_list_push(c, bslot, sslot);
         track_sub_link(c, tslot, sslot);
         moqr_intent_t *it = intent_push(c, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
-        it->binding_cookie = c->bindings[t->up_binding].cookie;
+        it->binding_cookie = c->bindings[src->binding].cookie;
         it->track = track_handle(c, tslot);
         it->track_gen = t->track_gen;
         intent_set_ns_from_key(it, &t->key);
@@ -473,22 +468,18 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         uint32_t pub_node = (c->cluster_enabled ? cluster_select_node(c, req->ns, bslot, b->gen) : trie_longest_announce(c, req->ns));
         if (pub_node != UINT32_MAX) {
             t->state = R_TRACK_PENDING;
-            t->source_kind = R_TRACK_SOURCE_PULL;
             t->track_gen++;
-            t->has_upstream_binding = true;
-            t->up_binding = c->nodes[pub_node].ann_binding;
-            t->up_binding_gen = c->nodes[pub_node].ann_binding_gen;
-            track_src_set(c, t, pub_node);
-            t->src_ann_binding = c->nodes[pub_node].ann_binding;
-            t->src_ann_binding_gen = c->nodes[pub_node].ann_binding_gen;
+            const r_src_t *src = track_src_open(
+                c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
+                c->nodes[pub_node].ann_binding_gen, pub_node);
         cluster_pin_track(c, t);
         t->cluster_requester_hop = b->peer_hop_id;
         t->cluster_requester_correlation = b->correlation_id;
             t->metadata_managed = t->metadata_managed ||
-                c->bindings[t->up_binding].metadata_managed;
+                c->bindings[src->binding].metadata_managed;
             moqr_intent_t *up = intent_push(c,
                                             MOQR_INTENT_UPSTREAM_SUBSCRIBE);
-            up->binding_cookie = c->bindings[t->up_binding].cookie;
+            up->binding_cookie = c->bindings[src->binding].cookie;
             up->track = track_handle(c, tslot);
             up->track_gen = t->track_gen;
             intent_set_ns_from_key(up, &t->key);
@@ -781,8 +772,7 @@ moqr_core_internal_source_idle(const moqr_core_t *c, moqr_track_t th,
     if (c == NULL || old_source_gen == UINT64_MAX) return false;
     const r_track_t *t = track_resolve((moqr_core_t *)(uintptr_t)c, th, NULL);
     return t != NULL && t->state == R_TRACK_WARM &&
-        t->source_kind == R_TRACK_SOURCE_NONE && !t->has_upstream_binding &&
-        t->track_gen == old_source_gen + 1;
+        track_src_lead(c, t) == NULL && t->track_gen == old_source_gen + 1;
 }
 
 

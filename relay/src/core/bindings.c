@@ -290,7 +290,8 @@ sub_retire(moqr_core_t *c, uint32_t slot, uint64_t now_us)
         /* Last subscriber arms the linger deadline. */
         if (track_sub_count(c, track_slot) == 1 /* this one */ &&
             c->tracks[track_slot].state == R_TRACK_ACTIVE &&
-            c->tracks[track_slot].source_kind == R_TRACK_SOURCE_PULL) {
+            track_src_kind(c, &c->tracks[track_slot]) ==
+                R_TRACK_SOURCE_PULL) {
             c->tracks[track_slot].linger_deadline_us =
                 now_us + c->linger_us;
             if (c->tracks[track_slot].linger_deadline_us == 0) {
@@ -414,24 +415,20 @@ track_source_failover(moqr_core_t *c, uint32_t tslot, uint32_t excl_bslot,
             }
         }
         t->state = R_TRACK_PENDING;
-        t->source_kind = R_TRACK_SOURCE_PULL;
         t->track_gen++;
-        t->has_upstream_binding = true;
-        t->up_binding = c->nodes[pub_node].ann_binding;
-        t->up_binding_gen = c->nodes[pub_node].ann_binding_gen;
-        track_src_set(c, t, pub_node);
-        t->src_ann_binding = c->nodes[pub_node].ann_binding;
-        t->src_ann_binding_gen = c->nodes[pub_node].ann_binding_gen;
+        const r_src_t *src = track_src_open(
+            c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
+            c->nodes[pub_node].ann_binding_gen, pub_node);
         cluster_pin_track(c, t);
         moqr_intent_t *up = intent_push(c, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
         t->metadata_managed = t->metadata_managed ||
-            c->bindings[t->up_binding].metadata_managed;
-        up->binding_cookie = c->bindings[t->up_binding].cookie;
+            c->bindings[src->binding].metadata_managed;
+        up->binding_cookie = c->bindings[src->binding].cookie;
         up->track = track_handle(c, tslot);
         up->track_gen = t->track_gen;
         intent_set_ns_from_key(up, &t->key);
         r_trace(c, MOQR_TRACE_UPSTREAM_SUBSCRIBE, 2 /* failover */, tslot,
-                t->track_gen, t->up_binding, 0);
+                t->track_gen, src->binding, 0);
         *retargeted = true;
         return MOQR_OK;
     }
@@ -504,8 +501,8 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
      * once its parked set is clear. */
     for (uint32_t i = 0; i < c->max_tracks; i++) {
         r_track_t *t = &c->tracks[i];
-        if ((t->gen & 1u) == 0 || !t->has_upstream_binding ||
-            t->up_binding != bslot || t->up_binding_gen != b->gen) {
+        const r_src_t *src = (t->gen & 1u) != 0 ? track_src_lead(c, t) : NULL;
+        if (src == NULL || src->binding != bslot || src->binding_gen != b->gen) {
             continue;
         }
         if (t->state == R_TRACK_PENDING) {
@@ -540,8 +537,7 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
                 continue;   /* the track now belongs to the alternate */
             }
         }
-        t->has_upstream_binding = false;
-        t->source_kind = R_TRACK_SOURCE_NONE;
+        track_src_release(c, t);
         t->state = R_TRACK_WARM;
         track_touch(c, i);   /* source released: last use */
         r_room_changed(c);

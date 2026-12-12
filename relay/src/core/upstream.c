@@ -37,7 +37,9 @@ moqr_core_upstream_ok(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
     }
 
     t->state = R_TRACK_ACTIVE;
-    t->upstream_cookie = upstream_cookie;
+    r_src_t *src = track_src_lead(c, t);   /* PENDING: always one */
+    src->state = R_SRC_ESTABLISHED;
+    src->upstream_cookie = upstream_cookie;
     discovery_mark_all(c);
     if (has_largest &&
         (!t->has_largest || lg > t->largest_group ||
@@ -123,8 +125,7 @@ moqr_core_upstream_error(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
         it->error_code = error_code;
         sub_retire(c, i, now_us);
     }
-    t->has_upstream_binding = false;
-    t->source_kind = R_TRACK_SOURCE_NONE;
+    track_src_release(c, t);
     moqr_log_stats_t ls;
     moqr_log_get_stats(t->log, &ls);
     if (ls.record_count == 0 && track_sub_count(c, tslot) == 0 &&
@@ -167,15 +168,15 @@ moqr_core_upstream_cancel(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
     moqr_intent_t *it = intent_push(c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
     it->track = th;
     it->track_gen = t->track_gen;
-    it->cookie = t->upstream_cookie;
-    if (t->has_upstream_binding && (c->bindings[t->up_binding].gen & 1u) != 0) {
-        it->binding_cookie = c->bindings[t->up_binding].cookie;
+    const r_src_t *src = track_src_lead(c, t);   /* PENDING: always one */
+    it->cookie = src->upstream_cookie;
+    if ((c->bindings[src->binding].gen & 1u) != 0) {
+        it->binding_cookie = c->bindings[src->binding].cookie;
     }
     /* Release: bump identity so a late upstream answer is STALE, then mirror
      * the source-release rules — free when nothing is retained, else WARM
      * (a cancelled rejoin must keep the retained log it was rejoining for). */
-    t->has_upstream_binding = false;
-    t->source_kind = R_TRACK_SOURCE_NONE;
+    track_src_release(c, t);
     t->track_gen++;
     moqr_log_stats_t ls;
     moqr_log_get_stats(t->log, &ls);

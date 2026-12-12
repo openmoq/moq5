@@ -7,40 +7,35 @@
 
 /* -- ops: publish push / ingest / status / capacity ---------------------------------------------------- */
 
-/* Assign a pushed track's source-announce identity: the longest announce for the
- * pushed namespace, but ONLY when it is owned by the pushing binding itself. An
- * unannounced push — or one whose longest announce belongs to a different binding
- * — has no announce source (UINT32_MAX) and is not coupled to any announce
- * withdrawal, while a publisher that both announced and pushed is still purged. */
+/* Open a pushed track's source. Its announce identity is the longest announce
+ * for the pushed namespace, but ONLY when it is owned by the pushing binding
+ * itself. An unannounced push — or one whose longest announce belongs to a
+ * different binding — has no announce source (UINT32_MAX) and is not coupled to
+ * any announce withdrawal, while a publisher that both announced and pushed is
+ * still purged. */
 static void
-track_set_push_source(moqr_core_t *c, r_track_t *t, moqr_ns_t ns, uint32_t bslot,
-                      uint32_t bgen)
+track_open_push_source(moqr_core_t *c, r_track_t *t, moqr_ns_t ns,
+                       uint32_t bslot, uint32_t bgen)
 {
     if (c->cluster_enabled) {
         uint32_t node = cluster_longest_node(c, ns);
         for (uint32_t ri = 0; ri < c->max_cluster_routes; ri++) {
             const r_cluster_route_t *r = &c->cluster_routes[ri];
             if (r->used && r->node == node && r->binding == bslot && r->binding_gen == bgen) {
-                track_src_set(c, t, node);
-                t->src_ann_binding = bslot;
-                t->src_ann_binding_gen = bgen;
+                (void)track_src_open(c, t, R_TRACK_SOURCE_PUSH, bslot, bgen, node);
                 t->cluster_route_lifetime = r->lifetime;
                 t->cluster_origin = cluster_path(c, ri)[0];
                 return;
             }
         }
+        (void)track_src_open(c, t, R_TRACK_SOURCE_PUSH, bslot, bgen, UINT32_MAX);
         return;
     }
     uint32_t node = trie_longest_announce(c, ns);
-    if (node != UINT32_MAX && c->nodes[node].ann_binding == bslot &&
-        c->nodes[node].ann_binding_gen == bgen) {
-        track_src_set(c, t, node);
-        t->src_ann_binding = bslot;
-        t->src_ann_binding_gen = bgen;
-        cluster_pin_track(c, t);
-    } else {
-        track_src_set(c, t, UINT32_MAX);
-    }
+    bool own = node != UINT32_MAX && c->nodes[node].ann_binding == bslot &&
+               c->nodes[node].ann_binding_gen == bgen;
+    (void)track_src_open(c, t, R_TRACK_SOURCE_PUSH, bslot, bgen,
+                         own ? node : UINT32_MAX);
 }
 
 
@@ -55,13 +50,9 @@ rendezvous_publish(moqr_core_t *c, uint32_t tslot, uint32_t bslot,
         return MOQR_ERR_WOULD_BLOCK;
     }
     t->state = R_TRACK_ACTIVE;
-    t->source_kind = R_TRACK_SOURCE_PUSH;
     t->metadata_managed = b->metadata_managed;
     t->track_gen++;
-    t->has_upstream_binding = true;
-    t->up_binding = bslot;
-    t->up_binding_gen = b->gen;
-    track_set_push_source(c, t, ns, bslot, b->gen);
+    track_open_push_source(c, t, ns, bslot, b->gen);
     moqr_intent_t *acc = intent_push(c, MOQR_INTENT_ACCEPT_PUBLISH);
     acc->binding_cookie = b->cookie;
     acc->cookie = cookie;
@@ -144,9 +135,11 @@ moqr_core_publish_open(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
                             b->correlation_id != c->bindings[sub->binding].correlation_id));
                 }
             }
+            const r_src_t *src = (t->gen & 1u) != 0 ? track_src_lead(c, t) : NULL;
+            if (src == NULL && (t->gen & 1u) != 0) src = track_src_provenance(c, t);
             if ((t->gen & 1u) != 0 && t->hash == hash &&
                 key_view_eq(&t->key, ns, name) &&
-                ((t->up_binding == bslot && t->up_binding_gen == b->gen) ||
+                ((src != NULL && src->binding == bslot && src->binding_gen == b->gen) ||
                  held_eligible)) { tslot = ti; break; }
         }
     }
@@ -231,13 +224,9 @@ moqr_core_publish_open(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
             t->track_gen = source_gen;
         }
         t->state = R_TRACK_ACTIVE;
-        t->source_kind = R_TRACK_SOURCE_PUSH;
         t->metadata_managed = b->metadata_managed;
         t->track_gen++;
-        t->has_upstream_binding = true;
-        t->up_binding = bslot;
-        t->up_binding_gen = b->gen;
-        track_set_push_source(c, t, ns, bslot, b->gen);
+        track_open_push_source(c, t, ns, bslot, b->gen);
         moqr_intent_t *it = intent_push(c, MOQR_INTENT_ACCEPT_PUBLISH);
         it->binding_cookie = b->cookie;
         it->cookie = cookie;
@@ -253,13 +242,9 @@ moqr_core_publish_open(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
     }
     r_track_t *t = &c->tracks[tslot];
     t->state = R_TRACK_ACTIVE;
-    t->source_kind = R_TRACK_SOURCE_PUSH;
     t->metadata_managed = b->metadata_managed;
     t->track_gen = 1;
-    t->has_upstream_binding = true;
-    t->up_binding = bslot;
-    t->up_binding_gen = b->gen;
-    track_set_push_source(c, t, ns, bslot, b->gen);
+    track_open_push_source(c, t, ns, bslot, b->gen);
     moqr_intent_t *it = intent_push(c, MOQR_INTENT_ACCEPT_PUBLISH);
     it->binding_cookie = b->cookie;
     it->cookie = cookie;

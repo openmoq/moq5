@@ -73,11 +73,11 @@ moqr_core_poll_intents(moqr_core_t *c, moqr_intent_t *out, size_t cap)
  * A trie node is only an index: it owns its part bytes, nothing else does. A
  * node is reclaimable when it is a leaf, carries no announce, and no unpolled
  * NS_FOUND / NS_GONE intent borrows its part bytes (intent views stay valid
- * until the consumer polls them). A track's src_ann_node does not pin: only
- * force-withdraw reads it, and only on a node that still carries an announce,
- * which is never reclaimed; a freed node clears the identity of any track that
- * named it. Namespace subscriptions hold their own prefix copy and never
- * reference nodes.
+ * until the consumer polls them). A track source record's ann_node does not
+ * pin: only force-withdraw reads it, and only on a node that still carries an
+ * announce, which is never reclaimed; a freed node clears the identity of any
+ * record that named it. Namespace subscriptions hold their own prefix copy and
+ * never reference nodes.
  *
  * Freed slots are compacted (the last node moves into the hole and every
  * index referring to it is rewritten), keeping the node array dense for every

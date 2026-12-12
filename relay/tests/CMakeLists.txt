@@ -56,6 +56,13 @@ target_include_directories(test_relay_track_index PRIVATE
 target_link_libraries(test_relay_track_index PRIVATE moq::core)
 moqr_test_warnings(test_relay_track_index)
 
+add_executable(test_relay_sources test_relay_sources.c ${MOQR_CORE_SOURCES})
+target_compile_definitions(test_relay_sources PRIVATE MOQ_RELAY_CORE_STATIC)
+target_include_directories(test_relay_sources PRIVATE
+    ${MOQR_TEST_CORE_DIR} ${MOQ_RELAY_INCLUDE_DIR})
+target_link_libraries(test_relay_sources PRIVATE moq::core)
+moqr_test_warnings(test_relay_sources)
+
 add_executable(test_relay_wire_codes test_relay_wire_codes.c
     ${MOQR_TEST_CORE_DIR}/wire_codes.c
     ${MOQR_TEST_CORE_DIR}/capacity.c
@@ -88,6 +95,7 @@ add_test(NAME relay_bind_layout COMMAND test_relay_bind_layout)
 endif()
 
 add_test(NAME relay_track_index COMMAND test_relay_track_index)
+add_test(NAME relay_sources COMMAND test_relay_sources)
 add_test(NAME relay_wire_codes COMMAND test_relay_wire_codes)
 add_test(NAME relay_ready_set COMMAND test_relay_ready_set)
 add_test(NAME relay_scaffold COMMAND test_relay_scaffold)
@@ -101,8 +109,8 @@ add_test(NAME relay_capacity COMMAND test_relay_capacity)
 add_test(NAME relay_track_reclaim COMMAND test_relay_track_reclaim)
 set_tests_properties(relay_scaffold relay_log relay_control relay_scenario
     relay_fetch relay_forcewithdraw relay_upstreamcancel relay_capacity
-    relay_track_reclaim relay_track_index relay_wire_codes relay_ready_set
-    PROPERTIES LABELS "relay")
+    relay_track_reclaim relay_track_index relay_sources relay_wire_codes
+    relay_ready_set PROPERTIES LABELS "relay")
 set_tests_properties(relay_scenario PROPERTIES TIMEOUT 120
     LABELS "relay;scenario")
 

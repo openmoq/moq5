@@ -1,6 +1,7 @@
 #include "relay_internal.h"
 #include "delivery_internal.h"
 #include "namespace_internal.h"
+#include "tracks_internal.h"
 
 /* -- route dump (read-only introspection) -------------------------------------------------------
  *
@@ -354,9 +355,10 @@ moqr_core_route_dump_json(const moqr_core_t *c, char *buf, size_t cap,
         rd_json_bytes(&w, nm.data, (uint32_t)nm.len);
         rd_addf(&w, ",\"state\":\"%s\",\"upstream_binding\":",
                 track_state_name(tr->state));
-        if (tr->has_upstream_binding) {
+        const r_src_t *src = track_src_lead(c, tr);
+        if (src != NULL) {
             rd_addf(&w, "%llu",
-                    (unsigned long long)rd_binding_cookie(c, tr->up_binding));
+                    (unsigned long long)rd_binding_cookie(c, src->binding));
         } else {
             rd_addf(&w, "null");
         }
@@ -503,9 +505,10 @@ moqr_core_route_dump_text(const moqr_core_t *c, char *buf, size_t cap,
         moq_bytes_t nm = key_name(&tr->key);
         rd_text_bytes(&w, nm.data, (uint32_t)nm.len);
         rd_addf(&w, "\" state=%s upstream_binding=", track_state_name(tr->state));
-        if (tr->has_upstream_binding) {
+        const r_src_t *src = track_src_lead(c, tr);
+        if (src != NULL) {
             rd_addf(&w, "%llu\n",
-                    (unsigned long long)rd_binding_cookie(c, tr->up_binding));
+                    (unsigned long long)rd_binding_cookie(c, src->binding));
         } else {
             rd_addf(&w, "-\n");
         }
