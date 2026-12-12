@@ -470,7 +470,11 @@ typedef struct moq_media_track_cfg {
      * timeline track and a byte-identical catalog + wire to today. The
      * generated track is published with its own MOQT track and is NOT a media
      * track: apps never write to it (write() rejects its handle). One timeline
-     * per opted-in track in v1; multi-track 'depends' is a future extension. */
+     * per opted-in track in v1; multi-track 'depends' is a future extension.
+     * The timeline is best effort under memory pressure: a record that cannot
+     * be stored because an allocation fails is left out, while its media
+     * Object is still sent, and moq_media_sender_complete() does not wait for
+     * the missing record. */
     bool        emit_sap_timeline;
     /* History depth for the generated timeline: the independent object at each
      * timeline group boundary carries all retained records over the last N
@@ -495,10 +499,18 @@ typedef struct moq_media_track_cfg {
      * [mediaTime, [group,object], wallclock] describing this track's published
      * groups. The service records ONE record per media group, at
      * the group-start object (Location (group, 0)): mediaTime is that object's
-     * presentation time in ms, and wallclock is the emit time in ms for a live
-     * track or 0 for a non-live/VOD track. Per-object records are a future
-     * extension. The generated track is service-owned: apps never write to it
-     * (write() rejects its handle), and it is removed with its media track.
+     * presentation time in ms, floored. For a live track, wallclock is the time
+     * that object's content entered the encoder, in ms since the Unix epoch
+     * (MSF-02 7.1.1, 11.6): its capture_time_us when has_capture_time is set,
+     * otherwise the service's wall clock (CLOCK_REALTIME) when write() accepted
+     * the object, which is no earlier than the true instant; 0 when the wall
+     * clock cannot be read. For a non-live/VOD track wallclock is 0. Per-object
+     * records are a future extension. Like the SAP timeline, it is best effort
+     * under memory pressure: a record that cannot be stored because an
+     * allocation fails is left out, its media Object is still sent, and
+     * completion does not wait for it. The generated track is service-owned:
+     * apps never write to it (write() rejects its handle), and it is removed
+     * with its media track.
      * Default false => no timeline track and a byte-identical catalog + wire.
      *
      * APPENDED AFTER the V3 trackDuration fields: keep new cfg fields at the end
@@ -829,10 +841,19 @@ typedef struct moq_media_send_object {
      *     2.3.1.1), wall-clock microseconds since the Unix epoch;
      * The value is capture_time_us when has_capture_time is true (emitted
      * verbatim, no clamp/scale); otherwise it falls back to
-     * presentation_time_us. presentation_time_us also drives the generated
-     * SAP/media timelines. These fields are RAW/LOC-only -- for CMAF the
-     * object's timing and properties live in the passed-through `properties`
-     * block and these are ignored. moq_media_sender_write() rejects, with
+     * presentation_time_us. Only RAW/LOC objects carry these fields as a LOC
+     * timestamp: a CMAF or LOCMAF object's own timing and properties live in
+     * its chunk and its passed-through `properties` block. The generated
+     * timelines read them for every packaging, as given (the service never
+     * derives them from the samples): presentation_time_us is a SAP timeline
+     * record's time, rounded to milliseconds (CMSF-01 3.6.1: the earliest
+     * presentation timestamp of the Object's samples), and a media timeline
+     * record's mediaTime, floored (MSF-02 7.1.1: the presentation timestamp
+     * of the Object's first sample); capture_time_us, when has_capture_time
+     * is set, is a live media timeline record's wallclock (see
+     * moq_media_track_cfg_t.emit_media_timeline). A CMAF or LOCMAF caller
+     * that enables either timeline sets them to match its chunks.
+     * moq_media_sender_write() rejects, with
      * MOQ_ERR_INVAL (synchronously, without taking payload ownership), a
      * RAW/LOC timestamp above what the session's draft can encode
      * (moq_loc_value_max_for_version): MOQ_QUIC_VARINT_MAX on draft 16 and

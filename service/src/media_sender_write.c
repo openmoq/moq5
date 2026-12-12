@@ -763,12 +763,14 @@ void sender_drain(moq_media_sender_t *s, uint64_t now_us)
 
         /* Generated MSF §7 media timeline: record one explicit entry per media
          * group, at the group-start Object (oid == 0), at its real wire Location.
-         * mediaTime is the object's presentation time (ms); wallclock is the emit
-         * time (ms) for a live track, 0 once the track is non-live/VOD. */
+         * mediaTime is the object's presentation time (ms); wallclock is the
+         * encoder-entry time write() recorded (ms since the Unix epoch) for a
+         * live track, 0 once the track is non-live/VOD. now_us is the facade's
+         * clock, which need not be a wall clock, so it is never used here. */
         if (t->media_timeline && !t->media_timeline->auth_failed && oid == 0)
             mt_history_append(s, t->media_timeline, e->group_seq, oid,
                               e->pts_us / 1000u,
-                              t->is_live ? now_us / 1000u : 0u);
+                              t->is_live ? e->wallclock_ms : 0u);
 
         s->preq_bytes -= e->bytes;
         preq_entry_release(s, e);     /* decrefs the entry's refs */
@@ -941,6 +943,21 @@ static sender_budget_t sender_budget(struct timespec origin, uint64_t dur_sec,
     if (rs > 0 || rn >= SENDER_SLICE_NS) return SENDER_BUDGET_AT_LEAST_SLICE;
     *rem_ns = rn;
     return SENDER_BUDGET_UNDER_SLICE;
+}
+
+
+/* The wall clock, in milliseconds since the Unix epoch (MSF-02 11.6), or 0
+ * when it cannot be read or is not representable: 0 is a media timeline
+ * record's wallclock when the time is not known (MSF-02 7.1.1). The service
+ * tier may read the wall clock; the core never does. */
+static uint64_t sender_wallclock_ms(void)
+{
+    struct timespec ts;
+    if (SENDER_CLOCK_REALTIME(&ts) != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0 ||
+        ts.tv_nsec >= SENDER_NS_PER_S ||
+        (uint64_t)ts.tv_sec > (UINT64_MAX - 999u) / 1000u)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
 
@@ -1147,6 +1164,14 @@ moq_result_t sender_admit_locked(moq_media_sender_t *s,
     e->pts_us = a->pts_us;
     e->has_capture_time = a->has_capture_time;
     e->capture_time_us = a->capture_time_us;
+    /* The media timeline records a group's wallclock as the time its content
+     * entered the encoder (MSF-02 7.1.1). The caller's capture time is that
+     * instant when it gives one; otherwise the wall clock now, as the encoded
+     * object is handed over, is the nearest the service can observe (no
+     * earlier than the true instant). */
+    if (opened && track->media_timeline && track->is_live)
+        e->wallclock_ms = a->has_capture_time ? a->capture_time_us / 1000u
+                                              : sender_wallclock_ms();
     e->bytes = need;
     e->wire_block = a->wire_block;       /* ownership transfers */
     e->wire_bound = a->wire_bound;

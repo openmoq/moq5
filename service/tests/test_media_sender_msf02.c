@@ -9,8 +9,9 @@
  *     other root field on every delta (5.3), SAP timeline records keyed "L"
  *     (8.2), the 5.2.4.1 required fields and the 11.2.1 naming rule refused
  *     at add_track, a generated timeline published only with the track its
- *     "depends" names (5.2.15), and the track supplement record taken from
- *     the track configuration;
+ *     "depends" names (5.2.15), the track supplement record taken from the
+ *     track configuration, and a media timeline record's wallclock as Unix
+ *     time in milliseconds (7.1.1, 11.6) whatever clock drives the session;
  *   - the cfg reader: an old or partial struct_size is MSF-01, an unknown
  *     revision fails creation.
  *
@@ -33,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int failures = 0;
 
@@ -56,6 +58,8 @@ void moq_media_sender_test_pump(moq_media_sender_t *s,
                                 moq_session_t *session, uint64_t now_us);
 moq_media_track_t *moq_media_sender_test_timeline_track(
     const moq_media_track_t *track, bool media_timeline);
+void moq_media_sender_test_set_clock_hook(int (*fn)(struct timespec *, void *),
+                                          void *ctx);
 
 #define STAMP_A 1700000000123ull
 #define STAMP_B 1700000000456ull
@@ -517,9 +521,10 @@ typedef struct {
     moq_subscription_t  sub_v, sub_sap;
     int                 sub_ok;
     int                 sap_n;
-    uint8_t             sap[256];   /* the first timeline payload */
-    size_t              sap_len;
+    uint8_t             sap[256];   /* the first timeline payload, or with */
+    size_t              sap_len;    /* keep_last the latest one */
     bool                sap_truncated;
+    bool                keep_last;
 } sapx_t;
 
 static void sapx_collect(sapx_t *x, uint64_t now)
@@ -537,7 +542,7 @@ static void sapx_collect(sapx_t *x, uint64_t now)
         } else if (ev.kind == MOQ_EVENT_OBJECT_RECEIVED) {
             const moq_object_received_event_t *o = &ev.u.object_received;
             if (o->sub._opaque == x->sub_sap._opaque && o->payload &&
-                x->sap_n++ == 0) {
+                (x->sap_n++ == 0 || x->keep_last)) {
                 size_t len = moq_rcbuf_len(o->payload);
                 x->sap_truncated = len > sizeof(x->sap);
                 x->sap_len = x->sap_truncated ? sizeof(x->sap) : len;
@@ -660,6 +665,127 @@ static void sap_key_case(moq_msf_revision_t rev)
     while (moq_session_poll_events(moq_simpair_server(x.sp), &ev, 1) == 1)
         moq_event_cleanup(&ev);
     moq_simpair_destroy(x.sp);
+}
+
+/* -- r02_media_timeline_wallclock -------------------------------------- *
+ * A media timeline record's third item is "the wallclock time at which the
+ * content ... entered the encoder", in milliseconds since the Unix epoch
+ * (MSF-02 7.1.1, 11.6). The session clock here starts near zero, as a
+ * monotonic clock does, and must not leak into the record. A group whose first
+ * object carries a capture time is stamped with it; one without is stamped
+ * with the sender's wall clock (pinned through the test rail) when write()
+ * took the object. Driven through the production hook over a SimPair, with a
+ * real subscriber on the media track and on its timeline. */
+#define WALL_S   UINT64_C(1765530000)
+#define WALL_NS  456789012L
+#define WALL_MS  (WALL_S * 1000u + 456u)
+#define CAPTURE_US UINT64_C(1765529999000123)
+
+static int pinned_wall(struct timespec *ts, void *ctx)
+{
+    (void)ctx;
+    ts->tv_sec = (time_t)WALL_S;
+    ts->tv_nsec = WALL_NS;
+    return 0;
+}
+
+static moq_result_t mt_write(sapx_t *x, moq_media_track_t *v, uint64_t pts_us,
+                             bool capture, uint64_t capture_us)
+{
+    uint8_t d[16];
+    memset(d, 0x33, sizeof(d));
+    moq_rcbuf_t *b = NULL;
+    if (moq_rcbuf_create(moq_alloc_default(), d, sizeof(d), &b) != MOQ_OK)
+        return MOQ_ERR_NOMEM;
+    moq_media_send_object_t o;
+    memset(&o, 0, sizeof(o));
+    o.struct_size = sizeof(o);
+    o.payload = b;
+    o.is_sync = true;
+    o.starts_group = true;
+    o.presentation_time_us = pts_us;
+    o.has_capture_time = capture;
+    o.capture_time_us = capture_us;
+    moq_result_t rc = moq_media_sender_write(x->s, v, &o);
+    if (rc != MOQ_OK) moq_rcbuf_decref(b);
+    return rc;
+}
+
+static void test_r02_media_timeline_wallclock(void)
+{
+    int before = failures;
+    sapx_t x;
+    memset(&x, 0, sizeof(x));
+    x.keep_last = true;
+    moq_simpair_cfg_t sc = MOQ_SIMPAIR_CFG_INIT;
+    sc.alloc = moq_alloc_default();
+    sc.seed = 42;
+    sc.initial_now_us = 1000;
+    sc.client_send_request_capacity = true;
+    sc.client_initial_request_capacity = 32;
+    sc.server_send_request_capacity = true;
+    sc.server_initial_request_capacity = 32;
+    sc.version = MOQ_VERSION_DRAFT_18;
+    sc.max_events = 256;
+    MOQ_TEST_CHECK_EQ_INT((int)moq_simpair_create(&sc, &x.sp), (int)MOQ_OK);
+    if (!x.sp) return;
+    moq_simpair_start(x.sp);
+    (void)moq_simpair_run_until_quiescent(x.sp, 64, NULL);
+    moq_event_t ev;
+    while (moq_session_poll_events(moq_simpair_client(x.sp), &ev, 1) == 1)
+        moq_event_cleanup(&ev);
+    while (moq_session_poll_events(moq_simpair_server(x.sp), &ev, 1) == 1)
+        moq_event_cleanup(&ev);
+
+    x.s = fx_sender_rev(MOQ_MSF_REVISION_02);
+    moq_media_track_t *v = NULL;
+    if (x.s) {
+        moq_media_track_cfg_t tc;
+        video_cfg(&tc, "v");
+        tc.timescale = 1000000;
+        tc.is_live = true;
+        tc.emit_media_timeline = true;
+        v = add_ok(x.s, &tc);
+    }
+    if (x.s && v) {
+        for (int c = 0; c < 16 && !moq_media_sender_is_ready(x.s); c++)
+            sapx_drive(&x);
+        MOQ_TEST_CHECK(moq_media_sender_is_ready(x.s));
+        MOQ_TEST_CHECK(sapx_subscribe(&x, "v", &x.sub_v));
+        MOQ_TEST_CHECK(sapx_subscribe(&x, "v.timeline", &x.sub_sap));
+        moq_media_sender_test_set_clock_hook(pinned_wall, NULL);
+        MOQ_TEST_CHECK_EQ_INT((int)mt_write(&x, v, 0, true, CAPTURE_US), (int)MOQ_OK);
+        MOQ_TEST_CHECK_EQ_INT((int)mt_write(&x, v, 2002000, false, 0), (int)MOQ_OK);
+        moq_media_sender_test_set_clock_hook(NULL, NULL);
+        moq_msf_media_timeline_record_t recs[4];
+        size_t n = 0;
+        for (int d = 0; d < 32 && n < 2; d++) {
+            sapx_drive(&x);
+            n = 0;
+            if (x.sap_n > 0 && !x.sap_truncated &&
+                moq_msf_media_timeline_decode((moq_bytes_t){ x.sap, x.sap_len },
+                                              recs, 4, &n) != MOQ_OK)
+                n = 0;
+        }
+        MOQ_TEST_CHECK(!x.sap_truncated);
+        MOQ_TEST_CHECK_EQ_SIZE(n, 2);
+        if (n == 2) {
+            MOQ_TEST_CHECK_EQ_U64(recs[0].media_time_ms, 0);
+            MOQ_TEST_CHECK_EQ_U64(recs[0].object, 0);
+            MOQ_TEST_CHECK_EQ_U64(recs[0].wallclock_ms, CAPTURE_US / 1000u);
+            MOQ_TEST_CHECK_EQ_U64(recs[1].media_time_ms, 2002);
+            MOQ_TEST_CHECK_EQ_U64(recs[1].group, recs[0].group + 1);
+            MOQ_TEST_CHECK_EQ_U64(recs[1].object, 0);
+            MOQ_TEST_CHECK_EQ_U64(recs[1].wallclock_ms, WALL_MS);
+        }
+    }
+    if (x.s) moq_media_sender_test_free(x.s);
+    while (moq_session_poll_events(moq_simpair_client(x.sp), &ev, 1) == 1)
+        moq_event_cleanup(&ev);
+    while (moq_session_poll_events(moq_simpair_server(x.sp), &ev, 1) == 1)
+        moq_event_cleanup(&ev);
+    moq_simpair_destroy(x.sp);
+    if (failures == before) printf("PASS: msf02.r02_media_timeline_wallclock\n");
 }
 
 static void test_r02_sap_key(void)
@@ -1289,6 +1415,7 @@ int main(void)
     test_r02_catalog();
     test_r02_delta_generated_at();
     test_r02_sap_key();
+    test_r02_media_timeline_wallclock();
     test_r02_required_fields();
     test_r02_track_naming();
     test_r02_timeline_follows_media();

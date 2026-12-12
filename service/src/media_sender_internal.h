@@ -469,6 +469,10 @@ typedef struct sender_preq_entry {
     uint64_t           pts_us;              /* presentation time; LOC ts fallback */
     bool               has_capture_time;    /* legacy LOC-01 capture presence */
     uint64_t           capture_time_us;     /* legacy UNIX microseconds */
+    /* Wall-clock ms since the Unix epoch at which a group-opening Object of
+     * a live track with a media timeline entered the encoder (the timeline
+     * record's third item); 0 when unknown or not recorded. */
+    uint64_t           wallclock_ms;
     size_t             bytes;
     /* App-declared SAP type for the generated timeline (when the track has one).
      * Recorded at emit time so the timeline record carries the real Location. */

@@ -5602,7 +5602,7 @@ int main(int argc, char **argv)
             MOQ_TEST_CHECK_EQ_U64(recs[0].media_time_ms, 0);
             MOQ_TEST_CHECK_EQ_U64(recs[0].group, 0);
             MOQ_TEST_CHECK_EQ_U64(recs[0].object, 0);
-            MOQ_TEST_CHECK(recs[0].wallclock_ms != 0);   /* live => emit time */
+            MOQ_TEST_CHECK(recs[0].wallclock_ms != 0);   /* live => wall clock */
         }
 
         /* group 2's Object 0 accumulates all three records, in order. */
