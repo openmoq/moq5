@@ -819,7 +819,10 @@ typedef struct moqr_discovery {
     uint32_t           struct_size;       /* written: the size filled in     */
     uint64_t           cookie;            /* the track subscription          */
     moqr_track_t       track;
-    uint64_t           track_gen;         /* the source generation offered   */
+    /* The source set offered: the generation of the source that opened the
+     * track's current set of live sources. Sources joining or leaving the
+     * set keep it; a new set after none takes a new one. */
+    uint64_t           track_gen;
     moqr_ns_t          ns;                /* views ns_parts                  */
     moq_bytes_t        ns_parts[32];
     moq_bytes_t        name;
@@ -854,10 +857,10 @@ MOQR_CORE_API moqr_result_t moqr_core_next_discovery(moqr_core_t *core,
                                        moqr_discovery_t *out,
                                        size_t out_size);
 
-/* The outcome of an offered match, for that source generation only (a new
- * PUBLISH from the source is a new generation, §3.6.3). OFFERED: a PUBLISH was
- * sent. SKIPPED: PUBLISH_SKIPPED was sent, never followed by a PUBLISH for
- * that generation. DECLINED: not authorized; nothing sent, offered again
+/* The outcome of an offered match, for that source set only (a new PUBLISH
+ * from the source after it ended opens a new set, §3.6.3). OFFERED: a PUBLISH
+ * was sent. SKIPPED: PUBLISH_SKIPPED was sent, never followed by a PUBLISH for
+ * that set. DECLINED: not authorized; nothing sent, offered again
  * after a token update. SUPPRESSED (set by the core): a SUBSCRIBE this binding
  * held for the track was resolved by its PUBLISH instead (§7.6). */
 #define MOQR_DISCOVERY_OFFERED    1u
@@ -867,8 +870,8 @@ MOQR_CORE_API moqr_result_t moqr_core_next_discovery(moqr_core_t *core,
 /* PENDING: its authorization was deferred; it is not returned again until
  * the verdict is reported -- ALLOWED (returned once more, `authorized` set)
  * or DECLINED. An outcome reported for an older input_gen, or for a source
- * generation that is no longer the track's, is MOQR_ERR_STALE_HANDLE and
- * changes nothing. */
+ * set that is no longer the track's, is MOQR_ERR_STALE_HANDLE and changes
+ * nothing. */
 #define MOQR_DISCOVERY_PENDING    5u
 #define MOQR_DISCOVERY_ALLOWED    6u
 MOQR_CORE_API moqr_result_t moqr_core_discovery_done(moqr_core_t *core,
@@ -1083,11 +1086,14 @@ MOQR_CORE_API moqr_result_t moqr_core_delivery_note_emitted(moqr_core_t *core,
                                               uint32_t emitted, uint64_t now_us);
 
 /*
- * The track a live subscription is attached to: its handle plus the current
- * track generation (valid for gen-guarded calls until the track's identity
- * next changes). STALE_HANDLE once the subscription is retired. Lets a
- * consumer that only holds the subscription — a shard manager's pump-sub —
- * reach the track-level upstream primitives (upstream_cancel, source_done).
+ * The track a live subscription is attached to: its handle plus the track's
+ * generation -- its leading source's (the longest-namespace established
+ * source, else the longest unanswered one), valid for gen-guarded calls
+ * until that source ends, or, while it has no live source, the newest
+ * generation, valid until a source opens. STALE_HANDLE once the subscription
+ * is retired. Lets a consumer that
+ * only holds the subscription — a shard manager's pump-sub — reach the
+ * track-level upstream primitives (upstream_cancel, source_done).
  */
 MOQR_CORE_API moqr_result_t moqr_core_sub_track(moqr_core_t *core, moqr_sub_t sub,
                                   moqr_track_t *track, uint64_t *track_gen);
@@ -1120,8 +1126,9 @@ MOQR_CORE_API moqr_result_t moqr_core_track_metadata_managed(
  * mutating core call. The parts are written into the caller's `parts`
  * array (`parts_cap` entries) and `ns` is set to view them; MOQR_ERR_CAPACITY
  * when the namespace has more parts than fit (nothing written). The
- * generation guard matches moqr_core_sub_track: MOQR_ERR_STALE_HANDLE for a
- * retired track or a stale `track_gen`. Pure -- no mutation, no intents --
+ * generation guard accepts that of any of the track's live sources, or,
+ * while it has none, its newest generation (so moqr_core_sub_track's):
+ * MOQR_ERR_STALE_HANDLE for a retired track or any other `track_gen`. Pure -- no mutation, no intents --
  * so a consumer holding only a subscription (through moqr_core_sub_track)
  * can name the track to the retained-log fetch path.
  */

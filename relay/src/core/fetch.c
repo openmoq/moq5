@@ -567,7 +567,10 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
         f->report_pending = true;
         f->adm_end_group = eff_g;
         f->adm_end_object = eff_whole ? UINT64_MAX : eff_o;
-        f->retrieval_track_gen = t->track_gen;
+        const r_src_t *lead = track_src_lead(c, t);
+        f->retrieval_src = lead != NULL && lead->state == R_SRC_ESTABLISHED;
+        f->retrieval_track_gen = f->retrieval_src ? lead->source_gen
+                                                  : t->track_gen;
     }
     if (evicted_prefix) {
         /* Skip the evicted prefix: serve from the oldest retained group, led by
@@ -593,7 +596,7 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
 
     if (retrieval != NULL) {
         retrieval->track = track_handle(c, tslot);
-        retrieval->track_gen = t->track_gen;
+        retrieval->track_gen = f->retrieval_track_gen;
         retrieval->start_group = req_sg;
         retrieval->start_object = req_so;
         retrieval->end_group = eff_g;
@@ -673,7 +676,9 @@ moqr_core_internal_retrieve_view(moqr_core_t *c, moqr_fetch_t owner,
     }
     const r_track_t *t = &c->tracks[f->track];
     if ((t->gen & 1u) == 0 || t->gen != f->track_gen_slot ||
-        t->track_gen != f->retrieval_track_gen) {
+        (f->retrieval_src
+             ? track_src_find(c, t, f->retrieval_track_gen) == NULL
+             : t->track_gen != f->retrieval_track_gen)) {
         return MOQR_ERR_STALE_HANDLE;
     }
     if (loc_cmp(start_group, start_object, end_group, end_object) > 0 ||
@@ -1213,7 +1218,7 @@ moqr_core_internal_fetch_track(const moqr_core_t *c, moqr_fetch_t fh,
         return MOQR_ERR_STALE_HANDLE;
     }
     *track = track_handle(c, f->track);
-    *track_gen = t->track_gen;
+    *track_gen = track_src_gen(c, t);
     return MOQR_OK;
 }
 

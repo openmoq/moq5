@@ -13,8 +13,11 @@
  * own generation; a refusal, a loss or an end acts on that source alone
  * while another keeps the track, and the last one's reaches the
  * subscribers; a release, a force-withdraw and a malformed track end every
- * source. An upstream answered after its subscribers left lingers out.
- * Every core destroys leak-free.
+ * source. A source set keeps the generation of the source that opened it for
+ * what was offered; a subscription, a FETCH and a retrieval name the track by
+ * its leading source; the generation-guarded queries take any live source's;
+ * and an upstream answered after its subscribers left lingers out. Every core
+ * destroys leak-free.
  */
 
 #include "relay_internal.h"
@@ -1122,6 +1125,238 @@ test_warm_rejoin_unanswered(void)
 }
 
 
+/* -- Several sources: what consumers name the track by ------------------------ */
+
+/* The source set keeps the generation of the source that opened it: what a
+ * track subscription was offered stays offered when another source joins. */
+static int
+test_offer_survives_a_second_source(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    MOQ_TEST_CHECK_EQ_U64(w.t->src_epoch, w.gl);
+    moqr_binding_t tb;
+    MOQ_TEST_CHECK(moqr_core_binding_open(w.c, 7, &tb) == MOQR_OK);
+    moq_bytes_t nsb[3];
+    moqr_tracks_req_t tr;
+    moqr_tracks_req_init_sized(&tr, sizeof(tr));
+    tr.prefix = NS(nsb, "a", NULL, NULL);
+    tr.cookie = 41;
+    MOQ_TEST_CHECK(moqr_core_tracks_subscribe(w.c, tb, &tr) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                   MOQR_OK);
+    drain_all(w.c);
+    moqr_discovery_t d;
+    memset(&d, 0, sizeof(d));
+    MOQ_TEST_CHECK(moqr_core_next_discovery(w.c, tb, &d, sizeof(d)) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_track_eq(d.track, w.th) && d.track_gen == w.gl);
+    MOQ_TEST_CHECK(moqr_core_discovery_done(w.c, tb, 41, d.track, d.track_gen,
+                                            d.input_gen,
+                                            MOQR_DISCOVERY_OFFERED) == MOQR_OK);
+    /* The second source's answer, and a third source joining after the
+     * offer, neither move the set's generation nor make the track an
+     * unoffered match again. */
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_next_discovery(w.c, tb, &d, sizeof(d)) == MOQR_DONE);
+    uint32_t s2 = moq_handle_slot(w.p2._opaque);
+    MOQ_TEST_CHECK(track_src_add(w.c, w.t, R_TRACK_SOURCE_PULL, R_SRC_PENDING,
+                                 s2, w.c->bindings[s2].gen,
+                                 trie_walk(w.c, NS(nsb, "a", "b", NULL))) !=
+                   UINT32_MAX);
+    uint64_t g3 = w.t->track_gen;
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, g3, 90, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(w.t->src_epoch, w.gl);
+    MOQ_TEST_CHECK(moqr_core_next_discovery(w.c, tb, &d, sizeof(d)) == MOQR_DONE);
+    MOQ_TEST_CHECK(moqr_core_upstream_lost(w.c, w.th, g3) == MOQR_OK);
+    /* Nor does the opener leaving while the other stays. */
+    MOQ_TEST_CHECK(moqr_core_upstream_lost(w.c, w.th, w.gl) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(w.t->src_epoch, w.gl);
+    MOQ_TEST_CHECK(moqr_core_discovery_done(w.c, tb, 41, w.th, w.gl, d.input_gen,
+                                            MOQR_DISCOVERY_OFFERED) == MOQR_OK);
+    /* With no live source left, the set is gone. */
+    MOQ_TEST_CHECK(moqr_core_upstream_lost(w.c, w.th, w.gs) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_discovery_done(w.c, tb, 41, w.th, w.gl, d.input_gen,
+                                            MOQR_DISCOVERY_OFFERED) ==
+                   MOQR_ERR_STALE_HANDLE);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("offer_survives_a_second_source");
+    return failures;
+}
+
+/* A subscription names its track by the leading source's generation, and
+ * the generation-guarded queries accept any live source's. */
+static int
+test_track_named_by_leading_source(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    moqr_track_t tr;
+    uint64_t g = 0;
+    MOQ_TEST_CHECK(moqr_core_sub_track(w.c, w.sub, &tr, &g) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(g, w.gl);   /* nothing answered: the longest */
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_sub_track(w.c, w.sub, &tr, &g) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(g, w.gs);   /* the one established */
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_sub_track(w.c, w.sub, &tr, &g) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(g, w.gl);   /* the longest established */
+    moq_bytes_t parts[4];
+    moqr_ns_t ns = { NULL, 0 };
+    moq_bytes_t name = { NULL, 0 };
+    bool has = false;
+    uint64_t lg = 0, lo = 0;
+    for (int i = 0; i < 2; i++) {
+        uint64_t gen = i == 0 ? w.gl : w.gs;
+        MOQ_TEST_CHECK(moqr_core_track_key(w.c, w.th, gen, parts, 4, &ns,
+                                           &name) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_track_largest(w.c, w.th, gen, &has, &lg,
+                                               &lo) == MOQR_OK);
+    }
+    MOQ_TEST_CHECK(ns.count == 2 && name.len == 1);
+    MOQ_TEST_CHECK(moqr_core_track_key(w.c, w.th, w.gs + 1, parts, 4, &ns,
+                                       &name) == MOQR_ERR_STALE_HANDLE);
+    /* A dropped source's generation no longer guards the track, the
+     * newest one (gs) included. */
+    MOQ_TEST_CHECK(moqr_core_upstream_lost(w.c, w.th, w.gl) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_track_largest(w.c, w.th, w.gl, &has, &lg, &lo) ==
+                   MOQR_ERR_STALE_HANDLE);
+    MOQ_TEST_CHECK(moqr_core_sub_track(w.c, w.sub, &tr, &g) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(g, w.gs);
+    failures += two_close(&w);
+    /* Again with the newest source dropped while the older one stays. */
+    failures += two_open(&w);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_lost(w.c, w.th, w.gs) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(w.t->track_gen, w.gs);   /* still the newest issued */
+    MOQ_TEST_CHECK(moqr_core_track_largest(w.c, w.th, w.gs, &has, &lg, &lo) ==
+                   MOQR_ERR_STALE_HANDLE);
+    MOQ_TEST_CHECK(moqr_core_track_key(w.c, w.th, w.gl, parts, 4, &ns,
+                                       &name) == MOQR_OK);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("track_named_by_leading_source");
+    return failures;
+}
+
+/* A retrieval is admitted for the leading source, whose upstream answers
+ * it, and stays valid exactly while that source is live. */
+static int
+test_retrieval_follows_its_source(void)
+{
+    int failures = 0;
+    for (int leader_ends = 0; leader_ends < 2; leader_ends++) {
+        two_t w;
+        failures += two_open(&w);
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0,
+                                             0) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0,
+                                             0) == MOQR_OK);
+        drain_all(w.c);
+        MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_OK);
+        moq_bytes_t nsb[3];
+        moqr_fetch_req_t rq;
+        moqr_fetch_req_init(&rq);
+        rq.ns = NS(nsb, "a", "b", NULL);
+        rq.name = B("x");
+        rq.start_group = 0;
+        rq.end_group = 2;
+        rq.cookie = 51;
+        moqr_fetch_t owner;
+        moqr_core_retrieve_plan_t plan;
+        memset(&plan, 0, sizeof(plan));
+        MOQ_TEST_CHECK(moqr_core_internal_retrieve_open(w.c, w.sb, &rq, 1,
+                                                        &owner, &plan) == MOQR_OK);
+        MOQ_TEST_CHECK(plan.wire.admit == MOQR_FETCH_ACCEPT);
+        MOQ_TEST_CHECK_EQ_U64(plan.track_gen, w.gl);
+        moqr_track_t ft;
+        uint64_t fg = 0;
+        MOQ_TEST_CHECK(moqr_core_internal_fetch_track(w.c, owner, &ft, &fg) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK_EQ_U64(fg, w.gl);
+        moqr_result_t rc = leader_ends
+            ? moqr_core_upstream_lost(w.c, w.th, w.gl)
+            : moqr_core_upstream_lost(w.c, w.th, w.gs);
+        MOQ_TEST_CHECK(rc == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_internal_retrieve_view(w.c, owner, 0, 0, 0, 0) ==
+                       (leader_ends ? MOQR_ERR_STALE_HANDLE : MOQR_OK));
+        (void)moqr_core_fetch_close(w.c, owner);
+        failures += two_close(&w);
+    }
+    MOQ_TEST_PASS("retrieval_follows_its_source");
+    return failures;
+}
+
+/* A retrieval admitted while the track's only source is still unanswered --
+ * a FETCH beside a WARM rejoin -- keeps serving the retained objects when
+ * that upstream refuses: it was admitted against the track's generation,
+ * not a source. */
+static int
+test_retrieval_survives_refused_rejoin(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_core_t *c = mkcore(&a, 4, 16);
+    MOQ_TEST_CHECK(c != NULL);
+    moqr_binding_t pb, sb;
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &pb) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 9, &sb) == MOQR_OK);
+    moq_bytes_t nsb[3];
+    moqr_intent_t its[8];
+    MOQ_TEST_CHECK(moqr_core_announce(c, pb, NS(nsb, "r", NULL, NULL)) ==
+                   MOQR_OK);
+    moqr_subscribe_req_t rq;
+    moqr_subscribe_req_init(&rq);
+    rq.ns = NS(nsb, "r", NULL, NULL);
+    rq.name = B("t");
+    rq.cookie = 71;
+    moqr_sub_t sub;
+    MOQ_TEST_CHECK(moqr_core_subscribe(c, sb, &rq, &sub) == MOQR_OK);
+    memset(its, 0, sizeof(its));
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 1);
+    moqr_track_t th = its[0].track;
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(c, th, its[0].track_gen, 5, false, 0,
+                                         0) == MOQR_OK);
+    MOQ_TEST_CHECK(ing(c, &a, th, 0, 0) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 10) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_tick(c, 10 + 1000) == MOQR_OK);
+    drain_all(c);
+    rq.cookie = 72;
+    MOQ_TEST_CHECK(moqr_core_subscribe(c, sb, &rq, &sub) == MOQR_OK);   /* rejoin */
+    memset(its, 0, sizeof(its));
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 2);
+    uint64_t g = its[1].track_gen;
+    moqr_fetch_req_t fq;
+    moqr_fetch_req_init(&fq);
+    fq.ns = NS(nsb, "r", NULL, NULL);
+    fq.name = B("t");
+    fq.end_group = 1;
+    fq.cookie = 73;
+    moqr_fetch_t owner;
+    moqr_core_retrieve_plan_t plan;
+    memset(&plan, 0, sizeof(plan));
+    MOQ_TEST_CHECK(moqr_core_internal_retrieve_open(c, sb, &fq, 20, &owner,
+                                                    &plan) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(plan.track_gen, g);
+    MOQ_TEST_CHECK(moqr_core_upstream_error(c, th, g, 0x10, 21) == MOQR_OK);
+    drain_all(c);
+    MOQ_TEST_CHECK(moqr_core_internal_retrieve_view(c, owner, 0, 0, 0, 0) ==
+                   MOQR_OK);
+    (void)moqr_core_fetch_close(c, owner);
+    moqr_core_destroy(c);
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    MOQ_TEST_PASS("retrieval_survives_refused_rejoin");
+    return failures;
+}
+
 /* An upstream that answers OK after its last subscriber left is released by
  * the linger once the track is ACTIVE, not held with nobody reading it. */
 static int
@@ -1186,6 +1421,10 @@ main(void)
     failures += test_binding_close_takes_all_its_sources();
     failures += test_loss_then_refusal_ends_subscriber();
     failures += test_warm_rejoin_unanswered();
+    failures += test_offer_survives_a_second_source();
+    failures += test_track_named_by_leading_source();
+    failures += test_retrieval_follows_its_source();
+    failures += test_retrieval_survives_refused_rejoin();
     failures += test_late_ok_lingers();
     if (failures != 0) {
         fprintf(stderr, "%d failure(s)\n", failures);

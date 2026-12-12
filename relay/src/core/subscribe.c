@@ -745,7 +745,7 @@ moqr_core_sub_track(moqr_core_t *c, moqr_sub_t sh, moqr_track_t *track,
     }
     *track = track_handle(c, s->track);
     if (track_gen != NULL) {
-        *track_gen = c->tracks[s->track].track_gen;
+        *track_gen = track_src_gen(c, &c->tracks[s->track]);
     }
     return MOQR_OK;
 }
@@ -807,7 +807,7 @@ moqr_core_track_key(const moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
     }
     uint32_t tslot = 0;
     const r_track_t *t = track_resolve((moqr_core_t *)(void *)c, th, &tslot);
-    if (t == NULL || t->track_gen != track_gen) {
+    if (t == NULL || !track_gen_current(c, t, track_gen)) {
         return MOQR_ERR_STALE_HANDLE;
     }
     uint32_t count = key_part_count(&t->key);
@@ -835,7 +835,7 @@ moqr_core_track_largest(const moqr_core_t *c, moqr_track_t th,
     }
     uint32_t tslot = 0;
     const r_track_t *t = track_resolve((moqr_core_t *)(void *)c, th, &tslot);
-    if (t == NULL || t->track_gen != track_gen) {
+    if (t == NULL || !track_gen_current(c, t, track_gen)) {
         return MOQR_ERR_STALE_HANDLE;
     }
     *has_largest = t->has_largest;

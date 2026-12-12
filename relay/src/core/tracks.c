@@ -321,6 +321,7 @@ track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
     if (i == R_SRC_NIL) {
         return UINT32_MAX;
     }
+    bool opens_set = track_src_lead(c, t) == NULL;
     r_src_t *r = &c->srcs[i];
     c->src_free = r->next;
     memset(r, 0, sizeof(*r));
@@ -328,6 +329,9 @@ track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
     r->kind = kind;
     r->state = state;
     r->source_gen = ++t->track_gen;
+    if (opens_set) {
+        t->src_epoch = r->source_gen;
+    }
     r->binding = binding;
     r->binding_gen = binding_gen;
     r->ann_node = ann_node;
@@ -499,6 +503,26 @@ track_src_provenance(const moqr_core_t *c, const r_track_t *t)
         return NULL;
     }
     return &c->srcs[t->src_head];
+}
+
+
+/* The generation a track's consumers name it by: its leading source's, or,
+ * without a live source, the newest. */
+uint64_t
+track_src_gen(const moqr_core_t *c, const r_track_t *t)
+{
+    const r_src_t *r = track_src_lead(c, t);
+    return r != NULL ? r->source_gen : t->track_gen;
+}
+
+
+/* Whether `gen` still guards the track: that of any live source, or,
+ * while it has none, the newest generation. */
+bool
+track_gen_current(const moqr_core_t *c, const r_track_t *t, uint64_t gen)
+{
+    return track_src_find(c, t, gen) != NULL ||
+           (track_src_lead(c, t) == NULL && t->track_gen == gen);
 }
 
 

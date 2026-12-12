@@ -30,7 +30,10 @@ typedef struct moqr_core_retrieve_plan {
     /* The admission decision and the FETCH_OK fields, exactly as
      * moqr_core_fetch_open reports them. */
     moqr_fetch_plan_t wire;
-    /* ACCEPT: the admitted track and its source generation. */
+    /* ACCEPT: the admitted track and the generation it was admitted
+     * against: its leading established source's -- the source whose
+     * upstream answers the retrieval, valid while that source is live --
+     * or, with none, the track's newest generation, valid while it holds. */
     moqr_track_t track;
     uint64_t     track_gen;
     /* ACCEPT: the resolved range, both ends inclusive; an end_object of
@@ -76,8 +79,8 @@ MOQR_CORE_API moqr_result_t moqr_core_internal_retrieve_open_cluster(
  * whatever the previous view had peeked (its pin and its reported run) and
  * nothing else: the admission and its slot stay. MOQR_ERR_INVAL for a view
  * outside the admitted range or an inverted one; MOQR_ERR_STALE_HANDLE when
- * the owner is not live, is not a retrieval owner, or its track is no longer
- * the generation it was admitted against.
+ * the owner is not live, is not a retrieval owner, or what it was admitted
+ * against has gone (see moqr_core_retrieve_plan_t.track_gen).
  */
 MOQR_CORE_API moqr_result_t moqr_core_internal_retrieve_view(
     moqr_core_t *core, moqr_fetch_t owner, uint64_t start_group,
@@ -85,10 +88,10 @@ MOQR_CORE_API moqr_result_t moqr_core_internal_retrieve_view(
 
 /*
  * The track an open FETCH (moqr_core_fetch_open) or retrieval owner reads,
- * and that track's current source generation, so the runtime can state the
- * track's properties in the answer. MOQR_ERR_STALE_HANDLE when the fetch is
- * not live or its track is no longer the one it was opened on. Pure: no
- * mutation, no intents.
+ * and that track's generation as moqr_core_sub_track gives it (its leading
+ * source's), so the runtime can state the track's properties in the answer.
+ * MOQR_ERR_STALE_HANDLE when the fetch is not live or its track is no longer
+ * the one it was opened on. Pure: no mutation, no intents.
  */
 MOQR_CORE_API moqr_result_t moqr_core_internal_fetch_track(
     const moqr_core_t *core, moqr_fetch_t fetch, moqr_track_t *track,

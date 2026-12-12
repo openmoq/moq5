@@ -108,6 +108,7 @@ typedef struct r_track_baseline {
     r_track_state_t state;
     uint32_t        src_head;
     uint64_t        track_gen;
+    uint64_t        src_epoch;
     bool            has_largest;
     uint64_t        largest_group;
     uint64_t        largest_object;

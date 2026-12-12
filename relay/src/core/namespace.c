@@ -2040,7 +2040,7 @@ moqr_core_next_discovery(moqr_core_t *c, moqr_binding_t bh, moqr_discovery_t *ou
             }
             const r_offer_t *o = offer_at(c, i, k);
             bool current = o->track_slot_gen == t->gen &&
-                           o->track_gen == t->track_gen;
+                           o->track_gen == t->src_epoch;
             if (o->state != 0 && current &&
                 o->state != MOQR_DISCOVERY_ALLOWED) {
                 continue;
@@ -2062,7 +2062,7 @@ moqr_core_next_discovery(moqr_core_t *c, moqr_binding_t bh, moqr_discovery_t *ou
             out->struct_size = (uint32_t)n;
             out->cookie = ts->cookie;
             out->track = track_handle(c, k);
-            out->track_gen = t->track_gen;
+            out->track_gen = t->src_epoch;
             for (uint32_t p = 0; p < count; p++) {
                 out->ns_parts[p] = parts[p];
             }
@@ -2109,13 +2109,13 @@ moqr_core_discovery_done(moqr_core_t *c, moqr_binding_t bh, uint64_t cookie,
     uint32_t slot = tsub_find(c, bslot, b->gen, cookie);
     uint32_t tslot = 0;
     r_track_t *t = track_resolve(c, th, &tslot);
-    if (slot == UINT32_MAX || t == NULL || t->track_gen != track_gen ||
-        c->tsubs[slot].input_gen != input_gen) {
+    if (slot == UINT32_MAX || t == NULL || track_src_lead(c, t) == NULL ||
+        t->src_epoch != track_gen || c->tsubs[slot].input_gen != input_gen) {
         return MOQR_ERR_STALE_HANDLE;
     }
     r_offer_t *o = offer_at(c, slot, tslot);
     o->track_slot_gen = t->gen;
-    o->track_gen = t->track_gen;
+    o->track_gen = t->src_epoch;
     o->state = (uint8_t)outcome;
     if (outcome == MOQR_DISCOVERY_ALLOWED) {
         b->discovery_dirty = true;   /* offer it on the next pull */
@@ -2124,7 +2124,7 @@ moqr_core_discovery_done(moqr_core_t *c, moqr_binding_t bh, uint64_t cookie,
 }
 
 
-/* Mark `tslot`'s current source as already served to every track
+/* Mark `tslot`'s current source set as already served to every track
  * subscription of `bslot`: a SUBSCRIBE held there was resolved by it. */
 void
 discovery_suppress(moqr_core_t *c, uint32_t bslot, uint32_t bgen, uint32_t tslot)
@@ -2135,7 +2135,7 @@ discovery_suppress(moqr_core_t *c, uint32_t bslot, uint32_t bgen, uint32_t tslot
         if (ts->used && ts->binding == bslot && ts->binding_gen == bgen) {
             r_offer_t *o = offer_at(c, i, tslot);
             o->track_slot_gen = t->gen;
-            o->track_gen = t->track_gen;
+            o->track_gen = t->src_epoch;
             o->state = MOQR_DISCOVERY_SUPPRESSED;
         }
     }

@@ -217,6 +217,10 @@ typedef struct r_track {
      * and releasing the track's last source takes one more (a release by an
      * upstream refusal does not). */
     uint64_t        track_gen;
+    /* The generation of the source that opened the current source set --
+     * the first live source after none. Sources joining or leaving the set
+     * keep it, so what was offered for the set stays offered. */
+    uint64_t        src_epoch;
     uint64_t        cluster_route_lifetime;
     uint64_t        cluster_origin;
     uint64_t        cluster_requester_hop, cluster_requester_correlation;
@@ -377,9 +381,9 @@ typedef struct r_tsub {
 } r_tsub_t;
 
 
-/* What one track subscription was offered for one track source generation.
+/* What one track subscription was offered for one source set of a track.
  * Valid only while track_slot_gen and track_gen still name the track's
- * current identity and source; otherwise nothing was offered. */
+ * current identity and its set (src_epoch); otherwise nothing was offered. */
 typedef struct r_offer {
     uint32_t track_slot_gen;
     uint8_t  state;        /* MOQR_DISCOVERY_* */
@@ -607,7 +611,12 @@ typedef struct r_fetch {
      * they do not serve and never fail on the retention horizon. */
     bool         retrieval_owner;
     uint64_t     adm_end_group, adm_end_object;
-    uint64_t     retrieval_track_gen; /* the source generation admitted    */
+    /* What a retrieval was admitted against: the track's leading
+     * established source (retrieval_src), whose upstream answers it, else
+     * the track's newest generation. It stays valid while that source is
+     * live, or, admitted without one, while that generation holds. */
+    uint64_t     retrieval_track_gen;
+    bool         retrieval_src;
 } r_fetch_t;
 
 

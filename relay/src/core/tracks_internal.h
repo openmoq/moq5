@@ -66,6 +66,12 @@ track_src_unsubscribe(moqr_core_t *c, uint32_t slot, const r_src_t *r);
 r_src_t *
 track_src_provenance(const moqr_core_t *c, const r_track_t *t);
 
+uint64_t
+track_src_gen(const moqr_core_t *c, const r_track_t *t);
+
+bool
+track_gen_current(const moqr_core_t *c, const r_track_t *t, uint64_t gen);
+
 r_track_source_t
 track_src_kind(const moqr_core_t *c, const r_track_t *t);
 
