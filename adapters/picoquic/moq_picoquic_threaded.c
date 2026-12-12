@@ -77,11 +77,13 @@ static void mark_activity(moq_pq_threaded_t *t)
 {
     pthread_mutex_lock(&t->mutex);
     t->activity_pending = true;
+    t->activity_gen++;
     pthread_cond_broadcast(&t->cond);
     pthread_mutex_unlock(&t->mutex);
     if (t->group) {
         pthread_mutex_lock(&t->group->mutex);
         t->group->activity_pending = true;
+        t->group->activity_gen++;
         pthread_cond_broadcast(&t->group->cond);
         pthread_mutex_unlock(&t->group->mutex);
     }
@@ -2068,6 +2070,9 @@ moq_result_t moq_pq_threaded_stop(moq_pq_threaded_t *t)
     }
 
     if (t->stopped) {
+        /* Another stop owns the teardown: return once it has joined. */
+        while (!t->stop_done)
+            pthread_cond_wait(&t->cond, &t->mutex);
         bool was_fatal = t->fatal;
         pthread_mutex_unlock(&t->mutex);
         return was_fatal ? MOQ_ERR_CLOSED : MOQ_OK;
@@ -2174,6 +2179,8 @@ moq_result_t moq_pq_threaded_stop(moq_pq_threaded_t *t)
 
     pthread_mutex_lock(&t->mutex);
     bool was_fatal = t->fatal;
+    t->stop_done = true;
+    pthread_cond_broadcast(&t->cond);
     pthread_mutex_unlock(&t->mutex);
 
     return was_fatal ? MOQ_ERR_CLOSED : MOQ_OK;
@@ -2544,6 +2551,7 @@ moq_result_t moq_pq_threaded_wait(moq_pq_threaded_t *t,
         pthread_mutex_unlock(&t->mutex);
         return MOQ_DONE;
     }
+    const uint64_t gen = t->activity_gen;
 
     struct timespec deadline = {0};
     bool has_deadline = (timeout_us != UINT64_MAX);
@@ -2561,7 +2569,7 @@ moq_result_t moq_pq_threaded_wait(moq_pq_threaded_t *t,
     }
 
     bool wait_failed = false;
-    while (!t->activity_pending && !t->stopped &&
+    while (!t->activity_pending && t->activity_gen == gen && !t->stopped &&
            !t->fatal && !t->pump_exit) {
         int wrc = has_deadline
             ? pthread_cond_timedwait(&t->cond, &t->mutex, &deadline)
@@ -2575,7 +2583,9 @@ moq_result_t moq_pq_threaded_wait(moq_pq_threaded_t *t,
     moq_result_t result;
     if (t->stopped || t->fatal || t->pump_exit) {
         result = MOQ_ERR_CLOSED;
-    } else if (t->activity_pending) {
+    } else if (t->activity_pending || t->activity_gen != gen) {
+        /* Another waiter may have consumed the flag: the generation still
+         * shows the activity this wait was blocked for. */
         t->activity_pending = false;
         result = MOQ_OK;
     } else if (wait_failed) {

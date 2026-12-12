@@ -1231,6 +1231,9 @@ moq_result_t pq_lane_group_stop(struct pq_lane_group *g)
     }
     pthread_mutex_lock(&gf->mutex);
     if (gf->stopped) {
+        /* Another stop owns the teardown: return once it has joined. */
+        while (!gf->stop_done)
+            pthread_cond_wait(&gf->cond, &gf->mutex);
         pthread_mutex_unlock(&gf->mutex);
         return pq_lane_group_is_fatal(g) ? MOQ_ERR_CLOSED : MOQ_OK;
     }
@@ -1254,6 +1257,10 @@ moq_result_t pq_lane_group_stop(struct pq_lane_group *g)
         pq_inbox_discard(&g->lanes[i].inbox);
         pq_inbox_discard(&g->lanes[i].detect);
     }
+    pthread_mutex_lock(&gf->mutex);
+    gf->stop_done = true;
+    pthread_cond_broadcast(&gf->cond);
+    pthread_mutex_unlock(&gf->mutex);
     return pq_lane_group_is_fatal(g) ? MOQ_ERR_CLOSED : MOQ_OK;
 }
 

@@ -759,6 +759,28 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
                 PROPERTIES TIMEOUT 30)
         endforeach()
 
+        # wait() and stop() with more than one caller: one activity mark
+        # releases every blocked wait, and a concurrent stop waits for the
+        # teardown. Compiles the managed source itself (its condition waits
+        # counted) over a bare facade: no socket or thread is started.
+        add_executable(test_pico_wt_managed_stop_wait
+            tests/test_pico_wt_managed_stop_wait.c)
+        target_compile_definitions(test_pico_wt_managed_stop_wait PRIVATE
+            MOQ_BUILDING)
+        target_link_libraries(test_pico_wt_managed_stop_wait PRIVATE
+            moq::adapter-pico-wt moq::adapter-picoquic Threads::Threads)
+        set_target_properties(test_pico_wt_managed_stop_wait PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED ON)
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+            target_compile_options(test_pico_wt_managed_stop_wait PRIVATE
+                -Wall -Wextra -Wpedantic
+                $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+        endif()
+        add_test(NAME pico_wt_managed_stop_wait
+            COMMAND test_pico_wt_managed_stop_wait)
+        set_tests_properties(pico_wt_managed_stop_wait PROPERTIES
+            TIMEOUT 60 LABELS "pico_wt;managed")
+
         # Actual managed startup with typed provider-thread replacements.
         # Real pthreads exercise ownership; no socket is opened. Provider
         # configuration and cleanup still use the selected implementation.

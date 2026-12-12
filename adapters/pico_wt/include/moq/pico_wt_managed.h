@@ -297,8 +297,9 @@ MOQ_API moq_result_t moq_pico_wt_managed_create(
     const moq_pico_wt_managed_cfg_t *cfg, moq_pico_wt_managed_t **out);
 
 /*
- * Stop and join the network thread. Idempotent. MUST NOT be called
- * from on_pump/on_activity (returns MOQ_ERR_WRONG_STATE). If a QUIC
+ * Stop and join the network thread. Idempotent, also across threads: a
+ * call that finds another stop in progress waits for it to finish. MUST NOT
+ * be called from on_pump/on_activity (returns MOQ_ERR_WRONG_STATE). If a QUIC
  * connection is still open, stop() asks the network thread to send a
  * best-effort QUIC CONNECTION_CLOSE with application code 0 and gives the
  * packet loop a bounded flush window before joining. This is a transport-level
@@ -375,7 +376,7 @@ MOQ_API moq_result_t moq_pico_wt_managed_wake(moq_pico_wt_managed_t *m);
  * Block until activity or timeout. MOQ_OK if on_pump ran, MOQ_DONE on
  * timeout, MOQ_ERR_CLOSED once terminal (stopped, fatal, clean-closed,
  * or pump-exit). timeout_us==0 is a non-blocking check; UINT64_MAX
- * waits indefinitely.
+ * waits indefinitely. Activity returns every wait blocked at the time.
  */
 MOQ_API moq_result_t moq_pico_wt_managed_wait(moq_pico_wt_managed_t *m,
                                               uint64_t timeout_us);

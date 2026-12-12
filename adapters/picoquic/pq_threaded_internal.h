@@ -208,6 +208,11 @@ struct moq_pq_threaded {
     bool                setup_reached;  /* client: session hit ESTABLISHED */
     moq_version_t       negotiated;     /* 0 until the version is known */
     bool                activity_pending;
+    /* Advanced with every activity mark (mutex): a wait that is blocked
+     * returns once it moves, so one mark releases every waiter, while
+     * activity_pending keeps a mark that no wait was blocked for. */
+    uint64_t            activity_gen;
+    bool                stop_done;      /* stop()'s teardown finished (mutex) */
     bool                wake_pending;
     /* Wakes and picoquic's wake pipe (mutex; see pq_wake_sched.h). */
     pq_wake_sched_t     sched;

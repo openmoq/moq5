@@ -1034,6 +1034,24 @@ if(MOQ_BUILD_TESTS AND MOQ_BUILD_PQ_THREADED)
     add_test(NAME threaded_quiet_receive COMMAND test_threaded_quiet_receive)
     set_tests_properties(threaded_quiet_receive PROPERTIES TIMEOUT 30)
 
+    # wait() and stop() with more than one caller: one activity mark releases
+    # every blocked wait, and a concurrent stop waits for the teardown. The
+    # test compiles the facade source itself (its condition waits counted),
+    # so it links the attach adapter only, not a second facade copy.
+    add_executable(test_threaded_stop_wait tests/test_threaded_stop_wait.c)
+    target_link_libraries(test_threaded_stop_wait PRIVATE
+        moq::adapter-picoquic Threads::Threads)
+    target_include_directories(test_threaded_stop_wait PRIVATE
+        "${MOQ_PICOQUIC_SOURCE_DIR}/picoquic")
+    set_target_properties(test_threaded_stop_wait PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(test_threaded_stop_wait PRIVATE
+            -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+    endif()
+    add_test(NAME threaded_stop_wait COMMAND test_threaded_stop_wait)
+    set_tests_properties(threaded_stop_wait PROPERTIES TIMEOUT 60)
+
     # Terminal retention until the application acknowledges, for every
     # terminal cause, plus the per-connection user slot (test-internals for
     # the service-failure seam).

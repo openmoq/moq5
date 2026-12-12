@@ -224,6 +224,11 @@ struct moq_pico_wt_managed {
                                          * pass publishes tx_drained only if
                                          * none arrived since it began */
     bool               activity_pending;
+    /* Advanced with every activity mark (mutex): a wait that is blocked
+     * returns once it moves, so one mark releases every waiter, while
+     * activity_pending keeps a mark that no wait was blocked for. */
+    uint64_t           activity_gen;
+    bool               stop_done;       /* stop()'s teardown finished (mutex) */
     bool               wake_pending;
     int                wake_in_flight;
     pthread_t          network_thread_id;
@@ -416,6 +421,7 @@ static void mark_activity(moq_pico_wt_managed_t *m)
 {
     pthread_mutex_lock(&m->mutex);
     m->activity_pending = true;
+    m->activity_gen++;
     pthread_cond_broadcast(&m->cond);
     pthread_mutex_unlock(&m->mutex);
     if (m->on_activity)
@@ -1836,6 +1842,9 @@ moq_result_t moq_pico_wt_managed_stop(moq_pico_wt_managed_t *m)
         return MOQ_ERR_WRONG_STATE;
     }
     if (m->stopped) {
+        /* Another stop owns the teardown: return once it has joined. */
+        while (!m->stop_done)
+            pthread_cond_wait(&m->cond, &m->mutex);
         bool was_fatal = m->fatal;
         pthread_mutex_unlock(&m->mutex);
         return was_fatal ? MOQ_ERR_CLOSED : MOQ_OK;
@@ -1869,6 +1878,8 @@ moq_result_t moq_pico_wt_managed_stop(moq_pico_wt_managed_t *m)
 
     pthread_mutex_lock(&m->mutex);
     bool was_fatal = m->fatal;
+    m->stop_done = true;
+    pthread_cond_broadcast(&m->cond);
     pthread_mutex_unlock(&m->mutex);
     return was_fatal ? MOQ_ERR_CLOSED : MOQ_OK;
 }
@@ -2058,6 +2069,7 @@ moq_result_t moq_pico_wt_managed_wait(moq_pico_wt_managed_t *m,
         pthread_mutex_unlock(&m->mutex);
         return MOQ_DONE;
     }
+    const uint64_t gen = m->activity_gen;
 
     struct timespec deadline = {0};
     bool has_deadline = (timeout_us != UINT64_MAX);
@@ -2075,7 +2087,7 @@ moq_result_t moq_pico_wt_managed_wait(moq_pico_wt_managed_t *m,
     }
 
     bool wait_failed = false;
-    while (!m->activity_pending && !m->stopped &&
+    while (!m->activity_pending && m->activity_gen == gen && !m->stopped &&
            !m->fatal && !m->closed && !m->pump_exit) {
         int wrc = has_deadline
             ? pthread_cond_timedwait(&m->cond, &m->mutex, &deadline)
@@ -2089,7 +2101,9 @@ moq_result_t moq_pico_wt_managed_wait(moq_pico_wt_managed_t *m,
     moq_result_t result;
     if (m->stopped || m->fatal || m->closed || m->pump_exit) {
         result = MOQ_ERR_CLOSED;
-    } else if (m->activity_pending) {
+    } else if (m->activity_pending || m->activity_gen != gen) {
+        /* Another waiter may have consumed the flag: the generation still
+         * shows the activity this wait was blocked for. */
         m->activity_pending = false;
         result = MOQ_OK;
     } else if (wait_failed) {

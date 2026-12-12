@@ -468,7 +468,9 @@ moq_result_t moq_pq_threaded_create(const moq_pq_threaded_cfg_t *cfg,
  * reachable should therefore observe a prompt clean close instead of waiting
  * for idle timeout. This is a transport-level close, not MoQ GOAWAY.
  *
- * Idempotent: second call returns MOQ_OK (or MOQ_ERR_CLOSED if fatal).
+ * Idempotent: second call returns MOQ_OK (or MOQ_ERR_CLOSED if fatal),
+ * also across threads: a call that finds another stop in progress waits
+ * for it to finish first.
  * MUST NOT be called from on_lane_pump or on_activity; returns
  * MOQ_ERR_WRONG_STATE if detected.
  *
@@ -716,7 +718,8 @@ moq_result_t moq_pq_threaded_wake(moq_pq_threaded_t *t);
  * Returns MOQ_ERR_CLOSED if stopped, fatal, or pump_exit.
  *
  * Uses a coalesced activity flag: if activity occurred before _wait,
- * returns MOQ_OK immediately.  No wakeups are lost.
+ * returns MOQ_OK immediately.  No wakeups are lost: activity returns every
+ * wait blocked at the time, not just one.
  *
  * timeout_us == 0: non-blocking check.
  * timeout_us == UINT64_MAX: indefinite wait.
