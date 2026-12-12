@@ -721,6 +721,21 @@ if(MOQ_BUILD_TESTS)
     add_test(NAME endpoint_drain_barrier COMMAND test_endpoint_drain_barrier)
     set_tests_properties(endpoint_drain_barrier PROPERTIES TIMEOUT 120)
 
+    # Concurrent moq_endpoint_stop runs one facade stop and refuses attach
+    # (a gated facade stand-in holds the first stop inside its teardown).
+    add_executable(test_endpoint_stop_concurrency
+        tests/test_endpoint_stop_concurrency.c)
+    target_link_libraries(test_endpoint_stop_concurrency PRIVATE
+        moq-service-endpoint-test-internals Threads::Threads)
+    target_include_directories(test_endpoint_stop_concurrency PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests/unit)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(test_endpoint_stop_concurrency PRIVATE -Wall -Wextra -Wpedantic
+            $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+    endif()
+    add_test(NAME endpoint_stop_concurrency COMMAND test_endpoint_stop_concurrency)
+    set_tests_properties(endpoint_stop_concurrency PROPERTIES TIMEOUT 60)
+
     add_executable(test_endpoint_negotiated_publication
         tests/test_endpoint_negotiated_publication.c)
     target_link_libraries(test_endpoint_negotiated_publication PRIVATE

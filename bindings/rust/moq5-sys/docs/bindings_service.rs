@@ -303,7 +303,7 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     #[must_use]
-    #[doc = " Waits for the managed teardown to complete (joins the network thread,\n or the wtquic-Network queue drain). Idempotent; callable while waiters are blocked\n (implies a permanent interrupt). MOQ_ERR_WRONG_STATE with live\n attachments -- destroy the attached receiver/sender first."]
+    #[doc = " Waits for the managed teardown to complete (joins the network thread,\n or the wtquic-Network queue drain). Idempotent, also across threads: a\n stop that finds another in progress waits for it to finish, and an attach\n is refused once a stop has begun. Callable while waiters are blocked\n (implies a permanent interrupt). MOQ_ERR_WRONG_STATE with live\n attachments -- destroy the attached receiver/sender first."]
     pub fn moq_endpoint_stop(ep: *mut moq_endpoint_t) -> moq_result_t;
 }
 unsafe extern "C" {

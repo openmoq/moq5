@@ -847,6 +847,18 @@ struct moq_endpoint {
     moq_endpoint_state_t pump_state;   /* refreshed by the pump cycle */
     moq_version_t        negotiated;   /* set when ESTABLISHED is observed */
     bool                 stopped;      /* stop() joined the thread */
+    /* A stop() owns the teardown (facade stop, then terminal drain): attach
+     * is refused, and another stop() waits on stop_cv for it to finish.
+     * stop_cv is initialized once the facade exists; only stop() uses it. */
+    bool                 stopping;
+    pthread_cond_t       stop_cv;
+    /* The thread running post() tasks, while it runs them: the managed
+     * context a stop joins, or the stop's own terminal drain. */
+    pthread_t            task_thread;
+    bool                 task_thread_set;
+#if defined(MOQ_MEDIA_SENDER_TESTING) || defined(MOQ_MEDIA_RECEIVER_TESTING)
+    int                  test_stop_waiters;   /* stop() calls blocked on stop_cv */
+#endif
     int                  attachments;  /* media services (none yet in v0) */
     ep_task_t *q_head, *q_tail;        /* post() FIFO */
     /* The session-wide GOAWAY's New Session URI, as a facade reported it
@@ -909,6 +921,11 @@ static void ep_drain_posted(moq_endpoint_t *ep, moq_session_t *session,
 {
     pthread_mutex_lock(&ep->mu);
     ep_task_t *stop_at = ep->q_tail;
+    const bool any = stop_at != NULL;
+    if (any) {
+        ep->task_thread = pthread_self();
+        ep->task_thread_set = true;
+    }
     pthread_mutex_unlock(&ep->mu);
     while (stop_at) {
         ep_task_t *t = ep_pop_task(ep);
@@ -920,6 +937,11 @@ static void ep_drain_posted(moq_endpoint_t *ep, moq_session_t *session,
         else
             ep->alloc.free(t, sizeof(*t), ep->alloc.ctx);
         if (last) break;
+    }
+    if (any) {
+        pthread_mutex_lock(&ep->mu);
+        ep->task_thread_set = false;
+        pthread_mutex_unlock(&ep->mu);
     }
 }
 #endif
@@ -2508,6 +2530,7 @@ moq_result_t moq_endpoint_connect(const moq_endpoint_cfg_t *cfg,
         return crc;
     }
 
+    pthread_cond_init(&ep->stop_cv, NULL);
     *out = ep;
     return MOQ_OK;
 #endif /* any facade available */
@@ -2524,7 +2547,7 @@ moq_result_t moq_endpoint_attach_hook(moq_endpoint_t *ep,
         kind < 0 || kind >= MOQ_ENDPOINT_HOOK_KIND_COUNT)
         return MOQ_ERR_INVAL;
     pthread_mutex_lock(&ep->mu);
-    if (ep->stopped || ep->hook_ops[kind].pump) {
+    if (ep->stopped || ep->stopping || ep->hook_ops[kind].pump) {
         pthread_mutex_unlock(&ep->mu);
         return MOQ_ERR_WRONG_STATE;
     }
@@ -2641,24 +2664,63 @@ moq_result_t moq_endpoint_stop(moq_endpoint_t *ep)
 {
     if (!ep) return MOQ_ERR_INVAL;
 
+    /* One caller runs the facade stop and the terminal drain; a concurrent
+     * one waits for both and then returns as an already stopped endpoint
+     * does. A post() task runs on the managed context that a stop joins (or
+     * in the terminal drain), so it never waits: it is refused while the
+     * endpoint runs, and is told stopped once it is. */
     pthread_mutex_lock(&ep->mu);
-    int attachments = ep->attachments;
-    bool already = ep->stopped;
+    for (;;) {
+        if (ep->attachments > 0) {
+            pthread_mutex_unlock(&ep->mu);
+            return MOQ_ERR_WRONG_STATE;
+        }
+        if (ep->task_thread_set &&
+            pthread_equal(ep->task_thread, pthread_self())) {
+            bool stopped = ep->stopped;
+            pthread_mutex_unlock(&ep->mu);
+            return stopped ? MOQ_OK : MOQ_ERR_WRONG_STATE;
+        }
+        if (!ep->stopping) break;
+#if defined(MOQ_MEDIA_SENDER_TESTING) || defined(MOQ_MEDIA_RECEIVER_TESTING)
+        ep->test_stop_waiters++;
+#endif
+        pthread_cond_wait(&ep->stop_cv, &ep->mu);
+#if defined(MOQ_MEDIA_SENDER_TESTING) || defined(MOQ_MEDIA_RECEIVER_TESTING)
+        ep->test_stop_waiters--;
+#endif
+    }
+    if (ep->stopped) {                                /* idempotent */
+        pthread_mutex_unlock(&ep->mu);
+        return MOQ_OK;
+    }
+    ep->stopping = true;
     pthread_mutex_unlock(&ep->mu);
-    if (attachments > 0) return MOQ_ERR_WRONG_STATE;
-    if (already) return MOQ_OK;                       /* idempotent */
 
     moq_result_t rc = ep_facade_stop(ep);
-    if (rc == MOQ_ERR_WRONG_STATE) return rc;         /* called from on_pump */
 
     pthread_mutex_lock(&ep->mu);
+    if (rc == MOQ_ERR_WRONG_STATE) {                  /* called from on_pump */
+        ep->stopping = false;
+        pthread_cond_broadcast(&ep->stop_cv);
+        pthread_mutex_unlock(&ep->mu);
+        return rc;
+    }
     ep->stopped = true;
     atomic_store(&ep->closed, true);   /* mirror for ep->mu-free readers */
+    ep->task_thread = pthread_self();
+    ep->task_thread_set = true;
     pthread_mutex_unlock(&ep->mu);
 
     /* The managed context is quiesced: drain accepted tasks with the
      * NULL-session closed marker (exactly-once; ctx cleanup deterministic). */
     ep_drain_terminal(ep);
+
+    pthread_mutex_lock(&ep->mu);
+    ep->task_thread_set = false;
+    ep->stopping = false;
+    pthread_cond_broadcast(&ep->stop_cv);
+    pthread_mutex_unlock(&ep->mu);
     return MOQ_OK;
 }
 
@@ -2682,6 +2744,7 @@ void moq_endpoint_destroy(moq_endpoint_t *ep)
     }
     ep_facade_destroy(ep);
     ep_free_strings(ep);
+    pthread_cond_destroy(&ep->stop_cv);
     pthread_mutex_destroy(&ep->mu);
     moq_alloc_t alloc = ep->alloc;
     alloc.free(ep, sizeof(*ep), alloc.ctx);
@@ -2691,8 +2754,10 @@ moq_result_t moq_endpoint_wait(moq_endpoint_t *ep, uint64_t timeout_us)
 {
     if (!ep) return MOQ_ERR_INVAL;
     /* The latch wins over everything, including terminal states: while set,
-     * every blocking call returns immediately (§5.3), with no re-block race
-     * (set_interrupted wakes the facade, so a concurrent waiter re-checks). */
+     * every blocking call returns immediately (§5.3). set_interrupted wakes
+     * the facade; the activity of the pass that follows returns every caller
+     * blocked in the facade wait, not just one, and each re-checks the latch
+     * below. */
     if (atomic_load(&ep->interrupted)) return MOQ_ERR_INTERRUPTED;
     moq_result_t rc = ep_facade_wait(ep, timeout_us);
     if (atomic_load(&ep->interrupted)) return MOQ_ERR_INTERRUPTED;
@@ -3025,6 +3090,7 @@ moq_endpoint_t *moq_endpoint_test_make_bare_alloc(const moq_alloc_t *alloc)
     memset(ep, 0, sizeof(*ep));
     ep->alloc = *alloc;
     pthread_mutex_init(&ep->mu, NULL);
+    pthread_cond_init(&ep->stop_cv, NULL);
     atomic_init(&ep->interrupted, false);
     atomic_init(&ep->closed, false);
     ep->pump_state = MOQ_ENDPOINT_CONNECTING;
@@ -3036,6 +3102,7 @@ void moq_endpoint_test_free_bare(moq_endpoint_t *ep)
     if (!ep) return;
     /* A noted GOAWAY URI is the endpoint's, as moq_endpoint_destroy frees it. */
     if (ep->goaway_uri) ep->alloc.free(ep->goaway_uri, ep->goaway_uri_len, ep->alloc.ctx);
+    pthread_cond_destroy(&ep->stop_cv);
     pthread_mutex_destroy(&ep->mu);
     moq_alloc_t alloc = ep->alloc;
     alloc.free(ep, sizeof(*ep), alloc.ctx);
@@ -3096,6 +3163,16 @@ void moq_endpoint_test_set_stopped(moq_endpoint_t *ep)
 void moq_endpoint_test_drain_terminal(moq_endpoint_t *ep)
 {
     ep_drain_terminal(ep);
+}
+
+/* stop() calls blocked behind the stop that owns the teardown. */
+int moq_endpoint_test_stop_waiters(moq_endpoint_t *ep);
+int moq_endpoint_test_stop_waiters(moq_endpoint_t *ep)
+{
+    pthread_mutex_lock(&ep->mu);
+    int n = ep->test_stop_waiters;
+    pthread_mutex_unlock(&ep->mu);
+    return n;
 }
 
 /* Current media-service attachment count (the value stop() gates on). */

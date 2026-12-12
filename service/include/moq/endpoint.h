@@ -586,7 +586,9 @@ MOQ_API moq_result_t moq_endpoint_connect(const moq_endpoint_cfg_t *cfg,
                                           moq_endpoint_t **out);
 
 /* Waits for the managed teardown to complete (joins the network thread,
- * or the wtquic-Network queue drain). Idempotent; callable while waiters are blocked
+ * or the wtquic-Network queue drain). Idempotent, also across threads: a
+ * stop that finds another in progress waits for it to finish, and an attach
+ * is refused once a stop has begun. Callable while waiters are blocked
  * (implies a permanent interrupt). MOQ_ERR_WRONG_STATE with live
  * attachments -- destroy the attached receiver/sender first. */
 MOQ_API moq_result_t moq_endpoint_stop(moq_endpoint_t *ep);
