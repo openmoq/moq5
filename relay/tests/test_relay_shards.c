@@ -7169,7 +7169,8 @@ push_finished(moqr_shards_t *s, ca_t *a, uint16_t i, moqr_binding_t b,
  * evicts its other, unpinned WARM track instead. Once the remote subscriber
  * leaves, the demand and its pump subscription unwind, the track becomes
  * reclaimable, and evicting it leaves no stranded demand or mirror state on
- * either shard (every later step succeeds). */
+ * either shard (every later step succeeds); the requester keeps its copy as
+ * ordinary reclaimable cache. */
 static int
 test_shards_reclaim_mirror_interest(void)
 {
@@ -7188,13 +7189,13 @@ test_shards_reclaim_mirror_interest(void)
     moqr_binding_t p0 = pub_open(s, 0);
     moqr_binding_t q0 = sub_open(s, 0, 3);
 
-    /* X: WARM on the owner (shard 0), its namespace still mirrored. */
+    /* X: a remote subscriber's demand is admitted while X's push source
+     * on the owner (shard 0) is Established; that source is then lost, so
+     * the admitted reader alone holds the WARM owner track. */
     MOQ_TEST_CHECK(ann(s, 0, p0, "rcX") == MOQR_OK);
-    MOQ_TEST_CHECK(push_finished(s, &a, 0, p0, "rcX") == MOQR_OK);
+    moqr_track_t tx = MOQR_TRACK_INVALID;
+    MOQ_TEST_CHECK(pub_track_h(s, 0, p0, "rcX", &tx) == MOQR_OK);
     step_n(s, 8);
-    /* The owner withdraws; in the one-round window a remote subscriber's
-     * demand is admitted against the WARM track's retained objects. */
-    MOQ_TEST_CHECK(unann(s, 0, p0, "rcX") == MOQR_OK);
     moqr_binding_t d1 = sub_open(s, 1, 2);
     moqr_sub_t sub;
     MOQ_TEST_CHECK(do_subscribe(s, 1, d1, "rcX", 7, &sub) == MOQR_OK);
@@ -7206,6 +7207,14 @@ test_shards_reclaim_mirror_interest(void)
     moqr_core_stats_t st;
     moqr_core_get_stats(moqr_shards_core(s, 1), &st);
     MOQ_TEST_CHECK_EQ_U64(st.subs_active, 1);
+    MOQ_TEST_CHECK(pub_obj(s, &a, 0, tx, 0, 0, 0, 0x33, 8, 0, 0, 0, false,
+                           false) == MOQR_OK);
+    uint64_t source_gen = 0;
+    MOQ_TEST_CHECK(moqr_core_track_current_generation(moqr_shards_core(s, 0),
+                                                      tx, &source_gen) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_lost(moqr_shards_core(s, 0), tx,
+                                           source_gen) == MOQR_OK);
 
     /* Y: an unpinned WARM track fills the owner's table. */
     MOQ_TEST_CHECK(push_finished(s, &a, 0, p0, "rcY") == MOQR_OK);
@@ -7239,10 +7248,13 @@ test_shards_reclaim_mirror_interest(void)
     MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_pending_demand(s, 1), 0);
     MOQ_TEST_CHECK(pub_track_h(s, 0, p0, "rcW", &tw) == MOQR_OK);
     MOQ_TEST_CHECK(!shard_track_known(s, 0, q0, "rcX"));
-    /* The requester's copy of X never held a record, so it was freed the
-     * moment its demand ended; nothing is left behind on shard 1. */
+    /* The requester's copy of X is ordinary reclaimable cache, not a
+     * stranded remote demand or a live upstream. */
     moqr_core_get_stats(moqr_shards_core(s, 1), &rs);
-    MOQ_TEST_CHECK_EQ_U64(rs.tracks, 0);
+    MOQ_TEST_CHECK_EQ_U64(rs.tracks, 1);
+    MOQ_TEST_CHECK_EQ_U64(rs.tracks_reclaimable, 1);
+    MOQ_TEST_CHECK_EQ_U64(rs.subs, 0);
+    MOQ_TEST_CHECK(unann(s, 0, p0, "rcX") == MOQR_OK);
     for (int r = 0; r < 6; r++) {
         MOQ_TEST_CHECK(moqr_shards_step(s, 1000) == MOQR_OK);
     }

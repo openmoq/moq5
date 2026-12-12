@@ -431,9 +431,9 @@ test_index_lifecycle(void)
     (void)moqr_core_poll_intents(c, its, 16);
 
     /* Rejoin setup: retire k1 (arms the linger), tick the track WARM,
-     * then warm-rejoin k4 — an ACTIVE subscriber on a PENDING track (the
-     * rejoin re-enters PENDING; no ingest follows, so it stays there).
-     * force_withdraw ends it with TRACK_ENDED as it frees the track, so no
+     * then warm-rejoin k4 — a PARKED subscriber on a PENDING track (the
+     * rejoin re-enters PENDING and waits for the upstream's answer, which
+     * never comes). force_withdraw refuses it as it frees the track, so no
      * subscriber is left linked to the freed slot. */
     MOQ_TEST_CHECK(moqr_core_unsubscribe(c, k1, 25) == MOQR_OK);
     CHECK_INDEX(c, seen);
@@ -448,7 +448,7 @@ test_index_lifecycle(void)
     MOQ_TEST_CHECK(sub_resolve(c, k4, &orphan_slot) != NULL);
     MOQ_TEST_CHECK(track_resolve(c, track, &dead_tslot) != NULL);
     MOQ_TEST_CHECK(c->tracks[dead_tslot].state == R_TRACK_PENDING);
-    MOQ_TEST_CHECK(c->subs[orphan_slot].state == R_SUB_ACTIVE);
+    MOQ_TEST_CHECK(c->subs[orphan_slot].state == R_SUB_PARKED);
     MOQ_TEST_CHECK(moqr_core_force_withdraw(c, NS2(nsb, "n", "s"), 0x10,
                                             2030) == MOQR_OK);
     CHECK_INDEX(c, seen);
@@ -458,7 +458,7 @@ test_index_lifecycle(void)
     n = moqr_core_poll_intents(c, its, 16);
     bool k4_done = false;
     for (size_t i = 0; i < n; i++) {
-        k4_done = k4_done || (its[i].kind == MOQR_INTENT_SUB_DONE &&
+        k4_done = k4_done || (its[i].kind == MOQR_INTENT_REJECT_SUB &&
                               its[i].cookie == 7);
     }
     MOQ_TEST_CHECK(k4_done);
@@ -902,8 +902,9 @@ records_of(const moqr_core_t *c, uint32_t slot)
 }
 
 /* Tracks: creation at the last live generation; a re-PUBLISH of a retained
- * track whose slot cannot renew moves the new source to another slot, or is
- * refused with the retained track (cache, subscriber, handle) untouched; and
+ * track whose slot cannot renew moves the new source to another slot, taking
+ * the request held there along, or is refused with the retained track
+ * (cache, held request, handle) untouched; and
  * demand-driven reclaim never counts a track on its last generation as a
  * free slot, since releasing it retires the slot. */
 static int
@@ -937,12 +938,15 @@ test_generation_exhaustion_tracks(void)
     (void)moqr_core_poll_intents(c, its, 8);
     MOQ_TEST_CHECK(c->tracks[0].state == R_TRACK_WARM);
 
-    /* A subscriber on the retained track. */
+    /* A request held on the retained track: no publisher is announced, so
+     * it waits for one (rendezvous). */
     moqr_subscribe_req_t rq;
     moqr_subscribe_req_init(&rq);
     rq.ns = ns;
     rq.name = name;
     rq.cookie = 3;
+    rq.rendezvous = true;
+    rq.rendezvous_deadline_us = 1000000;
     moqr_sub_t sub;
     MOQ_TEST_CHECK(moqr_core_subscribe(c, pb, &rq, &sub) == MOQR_OK);
     (void)moqr_core_poll_intents(c, its, 8);
@@ -963,11 +967,13 @@ test_generation_exhaustion_tracks(void)
     MOQ_TEST_CHECK_EQ_U64(c->intern_used, intern_before);
     MOQ_TEST_CHECK_EQ_U64(c->refusals[MOQR_REFUSE_TRACKS], 1);
 
-    /* Another slot opens: the new source takes it; the old slot retires. */
+    /* Another slot opens: the new source takes it and answers the held
+     * request there; the old slot retires. */
     c->tracks[1].gen = 4u;
     MOQ_TEST_CHECK(moqr_core_publish_open(c, pb, ns, name, 9, &t2) == MOQR_OK);
     size_t n = moqr_core_poll_intents(c, its, 8);
-    MOQ_TEST_CHECK_EQ_U64(count_kind(its, n, MOQR_INTENT_SUB_DONE), 1);
+    MOQ_TEST_CHECK_EQ_U64(count_kind(its, n, MOQR_INTENT_SUB_DONE), 0);
+    MOQ_TEST_CHECK_EQ_U64(count_kind(its, n, MOQR_INTENT_ACCEPT_SUB), 1);
     MOQ_TEST_CHECK_EQ_U64(count_kind(its, n, MOQR_INTENT_ACCEPT_PUBLISH), 1);
     MOQ_TEST_CHECK(t2._opaque != 0 && t2._opaque != t1._opaque);
     MOQ_TEST_CHECK_EQ_U64(moq_handle_slot(t2._opaque), 1);
@@ -979,11 +985,16 @@ test_generation_exhaustion_tracks(void)
     uint64_t h = 0;
     MOQ_TEST_CHECK_EQ_U64(track_lookup(c, ns, name, &h), 1);
     MOQ_TEST_CHECK(ing(c, &a, t1, 1, 0) == MOQR_ERR_STALE_HANDLE);
-    MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 4) == MOQR_ERR_STALE_HANDLE);
+    moqr_track_t sub_track = MOQR_TRACK_INVALID;
+    uint64_t sub_gen = 0;
+    MOQ_TEST_CHECK(moqr_core_sub_track(c, sub, &sub_track, &sub_gen) == MOQR_OK);
+    MOQ_TEST_CHECK(sub_track._opaque == t2._opaque);
+    MOQ_TEST_CHECK_EQ_U64(track_sub_count(c, 1), 1);
     MOQ_TEST_CHECK(ing(c, &a, t2, 0, 0) == MOQR_OK);
     MOQ_TEST_CHECK_EQ_U64(records_of(c, 1), 1);
     bool seen[4];
     CHECK_INDEX(c, seen);
+    MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 4) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_core_source_done(c, t2, c->tracks[1].track_gen, done, 3) == MOQR_OK);
     (void)moqr_core_poll_intents(c, its, 8);
     moqr_core_destroy(c);

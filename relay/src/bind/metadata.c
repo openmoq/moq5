@@ -573,9 +573,9 @@ bind_meta_prepare_reply(moqr_bind_t *b, moqr_intent_t *it,
         if (moqr_core_track_metadata_managed(b->core, track, &managed) != MOQR_OK ||
             managed || moqr_core_sub_state(b->core, it->sub, &state) != MOQR_OK ||
             state != MOQR_SUB_ACTIVE) return;
-        /* Fresh PENDING demand cannot ACK. An ACTIVE sub proves admission,
-         * including a retained direct identity's WARM rejoin. Do not put this
-         * exception in generic latest lookup, which also serves pending demand. */
+        /* Fresh PENDING demand cannot ACK. An ACTIVE sub proves admission
+         * from an Established source. Do not put this exception in generic
+         * latest lookup, which also serves pending demand. */
         pin->state = MOQR_BIND_META_EMPTY;
         pin->source_generation = generation;
     }

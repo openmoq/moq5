@@ -1143,16 +1143,22 @@ test_warm_linger_and_status(void)
     n = drain(c, its, 8);
     MOQ_TEST_CHECK(n == 1 && its[0].kind == MOQR_INTENT_TRACK_STATUS_ERROR);
 
-    /* Warm rejoin: immediate accept with largest + fresh upstream intent,
-     * retained content served. */
+    /* Warm rejoin: parked behind a fresh upstream SUBSCRIBE, with nothing
+     * served before its OK; the OK accepts it with the retained Largest,
+     * and the retained content is served. */
     rq.cookie = 10;
     MOQ_TEST_CHECK(moqr_core_subscribe(c, s1, &rq, &sub) == MOQR_OK);
     n = drain(c, its, 8);
-    MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)2);
-    MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_ACCEPT_SUB &&
-                   its[0].has_largest);
-    MOQ_TEST_CHECK_EQ_U64(its[1].kind, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
+    MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)1);
+    MOQ_TEST_CHECK_EQ_U64(its[0].kind, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
     moqr_delivery_t d;
+    MOQ_TEST_CHECK(moqr_core_next_delivery(c, s1, CTRL_NOW, &d) != MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(c, track, its[0].track_gen, 6, false,
+                                         0, 0) == MOQR_OK);
+    n = drain(c, its, 8);
+    MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)1);
+    MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_ACCEPT_SUB &&
+                   its[0].has_largest && its[0].largest_group == 1);
     MOQ_TEST_CHECK(moqr_core_next_delivery(c, s1, CTRL_NOW, &d) == MOQR_OK);
     MOQ_TEST_CHECK_EQ_U64(d.rec.group_id, 1);
     MOQ_TEST_CHECK(moqr_core_delivery_done(c, s1, MOQR_DELIVERY_DELIVERED, CTRL_NOW) ==
@@ -5887,9 +5893,26 @@ test_push_source_restart_resets_retained_generation(void)
 
     MOQ_TEST_CHECK(ing(c, &a, first, 5, 0, 0, 128) == MOQR_OK);
     MOQ_TEST_CHECK(ing(c, &a, first, 6, 0, 0, 128) == MOQR_OK);
-    MOQ_TEST_CHECK(moqr_core_source_done(c, first, first_track_gen,
-                                         pd_local(MOQR_PD_TRACK_ENDED),
-                                         CTRL_NOW) == MOQR_OK);
+
+    /* A reader admitted from the first source, still draining it after
+     * that source finishes. */
+    moqr_subscribe_req_t rq;
+    moqr_subscribe_req_init(&rq);
+    rq.ns = ns;
+    rq.name = name;
+    rq.filter.type = MOQR_FILTER_ABSOLUTE_START;
+    rq.filter.start_group = 5;
+    rq.filter.start_object = 0;
+    rq.cookie = 41;
+    moqr_sub_t old_sub;
+    MOQ_TEST_CHECK(moqr_core_subscribe(c, sub, &rq, &old_sub) == MOQR_OK);
+    n = drain(c, its, 16);
+    MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)1);
+    MOQ_TEST_CHECK_EQ_U64(its[0].kind, MOQR_INTENT_ACCEPT_SUB);
+    MOQ_TEST_CHECK(moqr_sub_is_valid(old_sub));
+    MOQ_TEST_CHECK(moqr_core_source_finish(c, first, first_track_gen,
+                                           pd_local(MOQR_PD_TRACK_ENDED),
+                                           CTRL_NOW) == MOQR_OK);
     MOQ_TEST_CHECK_EQ_SIZE(drain(c, its, 16), (size_t)0);
 
     moqr_fetch_req_t fq;
@@ -5913,26 +5936,20 @@ test_push_source_restart_resets_retained_generation(void)
     MOQ_TEST_CHECK_EQ_U64(item.kind, MOQR_FETCH_ITEM_OBJECT);
     MOQ_TEST_CHECK_EQ_U64(item.rec.group_id, 5);
 
-    moqr_subscribe_req_t rq;
-    moqr_subscribe_req_init(&rq);
-    rq.ns = ns;
-    rq.name = name;
-    rq.filter.type = MOQR_FILTER_ABSOLUTE_START;
-    rq.filter.start_group = 5;
-    rq.filter.start_object = 0;
-    rq.cookie = 41;
-    moqr_sub_t old_sub;
-    MOQ_TEST_CHECK(moqr_core_subscribe(c, sub, &rq, &old_sub) == MOQR_OK);
-    n = drain(c, its, 16);
-    MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)1);
-    MOQ_TEST_CHECK_EQ_U64(its[0].kind, MOQR_INTENT_ACCEPT_SUB);
-    MOQ_TEST_CHECK(moqr_sub_is_valid(old_sub));
+    /* A request held on the retained track for a publisher: the old
+     * objects do not answer it. */
+    rq.cookie = 42;
+    rq.rendezvous = true;
+    rq.rendezvous_deadline_us = CTRL_NOW + 1000000;
+    moqr_sub_t held_sub;
+    MOQ_TEST_CHECK(moqr_core_subscribe(c, sub, &rq, &held_sub) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(drain(c, its, 16), (size_t)0);
 
     moqr_track_t second;
     MOQ_TEST_CHECK(moqr_core_publish_open(c, pub2, ns, name, 22, &second) ==
                    MOQR_OK);
     n = drain(c, its, 16);
-    int sub_done = 0, accept_publish = 0, other = 0;
+    int sub_done = 0, accept_publish = 0, accept_sub = 0, other = 0;
     uint64_t second_track_gen = 0;
     for (size_t i = 0; i < n; i++) {
         if (its[i].kind == MOQR_INTENT_SUB_DONE && its[i].cookie == 41) {
@@ -5943,12 +5960,16 @@ test_push_source_restart_resets_retained_generation(void)
                    its[i].cookie == 22) {
             accept_publish++;
             second_track_gen = its[i].track_gen;
+        } else if (its[i].kind == MOQR_INTENT_ACCEPT_SUB &&
+                   its[i].cookie == 42 && !its[i].has_largest) {
+            accept_sub++;   /* answered by the new, empty generation */
         } else {
             other++;
         }
     }
     MOQ_TEST_CHECK_EQ_INT(sub_done, 1);
     MOQ_TEST_CHECK_EQ_INT(accept_publish, 1);
+    MOQ_TEST_CHECK_EQ_INT(accept_sub, 1);
     MOQ_TEST_CHECK_EQ_INT(other, 0);
     MOQ_TEST_CHECK(second_track_gen != first_track_gen);
 
@@ -5956,6 +5977,9 @@ test_push_source_restart_resets_retained_generation(void)
                    MOQR_ERR_STALE_HANDLE);
     MOQ_TEST_CHECK(moqr_core_unsubscribe(c, old_sub, CTRL_NOW) ==
                    MOQR_ERR_STALE_HANDLE);
+    moqr_sub_state_t held_state = MOQR_SUB_PARKED;
+    MOQ_TEST_CHECK(moqr_core_sub_state(c, held_sub, &held_state) == MOQR_OK &&
+                   held_state == MOQR_SUB_ACTIVE);
     MOQ_TEST_CHECK(ing(c, &a, first, 7, 0, 0, 128) ==
                    MOQR_ERR_STALE_HANDLE);
     MOQ_TEST_CHECK(ing(c, &a, second, 0, 0, 0, 128) == MOQR_OK);

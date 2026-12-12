@@ -741,6 +741,41 @@ sub_exclude_retained(r_sub_t *s, const moqr_log_t *log)
 }
 
 
+/* Admit a parked subscription now that a source answers its track: resolve
+ * the request it saved against the track's Largest Object and queue its
+ * ACCEPT_SUB (the caller reserved one intent). */
+void
+sub_accept_parked(moqr_core_t *c, uint32_t sslot)
+{
+    r_sub_t *s = &c->subs[sslot];
+    const r_track_t *t = &c->tracks[s->track];
+    s->state = R_SUB_ACTIVE;
+    s->rendezvous = false;
+    ready_mark(c, s->binding);
+    if (s->has_location) {
+        sub_resolve_location(s, t->has_largest, t->largest_group,
+                             t->largest_object);
+        sub_exclude_retained(s, t->log);
+    } else {
+        moqr_filter_t f = {
+            .type = s->filter_type,
+            .start_group = s->start_group,
+            .start_object = s->start_object,
+            .end_group_delta = s->end_group,
+        };
+        sub_resolve_filter(s, &f, t->has_largest, t->largest_group,
+                           t->largest_object);
+    }
+    moqr_intent_t *it = intent_push(c, MOQR_INTENT_ACCEPT_SUB);
+    it->binding_cookie = c->bindings[s->binding].cookie;
+    it->cookie = s->cookie;
+    it->sub = sub_handle(c, sslot);
+    it->has_largest = t->has_largest;
+    it->largest_group = t->largest_group;
+    it->largest_object = t->largest_object;
+}
+
+
 void
 track_location_ingest(moqr_core_t *c, r_track_t *t,
                       const moqr_log_append_desc_t *desc)

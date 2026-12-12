@@ -362,13 +362,18 @@ MOQR_CORE_API moqr_result_t moqr_core_binding_open_with_options(
  * announcements (with NS_GONE fan-out), namespace subscriptions, pending
  * publishes, and every track source it gives. A track another live source
  * still feeds goes on with it. A track left with no live source fails its
- * accepted subscribers over to every other matching publisher (one fresh
+ * subscribers over to every other matching publisher (one fresh
  * UPSTREAM_SUBSCRIBE each, the longest leading, while the source records
  * last; one in cluster mode, along the selected route, and in a core of
- * several shards or with a mirrored announce, to the longest) or, with
- * none, ends them (SUB_DONE), never leaving
- * them without a source; otherwise it becomes WARM and keeps serving
- * retained content. Queues no intents targeting the closed binding. */
+ * several shards or with a mirrored announce, to the longest; one that
+ * refused earlier is asked again) -- a parked one waits on for their
+ * answer -- or, with none, ends them: SUB_DONE, except for one still
+ * draining a finished source, which keeps its owed terminal, and REJECT_SUB
+ * for a parked one (the refusal another of the track's sources gave, else
+ * DOES_NOT_EXIST), never leaving them without a source; otherwise it
+ * becomes WARM, keeping its retained content for FETCH and for subscribers
+ * still draining it (a new SUBSCRIBE needs a publisher again). Queues no
+ * intents targeting the closed binding. */
 MOQR_CORE_API moqr_result_t moqr_core_binding_close(moqr_core_t *core, moqr_binding_t b,
                                       uint64_t now_us);
 
@@ -713,7 +718,10 @@ MOQR_CORE_API moqr_result_t moqr_core_unannounce(moqr_core_t *core, moqr_binding
  *
  * A track the announce's session sources only by a SUBSCRIBE it has not
  * answered, beside another live source, is not purged: that source alone
- * ends, by an UPSTREAM_UNSUBSCRIBE, since it fed the track nothing.
+ * ends, by an UPSTREAM_UNSUBSCRIBE, since it fed the track nothing. A WARM
+ * track is purged too when the announce sourced its last source set: the
+ * requests held on it are refused with request_error, and subscribers still
+ * draining it end with TRACK_ENDED.
  *
  * The one narrower guarantee that does hold: if there is not room for the
  * FIRST track unit, the call returns WOULD_BLOCK before mutating anything.
@@ -982,7 +990,8 @@ typedef struct moqr_subscribe_req {
     const moq_location_filter_cfg_t *location;
     /* Appended: wait for a publisher when none is known (draft-22
      * RENDEZVOUS_TIMEOUT, §9.20.6). With rendezvous true and neither a track
-     * nor an announced publisher, the subscription is held -- no ACCEPT_SUB,
+     * source nor an announced publisher (no track, or a WARM one keeping an
+     * earlier source's objects), the subscription is held -- no ACCEPT_SUB,
      * no REJECT_SUB -- until an announce or a PUBLISH supplies a source (then
      * ordinary admission resumes, never an early accept) or moqr_core_tick
      * reaches rendezvous_deadline_us (REJECT_SUB with TIMEOUT). The one
@@ -1017,14 +1026,17 @@ MOQR_CORE_API void moqr_subscribe_req_init_sized(moqr_subscribe_req_t *req,
 
 /*
  * Get-or-create + coalescing (REGISTRY semantics):
- *  - Track ACTIVE/WARM: ACCEPT_SUB intent immediately (largest from track
- *    state); retained content serves at once; WARM re-issues
- *    UPSTREAM_SUBSCRIBE to every matching publisher, as for a new track
- *    below (one, along the selected route, in cluster mode), reserved with
- *    the ACCEPT_SUB: a publisher past what one ring holds beside it is
- *    counted as MOQR_REFUSE_SOURCES. MOQR_ERR_WOULD_BLOCK with no change
- *    while the ring cannot take the ACCEPT_SUB and the SUBSCRIBEs (an empty
- *    ring can).
+ *  - Track ACTIVE: ACCEPT_SUB intent immediately (largest from track
+ *    state), from its Established source.
+ *  - Track WARM: its retained objects answer no SUBSCRIBE (no SUBSCRIBE_OK
+ *    before an Established upstream subscription: draft-16 §8.4, draft-18
+ *    §9.4). It re-issues UPSTREAM_SUBSCRIBE to every matching publisher, as
+ *    for a new track below, and the sub parks; the first source answered OK
+ *    accepts it, and the retained objects serve from then on. With no
+ *    publisher it is refused as below, or held under rendezvous. Requests
+ *    held on the track resume with it; MOQR_ERR_WOULD_BLOCK with no change
+ *    while one of them is still owed its TIMEOUT (moqr_core_tick queues it)
+ *    or the ring cannot take the SUBSCRIBEs (an empty ring can).
  *  - No track: every session whose announced namespace is a prefix of the
  *    track's is a matching publisher (draft-16 §8.5, draft-18 §9.5: relays
  *    send SUBSCRIBE to all of them) → track PENDING_UPSTREAM, one
@@ -1264,9 +1276,9 @@ MOQR_CORE_API moqr_result_t moqr_core_upstream_ok(moqr_core_t *core, moqr_track_
  * is rejected (REJECT_SUB) with the refusal of the longest-namespace source
  * that refused -- `error_code`, or that of a longer source that refused
  * while this one could still answer -- every subscriber already
- * accepted -- by a WARM rejoin, or kept through a failover or a source
- * loss -- ends with TRACK_ENDED (SUB_DONE) unless a finished source already
- * owes it its terminal, and the track is released. MOQR_ERR_WRONG_STATE
+ * accepted -- kept through a failover or a source loss -- ends with
+ * TRACK_ENDED (SUB_DONE) unless a finished source already owes it its
+ * terminal, and the track is released. MOQR_ERR_WRONG_STATE
  * when the source is not awaiting an answer; MOQR_ERR_WOULD_BLOCK with no
  * change when the intent ring cannot take one intent per subscriber it
  * answers or ends. now_us is the deterministic clock:
@@ -1279,9 +1291,9 @@ MOQR_CORE_API moqr_result_t moqr_core_upstream_error(moqr_core_t *core, moqr_tra
 /*
  * Retire a PENDING track's outstanding upstream attempt once nothing wants
  * it: valid ONLY on a live PENDING track with ZERO subscribers of ANY state
- * (a WARM rejoin accepts its subscriber and only then re-enters PENDING, so
- * "no parked subs" alone would not be safe). `track_gen` names any live
- * source of the track. Emits one UPSTREAM_UNSUBSCRIBE per live source, each
+ * (subscribers accepted earlier stay on a track a failover returned to
+ * PENDING, so "no parked subs" alone would not be safe). `track_gen` names
+ * any live source of the track. Emits one UPSTREAM_UNSUBSCRIBE per live source, each
  * toward that source's upstream binding — carrying the track handle, the
  * source's generation, and its stored upstream cookie — preflighted:
  * MOQR_ERR_WOULD_BLOCK with ZERO mutation when the intent ring cannot take
@@ -1868,8 +1880,9 @@ MOQR_CORE_API moqr_result_t moqr_core_limits_resolve(const moqr_core_relay_cfg_t
  * Declare an established source lost (e.g. the binding accepted a PUBLISH it
  * cannot track, or the transport dropped the source without a session
  * close). While another live source remains only this one ends; when it was
- * the last, the track keeps serving retained content (WARM) or is freed when
- * empty and subscriber-less. Generation-guarded like the other upstream
+ * the last, the track keeps its retained content (WARM: for FETCH and for
+ * the subscribers still reading it) or is freed when empty and
+ * subscriber-less. Generation-guarded like the other upstream
  * resolutions; MOQR_ERR_WRONG_STATE when the source has had no answer yet.
  */
 MOQR_CORE_API moqr_result_t moqr_core_upstream_lost(moqr_core_t *core, moqr_track_t track,
@@ -1933,10 +1946,9 @@ typedef uint32_t moqr_refuse_reason_t;
 #define MOQR_REFUSE_NAME_BYTES 5u
 #define MOQR_REFUSE_FETCHES    6u
 /* A matching publisher a SUBSCRIBE was not sent to: the source records
- * (max_sources) could take no further source for the track; for a late
- * announce, the track already holds max_ns_nodes live sources; or, on a
- * WARM rejoin, the publisher is past what one intent ring holds beside its
- * ACCEPT_SUB. The subscription itself goes ahead with the sources it has. */
+ * (max_sources) could take no further source for the track, or, for a late
+ * announce, the track already holds max_ns_nodes live sources. The
+ * subscription itself goes ahead with the sources it has. */
 #define MOQR_REFUSE_SOURCES    7u
 #define MOQR_REFUSE__COUNT     8u
 

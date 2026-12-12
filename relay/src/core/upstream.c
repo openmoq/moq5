@@ -58,29 +58,7 @@ moqr_core_upstream_ok(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
             s->track_gen_slot != t->gen || s->state != R_SUB_PARKED) {
             continue;
         }
-        moqr_filter_t f = {
-            .type = s->filter_type,
-            .start_group = s->start_group,
-            .start_object = s->start_object,
-            .end_group_delta = s->end_group,
-        };
-        s->state = R_SUB_ACTIVE;
-        ready_mark(c, s->binding);
-        if (s->has_location) {
-            sub_resolve_location(s, t->has_largest, t->largest_group,
-                                  t->largest_object);
-            sub_exclude_retained(s, t->log);
-        } else {
-            sub_resolve_filter(s, &f, t->has_largest, t->largest_group,
-                               t->largest_object);
-        }
-        moqr_intent_t *it = intent_push(c, MOQR_INTENT_ACCEPT_SUB);
-        it->binding_cookie = c->bindings[s->binding].cookie;
-        it->cookie = s->cookie;
-        it->sub = sub_handle(c, i);
-        it->has_largest = t->has_largest;
-        it->largest_group = t->largest_group;
-        it->largest_object = t->largest_object;
+        sub_accept_parked(c, i);
     }
     return MOQR_OK;
 }
@@ -120,10 +98,10 @@ moqr_core_upstream_error(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
         return MOQR_OK;
     }
     /* The last source refused. Every parked subscriber is refused with its
-     * code. A subscriber already accepted -- by a WARM rejoin, or kept by a
-     * failover or by a source loss while this source was still unanswered --
-     * would be left with no source and no terminal: it ends with TRACK_ENDED,
-     * unless its terminal is already owed from a finished source. */
+     * code. A subscriber already accepted -- kept by a failover or by a
+     * source loss while this source was still unanswered -- would be left
+     * with no source and no terminal: it ends with TRACK_ENDED, unless its
+     * terminal is already owed from a finished source. */
     uint32_t parked = 0, ended = 0;
     for (uint32_t i = 0; i < c->max_subs; i++) {
         const r_sub_t *s = &c->subs[i];
@@ -189,8 +167,9 @@ moqr_core_upstream_cancel(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
         return MOQR_ERR_STALE_HANDLE;
     }
     /* Valid only on a PENDING track NOBODY subscribes to — in any sub state:
-     * a WARM rejoin ACCEPTs its subscriber and only then re-enters PENDING,
-     * so live subscribers can exist on a track with zero parked ones. */
+     * subscribers accepted earlier stay on a track a failover returned to
+     * PENDING, so live subscribers can exist on a track with zero parked
+     * ones. */
     if (t->state != R_TRACK_PENDING || track_sub_count(c, tslot) != 0) {
         return MOQR_ERR_WRONG_STATE;
     }

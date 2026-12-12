@@ -63,31 +63,8 @@ rendezvous_publish(moqr_core_t *c, uint32_t tslot, uint32_t bslot,
         if ((s->gen & 1u) == 0 || s->state != R_SUB_PARKED) {
             continue;
         }
-        s->rendezvous = false;
-        s->state = R_SUB_ACTIVE;
-        ready_mark(c, s->binding);
-        if (s->has_location) {
-            sub_resolve_location(s, t->has_largest, t->largest_group,
-                                 t->largest_object);
-            sub_exclude_retained(s, t->log);
-        } else {
-            moqr_filter_t f = {
-                .type = s->filter_type,
-                .start_group = s->start_group,
-                .start_object = s->start_object,
-                .end_group_delta = s->end_group,
-            };
-            sub_resolve_filter(s, &f, t->has_largest, t->largest_group,
-                               t->largest_object);
-        }
         discovery_suppress(c, s->binding, s->binding_gen, tslot);
-        moqr_intent_t *it = intent_push(c, MOQR_INTENT_ACCEPT_SUB);
-        it->binding_cookie = c->bindings[s->binding].cookie;
-        it->cookie = s->cookie;
-        it->sub = sub_handle(c, k);
-        it->has_largest = t->has_largest;
-        it->largest_group = t->largest_group;
-        it->largest_object = t->largest_object;
+        sub_accept_parked(c, k);
     }
     discovery_mark_all(c);
     r_trace(c, MOQR_TRACE_UPSTREAM_RESOLVE, 2 /* rendezvous publish */, tslot,
@@ -159,9 +136,13 @@ moqr_core_publish_open(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
         /* A warm pushed track can still carry retained content from a previous
          * source. Reacquiring the same full track name with PUBLISH creates a
          * new source generation: old readers are terminated/staled, the log is
-         * replaced, and group 0 is compared against an empty generation. */
+         * replaced, and group 0 is compared against an empty generation. A
+         * request held on the track was never answered: the new source
+         * answers it. One intent each, plus the accept; a held request whose
+         * TIMEOUT is still owed is answered first. */
         uint32_t old_subs = track_sub_count(c, tslot);
-        if (!intent_space(c, old_subs + 1u)) {
+        if (!intent_space(c, old_subs + 1u) ||
+            rendezvous_timeout_owed(c, tslot)) {
             return MOQR_ERR_WOULD_BLOCK;
         }
         /* The new generation normally keeps the slot. A slot on its last
@@ -185,11 +166,13 @@ moqr_core_publish_open(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
             return rc;
         }
         uint32_t old_track_gen = t->gen;
+        uint32_t old_slot = tslot;
         for (uint32_t i = t->subs_head; i != R_SUB_NIL;) {
             uint32_t next = c->subs[i].track_next;
             r_sub_t *s = &c->subs[i];
             if ((s->gen & 1u) != 0 && s->track == tslot &&
-                s->track_gen_slot == old_track_gen) {
+                s->track_gen_slot == old_track_gen &&
+                s->state != R_SUB_PARKED) {
                 uint64_t bcookie = 0;
                 if (s->binding < c->max_bindings &&
                     c->bindings[s->binding].gen == s->binding_gen) {
@@ -231,6 +214,24 @@ moqr_core_publish_open(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
         it->track = track_handle(c, tslot);
         it->track_gen = t->track_gen;
         *out = it->track;
+        for (uint32_t i = 0; i < c->max_subs; i++) {
+            r_sub_t *s = &c->subs[i];
+            if ((s->gen & 1u) == 0 || s->track != old_slot ||
+                s->track_gen_slot != old_track_gen ||
+                s->state != R_SUB_PARKED) {
+                continue;
+            }
+            /* A parked request never took a position: its storage, sized
+             * by the core-wide log geometry, serves the new log as is. */
+            s->track = tslot;
+            s->track_gen_slot = t->gen;
+            s->gpos_gc_evicted = moqr_log_evicted_groups_total(t->log);
+            if (tslot != old_slot) {
+                track_sub_link(c, tslot, i);
+            }
+            discovery_suppress(c, s->binding, s->binding_gen, tslot);
+            sub_accept_parked(c, i);
+        }
         discovery_mark_all(c);
         return MOQR_OK;
     }

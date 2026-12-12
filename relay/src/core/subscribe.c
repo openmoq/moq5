@@ -394,17 +394,24 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         return MOQR_OK;
     }
     /* A WARM rejoin re-opens the track's sources at every matching
-     * publisher, reserved with its ACCEPT_SUB (a whole ring at most). */
+     * publisher (an empty ring holds them all: track_open_pull_set). The
+     * retained objects do not answer it: with no publisher it is refused,
+     * or held for one under rendezvous. */
     uint32_t warm_nodes[R_SRC_TRACK_MAX];
     uint32_t warm_n = 0;
-    uint32_t warm_declined = 0;
     if (t->state == R_TRACK_WARM) {
         warm_n = track_pull_nodes(c, req->ns, bslot, b->gen, warm_nodes);
-        if (warm_n + 1u > c->max_intents) {
-            warm_declined = warm_n + 1u - c->max_intents;
-            warm_n = c->max_intents - 1u;
+        if (warm_n == 0 && !req_wait) {
+            moqr_intent_t *it = intent_push(c, MOQR_INTENT_REJECT_SUB);
+            it->binding_cookie = b->cookie;
+            it->cookie = req->cookie;
+            it->error_code = R_ERR_DOES_NOT_EXIST;
+            return MOQR_OK;
         }
-        if (!intent_space(c, 1u + warm_n)) {
+        /* Opening the sources resumes the requests held on the track; one
+         * whose TIMEOUT is still owed is answered first. */
+        if (warm_n != 0 && (rendezvous_timeout_owed(c, tslot) ||
+                            !intent_space(c, warm_n))) {
             return MOQR_ERR_WOULD_BLOCK;
         }
     }
@@ -440,21 +447,43 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
     track_sub_link(c, tslot, sslot);
     t->linger_deadline_us = 0;   /* subscriber present again */
 
-    if (t->state == R_TRACK_PENDING || t->state == R_TRACK_RENDEZVOUS) {
+    if (t->state != R_TRACK_ACTIVE) {
+        /* No SUBSCRIBE_OK before an Established upstream subscription
+         * (d16 §8.4, d18 §9.4, d22 §7.4): the request parks, and its filter
+         * resolves when a source is accepted. */
         s->state = R_SUB_PARKED;
         s->filter_type = req->filter.type;
         s->start_group = req->filter.start_group;
         s->start_object = req->filter.start_object;
         s->end_group = req->filter.end_group_delta;
-        if (t->state == R_TRACK_RENDEZVOUS) {
+        if (t->state == R_TRACK_RENDEZVOUS ||
+            (t->state == R_TRACK_WARM && warm_n == 0)) {
             s->rendezvous = true;
             s->rendezvous_deadline_us = req_deadline;
+        }
+        if (warm_n != 0) {
+            /* Re-establish upstream at every matching publisher; the
+             * requests held on the track wait for the same answer. */
+            t->state = R_TRACK_PENDING;
+            for (uint32_t k = t->subs_head; k != R_SUB_NIL;
+                 k = c->subs[k].track_next) {
+                c->subs[k].rendezvous = false;
+            }
+            const r_src_t *src = track_open_pull_set(c, tslot, warm_nodes,
+                                                     warm_n,
+                                                     1 /* warm rejoin */,
+                                                     bslot);
+            cluster_pin_track(c, t);
+            t->cluster_requester_hop = b->peer_hop_id;
+            t->cluster_requester_correlation = b->correlation_id;
+            t->metadata_managed = t->metadata_managed ||
+                c->bindings[src->binding].metadata_managed;
         }
         *out = sub_handle(c, sslot);
         return MOQR_OK;
     }
 
-    /* ACTIVE or WARM: accept immediately from track state. */
+    /* ACTIVE: accept immediately from the established source. */
     s->state = R_SUB_ACTIVE;
     ready_mark(c, bslot);   /* retained content is deliverable at once */
     if (s->has_location) {
@@ -471,19 +500,6 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
     it->has_largest = t->has_largest;
     it->largest_group = t->largest_group;
     it->largest_object = t->largest_object;
-
-    if (t->state == R_TRACK_WARM && warm_n != 0) {
-        /* Re-establish upstream at every matching publisher. */
-        t->state = R_TRACK_PENDING;
-        c->refusals[MOQR_REFUSE_SOURCES] += warm_declined;
-        const r_src_t *src = track_open_pull_set(c, tslot, warm_nodes, warm_n,
-                                                 1 /* warm rejoin */, bslot);
-        cluster_pin_track(c, t);
-        t->cluster_requester_hop = b->peer_hop_id;
-        t->cluster_requester_correlation = b->correlation_id;
-        t->metadata_managed = t->metadata_managed ||
-            c->bindings[src->binding].metadata_managed;
-    }
     *out = sub_handle(c, sslot);
     return MOQR_OK;
 }

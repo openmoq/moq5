@@ -412,11 +412,12 @@ static int sdk_metadata_source(bool push, bool source_managed, bool downstream_m
     SDK_N33_REQUIRE(moqr_core_sub_track(core, rejoin, &replacement, &generation) == MOQR_OK &&
                     moqr_track_eq(track, replacement));
     SDK_N33_REQUIRE(sdk_metadata_query(core, trace, &a, track, MOQR_OK, source_managed) == 0);
-    SDK_N33_REQUIRE(moqr_core_poll_intents(core, intents, 3) == 2 &&
-                    intents[0].kind == MOQR_INTENT_ACCEPT_SUB && intents[0].cookie == 108 &&
-                    intents[1].kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE);
+    /* The rejoin waits for the reopened source's OK. */
+    SDK_N33_REQUIRE(moqr_core_poll_intents(core, intents, 3) == 1 &&
+                    intents[0].kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE);
     SDK_N33_REQUIRE(moqr_core_upstream_ok(core, track, generation, 109, false, 0, 0) == MOQR_OK);
-    SDK_N33_REQUIRE(moqr_core_poll_intents(core, intents, 3) == 0);
+    SDK_N33_REQUIRE(moqr_core_poll_intents(core, intents, 3) == 1 &&
+                    intents[0].kind == MOQR_INTENT_ACCEPT_SUB && intents[0].cookie == 108);
     SDK_N33_REQUIRE(moqr_core_upstream_lost(core, track, generation) == MOQR_OK);
     SDK_N33_REQUIRE(moqr_core_publish_open(core, reopened, ns, req.name, 110, &replacement) == MOQR_OK);
     SDK_N33_REQUIRE(!moqr_track_eq(track, replacement) &&

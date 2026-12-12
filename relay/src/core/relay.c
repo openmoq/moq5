@@ -857,30 +857,42 @@ moqr_core_internal_rendezvous_expire(moqr_core_t *c, uint64_t now_us)
 }
 
 
-/* Held rendezvous subscriptions (§9.20.6), one track at a time, each unit
- * reserving its own intents so a short ring only delays the rest:
+/* Held rendezvous subscriptions (§9.20.6) -- on a sourceless track, or on a
+ * WARM one that keeps an earlier source's objects -- one track at a time,
+ * each unit reserving its own intents so a short ring only delays the rest:
  *  - a track whose namespace now has an announced publisher resumes ordinary
  *    admission (an UPSTREAM_SUBSCRIBE to each matching publisher; the
  *    subscriptions stay parked and are answered by the upstreams' outcome,
  *    never early);
  *  - otherwise each subscription whose deadline has passed is refused with
  *    TIMEOUT and retired;
- *  - a track left with no subscription is freed. */
+ *  - a sourceless track left with no subscription is freed (a WARM one keeps
+ *    its objects). */
 static void
 rendezvous_sweep(moqr_core_t *c, uint64_t now_us)
 {
     rendezvous_expire(c, now_us);
     for (uint32_t i = 0; i < c->max_tracks; i++) {
         r_track_t *t = &c->tracks[i];
-        if ((t->gen & 1u) == 0 || t->state != R_TRACK_RENDEZVOUS) {
+        if ((t->gen & 1u) == 0 ||
+            (t->state != R_TRACK_RENDEZVOUS && t->state != R_TRACK_WARM)) {
             continue;
         }
-        if (track_sub_count(c, i) == 0) {
+        if (t->state == R_TRACK_RENDEZVOUS && track_sub_count(c, i) == 0) {
             track_free_slot(c, i);
             continue;
         }
-        if (rendezvous_timeout_owed(c, i)) {
-            continue;   /* its TIMEOUTs go first */
+        /* The first held request; a WARM track's other subscriptions are
+         * admitted ones still draining the earlier source. */
+        uint32_t held = R_SUB_NIL;
+        for (uint32_t k = t->subs_head; k != R_SUB_NIL && held == R_SUB_NIL;
+             k = c->subs[k].track_next) {
+            if (c->subs[k].state == R_SUB_PARKED && c->subs[k].rendezvous) {
+                held = k;
+            }
+        }
+        if (held == R_SUB_NIL || rendezvous_timeout_owed(c, i)) {
+            continue;   /* nothing waits, or its TIMEOUTs go first */
         }
         moq_bytes_t parts[32];
         uint32_t count = key_part_count(&t->key);
@@ -888,11 +900,9 @@ rendezvous_sweep(moqr_core_t *c, uint64_t now_us)
             parts[p] = key_part(&t->key, p);
         }
         moqr_ns_t ns = { .parts = parts, .count = count < 32 ? count : 32 };
-        /* Live subscriptions only: an empty track was freed above. */
         uint32_t nodes[R_SRC_TRACK_MAX];
-        uint32_t n = track_pull_nodes(c, ns, c->subs[t->subs_head].binding,
-                                      c->subs[t->subs_head].binding_gen,
-                                      nodes);
+        uint32_t n = track_pull_nodes(c, ns, c->subs[held].binding,
+                                      c->subs[held].binding_gen, nodes);
         if (n != 0) {
             if (!intent_space(c, n)) {
                 continue;   /* next tick; the deadline does not move */
@@ -902,12 +912,13 @@ rendezvous_sweep(moqr_core_t *c, uint64_t now_us)
                                                      3 /* rendezvous */,
                                                      UINT32_MAX);
         cluster_pin_track(c, t);
-            if (c->cluster_enabled && t->subs_head != R_SUB_NIL) {
-                const r_binding_t *requester = &c->bindings[c->subs[t->subs_head].binding];
+            if (c->cluster_enabled) {
+                const r_binding_t *requester = &c->bindings[c->subs[held].binding];
                 t->cluster_requester_hop = requester->peer_hop_id;
                 t->cluster_requester_correlation = requester->correlation_id;
             }
-            t->metadata_managed = c->bindings[src->binding].metadata_managed;
+            t->metadata_managed = t->metadata_managed ||
+                c->bindings[src->binding].metadata_managed;
             for (uint32_t k = t->subs_head; k != R_SUB_NIL;
                  k = c->subs[k].track_next) {
                 c->subs[k].rendezvous = false;
@@ -927,7 +938,7 @@ rendezvous_sweep(moqr_core_t *c, uint64_t now_us)
             }
             k = next;
         }
-        if (track_sub_count(c, i) == 0) {
+        if (t->state == R_TRACK_RENDEZVOUS && track_sub_count(c, i) == 0) {
             track_free_slot(c, i);
         }
     }

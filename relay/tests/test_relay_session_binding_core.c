@@ -1199,13 +1199,13 @@ deliver_without_pump(rig_t *r, conn_t *cn)
     (void)moq_simpair_run_until_quiescent(cn->sp, 64, &steps);
 }
 
-/* Bring one track "live"/<ns2>/"v" to WARM with a retained record: announce,
- * downstream subscribe, upstream accept + one object, downstream unsubscribe,
- * then let the linger expire (a tick warms the track, record kept). A later
- * subscribe to a WARM track is the fan-out that emits ACCEPT_SUB THEN
- * UPSTREAM_SUBSCRIBE (relay.c:1935/1952) — the scalar-then-borrowed pairing. */
+/* Bring one track "live"/<ns2>/"v" to ACTIVE with a retained record:
+ * announce, downstream subscribe, upstream accept + one object. The
+ * downstream subscriber stays (*keeper, the caller's to end), so the source
+ * stays Established and a later subscribe is answered at once. */
 static void
-warm_track(rig_t *r, conn_t *pub, conn_t *sub, moq_bytes_t ns2)
+active_track(rig_t *r, conn_t *pub, conn_t *sub, moq_bytes_t ns2,
+             moq_subscription_t *keeper)
 {
     moq_bytes_t nsp[2] = { B("live"), ns2 };
     moq_publish_namespace_cfg_t pcfg;
@@ -1250,23 +1250,19 @@ warm_track(rig_t *r, conn_t *pub, conn_t *sub, moq_bytes_t ns2)
     moq_rcbuf_decref(pl);
     (void)moq_session_close_subgroup(pub->peer, sgh, r->now);
     relay_bind_test_rig_pump(r, 20);
-
-    /* Downstream leaves; linger (500us) expires within a 1000us cycle, so the
-     * next tick transitions the track to WARM with its record retained. */
-    R_CHECK(r, moq_session_unsubscribe(sub->peer, sh, r->now) == MOQ_OK);
-    relay_bind_test_rig_pump(r, 20);
+    *keeper = sh;
 }
 
-/* A warm-track rejoin emits ACCEPT_SUB then UPSTREAM_SUBSCRIBE in one fan-out;
- * the UPSTREAM_SUBSCRIBE's ns_parts BORROW the track key (relay.h:102), valid
- * only until the next mutating core call. If the ACCEPT blocks on a full
- * downstream queue, the binding must execute the borrowed UPSTREAM inline and
- * NEVER park it across pumps. We stage two warm-track rejoins into a single
- * pump on a depth-1 subscriber: the first rejoin's ACCEPT fills the queue, the
- * second's ACCEPT WOULD_BLOCKs, leaving the second's UPSTREAM_SUBSCRIBE as a
- * borrowed intent sitting behind a blocked scalar in the same drain. The
- * binding's pending_nonscalar_blocked telemetry (0 iff pending[] only ever held
- * scalar-safe kinds) is the discriminating invariant. */
+/* An UPSTREAM_SUBSCRIBE's ns_parts BORROW the track key (relay.h:102), valid
+ * only until the next mutating core call. If an ACCEPT ahead of it blocks on
+ * a full downstream queue, the binding must execute the borrowed UPSTREAM
+ * inline and NEVER park it across pumps. We stage three subscribes into a
+ * single pump on a depth-1 subscriber: the ACCEPTs of two tracks with an
+ * Established source fill the queue and then WOULD_BLOCK, and a third, cold
+ * track's UPSTREAM_SUBSCRIBE is a borrowed intent sitting behind a blocked
+ * scalar in the same drain. The binding's pending_nonscalar_blocked telemetry
+ * (0 iff pending[] only ever held scalar-safe kinds) is the discriminating
+ * invariant. */
 static int
 borrowed_intent_never_parked(void)
 {
@@ -1279,25 +1275,26 @@ borrowed_intent_never_parked(void)
         return 1;
     }
     conn_t *pub = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_18); /* roomy */
-    conn_t *warm = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_18); /* roomy: warms   */
+    conn_t *warm = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_18); /* roomy: keeper  */
     relay_bind_test_max_actions = 1;                         /* depth-1 rejoin */
     conn_t *sub = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_18);
     relay_bind_test_max_actions = 0;
     R_CHECK(&rig, pub && warm && sub);
     relay_bind_test_rig_pump(&rig, 12);
 
-    /* Warm the tracks with a ROOMY subscriber (WARM is a track-side state, so a
-     * different, depth-1 subscriber can later rejoin it — this decouples the
-     * easy setup from the depth-1 pressure the rejoin needs). */
-    warm_track(&rig, pub, warm, B("a"));
-    warm_track(&rig, pub, warm, B("b"));
+    /* Establish the tracks with a ROOMY subscriber, so a different, depth-1
+     * subscriber can later join them — this decouples the easy setup from
+     * the depth-1 pressure the joins need. */
+    moq_subscription_t keep_a, keep_b;
+    active_track(&rig, pub, warm, B("a"), &keep_a);
+    active_track(&rig, pub, warm, B("b"), &keep_b);
 
     moqr_bind_stats_t bs;
     moqr_bind_get_stats(rig.bind, &bs);
     R_CHECK(&rig, bs.pending_nonscalar_blocked == 0);   /* clean after setup   */
 
-    /* Stage BOTH warm-rejoin subscribes (from the depth-1 sub) into the relay
-     * before it pumps. deliver_without_pump drains the depth-1 peer queue between them. */
+    /* Stage the subscribes (from the depth-1 sub) into the relay before it
+     * pumps. deliver_without_pump drains the depth-1 peer queue between them. */
     moq_subscribe_cfg_t rc;
     memset(&rc, 0, sizeof(rc));
     moq_subscribe_cfg_init(&rc);
@@ -1316,18 +1313,38 @@ borrowed_intent_never_parked(void)
     R_CHECK(&rig, moq_session_subscribe(sub->peer, &rc, rig.now, &rhb) == MOQ_OK);
     deliver_without_pump(&rig, sub);
 
-    /* One pump processes both rejoins on a full depth-1 downstream queue. */
+    rc.track_name = B("cold");
+    moq_subscription_t rhc;
+    R_CHECK(&rig, moq_session_subscribe(sub->peer, &rc, rig.now, &rhc) == MOQ_OK);
+    deliver_without_pump(&rig, sub);
+
+    /* One pump processes all three on a full depth-1 downstream queue. */
     (void)moqr_bind_pump(rig.bind, rig.now);
 
     moqr_bind_get_stats(rig.bind, &bs);
     R_CHECK(&rig, bs.pending_nonscalar_blocked == 0);   /* THE invariant       */
     R_CHECK(&rig, bs.pending_high_water > 0);           /* a scalar DID block  */
 
+    /* The cold track's upstream SUBSCRIBE went out in that pump. */
+    deliver_without_pump(&rig, pub);
+    peer_state_t cold_ps;
+    memset(&cold_ps, 0, sizeof(cold_ps));
+    relay_bind_test_peer_drain(&rig, pub, &cold_ps, true, false, 0, 0);
+    R_CHECK(&rig, cold_ps.up_subs == 1 && cold_ps.up_seen);
+
     /* Drain to quiescence (retries any parked scalar; a parked borrowed
      * UPSTREAM_SUBSCRIBE would dangle here — ASan-visible). */
     relay_bind_test_rig_pump(&rig, 40);
     moqr_bind_get_stats(rig.bind, &bs);
     R_CHECK(&rig, bs.pending_nonscalar_blocked == 0);
+    R_CHECK(&rig, moq_session_unsubscribe(sub->peer, rha, rig.now) == MOQ_OK);
+    deliver_without_pump(&rig, sub);
+    R_CHECK(&rig, moq_session_unsubscribe(sub->peer, rhb, rig.now) == MOQ_OK);
+    deliver_without_pump(&rig, sub);
+    R_CHECK(&rig, moq_session_unsubscribe(sub->peer, rhc, rig.now) == MOQ_OK);
+    R_CHECK(&rig, moq_session_unsubscribe(warm->peer, keep_a, rig.now) == MOQ_OK);
+    R_CHECK(&rig, moq_session_unsubscribe(warm->peer, keep_b, rig.now) == MOQ_OK);
+    relay_bind_test_rig_pump(&rig, 8);
 
     relay_bind_test_rig_destroy(&rig);
     R_CHECK(&rig, a.live == 0);
@@ -2168,20 +2185,21 @@ close_churn_pending_scalar(void)
         return 1;
     }
     conn_t *pub = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_18); /* roomy */
-    conn_t *warm = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_18); /* roomy: warms */
+    conn_t *warm = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_18); /* roomy: keeper */
     relay_bind_test_max_actions = 1;                         /* depth-1 rejoin */
     conn_t *sub = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_18);
     relay_bind_test_max_actions = 0;
     R_CHECK(&rig, pub && warm && sub);
     relay_bind_test_rig_pump(&rig, 4);
 
-    /* Warm two tracks with a roomy subscriber (WARM is a track-side state). */
-    warm_track(&rig, pub, warm, B("a"));
-    warm_track(&rig, pub, warm, B("b"));
+    /* Establish two tracks with a roomy subscriber. */
+    moq_subscription_t keep_a, keep_b;
+    active_track(&rig, pub, warm, B("a"), &keep_a);
+    active_track(&rig, pub, warm, B("b"), &keep_b);
 
-    /* Stage BOTH warm-rejoin subscribes from the depth-1 sub, then ONE pump so a
-     * scalar (the 2nd rejoin's ACCEPT_SUB — this is exactly the queued
-     * ACCEPT_SUB + UPSTREAM_SUBSCRIBE churn) blocks into the pending ring. */
+    /* Stage BOTH subscribes from the depth-1 sub, then ONE pump so a scalar
+     * (the 2nd track's ACCEPT_SUB, answered from its Established source)
+     * blocks into the pending ring. */
     moq_subscribe_cfg_t rc;
     memset(&rc, 0, sizeof(rc));
     moq_subscribe_cfg_init(&rc);
@@ -2209,6 +2227,8 @@ close_churn_pending_scalar(void)
     /* Close the depth-1 subscriber WITH the scalar still pending: the purge must
      * drop it — never retry it against the dead session. */
     R_CHECK(&rig, moqr_bind_conn_close(rig.bind, sub->rsess) == MOQR_OK);
+    R_CHECK(&rig, moq_session_unsubscribe(warm->peer, keep_a, rig.now) == MOQ_OK);
+    R_CHECK(&rig, moq_session_unsubscribe(warm->peer, keep_b, rig.now) == MOQ_OK);
     relay_bind_test_rig_pump(&rig, 40); /* quiescence — no touch of the closed session */
 
     moqr_bind_get_stats(rig.bind, &bs);

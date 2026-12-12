@@ -63,6 +63,9 @@ void
 sub_exclude_retained(r_sub_t *s, const moqr_log_t *log);
 
 void
+sub_accept_parked(moqr_core_t *c, uint32_t sslot);
+
+void
 track_location_ingest(moqr_core_t *c, r_track_t *t,
                       const moqr_log_append_desc_t *desc);
 

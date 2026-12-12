@@ -146,6 +146,25 @@ subscribe(moqr_core_t *c, moqr_binding_t b, const char *ns, const char *name,
     return moqr_core_subscribe(c, b, &rq, out);
 }
 
+/* A request held for a publisher (rendezvous): no publisher answers a
+ * retained push track's cache, so this is how a subscriber shows interest
+ * in it. */
+static moqr_result_t
+hold(moqr_core_t *c, moqr_binding_t b, const char *ns, const char *name,
+     uint64_t cookie, moqr_sub_t *out)
+{
+    moq_bytes_t nsb[1];
+    moqr_subscribe_req_t rq;
+    moqr_subscribe_req_init(&rq);
+    rq.ns = NS1(nsb, ns);
+    rq.name = B(name);
+    rq.filter.type = MOQR_FILTER_ABSOLUTE_START;
+    rq.cookie = cookie;
+    rq.rendezvous = true;
+    rq.rendezvous_deadline_us = UINT64_MAX;
+    return moqr_core_subscribe(c, b, &rq, out);
+}
+
 /* A pull session: subscribe to an announced track, the upstream accepts, one
  * object arrives, the subscriber leaves, and the upstream is released on the
  * next tick (linger_us = 0). The track ends WARM with a retained record. */
@@ -455,11 +474,11 @@ test_lru_order(void)
     failures += push_cycle(c, &a, pb, "l", "y", 20, NULL);
     failures += push_cycle(c, &a, pb, "l", "z", 30, NULL);
 
-    /* x is the oldest; a subscriber rejoins x's cache and leaves. */
+    /* x is the oldest; a subscriber waits on x's cache for a publisher
+     * and leaves. */
     moqr_sub_t s;
-    MOQ_TEST_CHECK(subscribe(c, sb, "l", "x", 5, &s) == MOQR_OK);
-    MOQ_TEST_CHECK_EQ_SIZE(drain(c, its, 8), (size_t)1);   /* ACCEPT only */
-    MOQ_TEST_CHECK_EQ_U64(its[0].kind, MOQR_INTENT_ACCEPT_SUB);
+    MOQ_TEST_CHECK(hold(c, sb, "l", "x", 5, &s) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(drain(c, its, 8), (size_t)0);   /* held */
     MOQ_TEST_CHECK(moqr_core_unsubscribe(c, s, 40) == MOQR_OK);
 
     /* Order is now y, z, x: two new tracks evict y then z. */
@@ -502,10 +521,10 @@ test_idle_linger(void)
     MOQ_TEST_CHECK(moqr_core_tick(c, 5999) == MOQR_OK);     /* not yet */
     MOQ_TEST_CHECK(track_known(c, sb, "w"));
 
-    /* A subscriber rejoins and leaves: the clock restarts. */
+    /* A subscriber waits on the cache and leaves: the clock restarts. */
     moqr_sub_t s;
-    MOQ_TEST_CHECK(subscribe(c, sb, "l", "w", 5, &s) == MOQR_OK);
-    (void)drain(c, its, 8);
+    MOQ_TEST_CHECK(hold(c, sb, "l", "w", 5, &s) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(drain(c, its, 8), (size_t)0);
     MOQ_TEST_CHECK(moqr_core_tick(c, 6000) == MOQR_OK);     /* not idle */
     MOQ_TEST_CHECK(moqr_core_unsubscribe(c, s, 6100) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_core_tick(c, 7000) == MOQR_OK);     /* armed @7000 */
@@ -1221,7 +1240,8 @@ test_ns_reclaimable_tracks_do_not_pin(void)
  * far smaller than the slot table: every publication is admitted by evicting
  * the least recently used cache, and nothing is refused while anything is
  * reclaimable. A SUBSCRIBE that hits existing cache under the same pressure
- * is served from it and evicts nothing. Byte pressure from an announce frees
+ * re-opens its upstream, is served from it and evicts nothing. Byte pressure
+ * from an announce frees
  * withdrawn trie nodes' bytes. */
 static int
 test_name_bytes_pressure(void)
@@ -1257,14 +1277,20 @@ test_name_bytes_pressure(void)
     MOQ_TEST_CHECK_EQ_U64(st.refusals[MOQR_REFUSE_TRACKS], 0);
     MOQ_TEST_CHECK(st.tracks_evicted_capacity > 0);
     MOQ_TEST_CHECK(st.tracks < 40);
-    /* The newest track is still cached: subscribing serves it and evicts
-     * nothing, even though the byte budget is full. */
+    /* The newest track is still cached: subscribing re-opens its upstream,
+     * whose OK serves it, and evicts nothing, even though the byte budget is
+     * full. */
     uint64_t evicted = st.tracks_evicted_capacity;
     moqr_sub_t s;
     MOQ_TEST_CHECK(subscribe(c, sb, "ns", "track-name-0039", 5, &s) ==
                    MOQR_OK);
     size_t n = drain(c, its, 16);
-    MOQ_TEST_CHECK(n >= 1 && its[0].kind == MOQR_INTENT_ACCEPT_SUB);
+    MOQ_TEST_CHECK(n == 1 && its[0].kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(c, its[0].track, its[0].track_gen, 9,
+                                         false, 0, 0) == MOQR_OK);
+    n = drain(c, its, 16);
+    MOQ_TEST_CHECK(n == 1 && its[0].kind == MOQR_INTENT_ACCEPT_SUB &&
+                   its[0].has_largest);
     moqr_core_get_stats(c, &st);
     MOQ_TEST_CHECK_EQ_U64(st.tracks_evicted_capacity, evicted);
     MOQ_TEST_CHECK(moqr_core_unsubscribe(c, s, 100) == MOQR_OK);

@@ -222,7 +222,7 @@ test_uc_pending_empty_frees(void)
     return failures;
 }
 
-/* -- WARM rejoin cancelled: retained log survives and still fast-paths ------- */
+/* -- WARM rejoin cancelled: retained log survives and still serves ---------- */
 static int
 test_uc_warm_rejoin_preserved(void)
 {
@@ -252,16 +252,16 @@ test_uc_warm_rejoin_preserved(void)
     (void)drain(c, (moqr_intent_t[16]){ 0 }, 16);   /* its unsubscribe    */
     MOQ_TEST_CHECK_EQ_U64(track_count(c), 1);       /* WARM, retained     */
 
-    /* WARM rejoin: the subscriber is ACCEPTED and the track re-enters
-     * PENDING (relay.c:2679) — a live subscriber on a PENDING track. */
+    /* WARM rejoin: the subscriber parks until the fresh upstream answers;
+     * the track re-enters PENDING. */
     moqr_track_t rt = (moqr_track_t){ 0 };
     uint64_t rgen = 0;
-    bool accepted = false;
+    bool accepted = true;
     moqr_sub_t s2 = sub_track(c, sb, ns, "v", 2, &rt, &rgen, &accepted);
-    MOQ_TEST_CHECK(accepted);
+    MOQ_TEST_CHECK(!accepted);
     MOQ_TEST_CHECK(rgen != 0);
 
-    /* Live subscriber (accepted, not parked) => WRONG_STATE, no mutation. */
+    /* A subscriber still waits => WRONG_STATE, no mutation. */
     MOQ_TEST_CHECK(moqr_core_upstream_cancel(c, rt, rgen, 200) ==
                    MOQR_ERR_WRONG_STATE);
 
@@ -280,11 +280,25 @@ test_uc_warm_rejoin_preserved(void)
     MOQ_TEST_CHECK(saw);
     MOQ_TEST_CHECK_EQ_U64(track_count(c), 1);   /* WARM survives, not freed */
 
-    /* Retained content still fast-path serves: a third subscribe is ACCEPTED
-     * immediately from the WARM log (a freed slot would park instead). */
-    bool fast = false;
-    (void)sub_track(c, sb, ns, "v", 3, NULL, NULL, &fast);
-    MOQ_TEST_CHECK(fast);
+    /* Retained content still serves: a third subscribe parks behind a
+     * fresh upstream, whose OK accepts it with the retained Largest and
+     * delivers the retained object (a freed slot would have neither). */
+    moqr_track_t t3 = (moqr_track_t){ 0 };
+    uint64_t g3 = 0;
+    bool fast = true;
+    moqr_sub_t s3 = sub_track(c, sb, ns, "v", 3, &t3, &g3, &fast);
+    MOQ_TEST_CHECK(!fast);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(c, t3, g3, 98, false, 0, 0) ==
+                   MOQR_OK);
+    n = drain(c, its, 8);
+    MOQ_TEST_CHECK(n == 1 && its[0].kind == MOQR_INTENT_ACCEPT_SUB &&
+                   its[0].has_largest && its[0].largest_group == 1);
+    moqr_delivery_t d;
+    MOQ_TEST_CHECK(moqr_core_next_delivery(c, sb, 400, &d) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(d.rec.group_id, 1);
+    MOQ_TEST_CHECK(moqr_core_delivery_done(c, sb, MOQR_DELIVERY_DELIVERED,
+                                           400) == MOQR_OK);
+    (void)s3;
     moqr_core_destroy(c);
     MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
     MOQ_TEST_PASS("uc_warm_rejoin_preserved");

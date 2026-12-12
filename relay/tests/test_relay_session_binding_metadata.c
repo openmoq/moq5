@@ -3203,11 +3203,13 @@ metadata_lifetime(unsigned mode)
     ML_REQUIRE(peer.accepted == COUNT && peer.refused == 0 && rig.failures == 0);
 
     if (mode == 1) {
-        moqr_track_t warm = MOQR_TRACK_INVALID;
+        /* The retained identity, observed without a subscription: with its
+         * publisher gone, nothing would answer one. */
+        moqr_track_t warm = tracks[0];
         uint64_t gen = 0;
-        ML_REQUIRE(metadata_lifetime_track(&rig, observer, ns, B(names[0]),
-                   &warm, &gen) == MOQR_OK);
-        ML_REQUIRE(moqr_track_eq(warm, tracks[0]) && gen != generations[0]);
+        ML_REQUIRE(moqr_core_track_current_generation(rig.core, warm, &gen) ==
+                   MOQR_OK);
+        ML_REQUIRE(gen != generations[0]);
         ML_REQUIRE(moqr_bind_meta_latest(rig.bind, warm, &latest) == MOQR_OK);
         ML_REQUIRE(latest.state == MOQR_BIND_META_PRESENT &&
                    latest.revision == old_revision &&

@@ -17,7 +17,8 @@ Consequences, each load-bearing:
 
 - **The cache is not a component.** It is the log's retained region behind
   the head; retention config *is* cache policy; a warm track serves rejoining
-  subscribers with zero copies and no writeback machinery.
+  subscribers, once an upstream answers them, with zero copies and no
+  writeback machinery.
 - **Backpressure is not a queue.** A slow subscriber is a cursor that stops
   advancing over shared records. Retained memory is bounded by log budgets
   and independent of subscriber count. Lag policy acts at group boundaries
@@ -259,7 +260,9 @@ and is not:
   its own generation. A WARM rejoin and a failover re-open the track the same
   way, and a publisher that announces later is sent a SUBSCRIBE for each
   matching subscription. The first SUBSCRIBE_OK accepts the parked
-  subscribers. A refusal ends only that source; parked subscribers are refused
+  subscribers: a subscriber is never accepted before an upstream subscription
+  is established (draft-16 Section 8.4, draft-18 Section 9.4), not from a
+  WARM track's retained objects either. A refusal ends only that source; parked subscribers are refused
   only when no source is left to answer, with the refusal of the
   longest-namespace publisher that refused, if any. A SUBSCRIBE_OK sets the
   track properties unless a longer source is already established. Source

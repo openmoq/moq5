@@ -322,20 +322,26 @@ sub_retire(moqr_core_t *c, uint32_t slot, uint64_t now_us)
 
 
 
-/* The SOURCE of an ACTIVE track with live downstream subscribers just died
+/* The last live SOURCE of a track with downstream subscribers just died
  * by transport terminal. Handle the standing demand VISIBLY and
  * deterministically: retarget the track to every remaining matching
  * publisher (one fresh upstream SUBSCRIBE each, the longest leading; in
  * cluster mode the one selected route; established subscribers stay
  * active and resolve silently — upstream acceptance touches only PARKED
- * subs — with retained delivery state untouched, and the generation bump
- * refusing any stale resolution from the dead source), or — with no
- * alternate — terminate every subscriber explicitly, exactly as a graceful
- * source end would. Silently leaving an established subscription alive
- * with no source is forbidden.
+ * subs, which keep waiting for the new sources' answer — with retained
+ * delivery state untouched, and the generation bump refusing any stale
+ * resolution from the dead source), or — with no alternate — end every
+ * subscriber explicitly: a parked one is refused (with the refusal the
+ * track kept from another source, else DOES_NOT_EXIST), an established one
+ * terminated exactly as a graceful source end would, except one whose
+ * terminal a finished source already owes: it goes on draining the retained
+ * objects, as after upstream_error. A publisher that refused while another
+ * source could answer is asked again like any other: only this close's
+ * session is left out. Silently leaving a subscription alive with no source
+ * is forbidden.
  *
  * Reserve-before-mutate: one intent per remaining publisher for the
- * retarget, or one per live sub for the terminal fan-out;
+ * retarget, or one per sub it ends for the terminal fan-out;
  * MOQR_ERR_WOULD_BLOCK leaves the track
  * untouched (the resumable binding-close re-finds it by its unchanged
  * upstream identity). *retargeted reports which arm ran. */
@@ -409,21 +415,34 @@ track_source_failover(moqr_core_t *c, uint32_t tslot, uint32_t excl_bslot,
         return MOQR_OK;
     }
 
-    uint32_t n = track_sub_count(c, tslot);
+    uint32_t tgen = t->gen;
+    uint32_t n = 0;
+    for (uint32_t i = t->subs_head; i != R_SUB_NIL; i = c->subs[i].track_next) {
+        n += c->subs[i].state == R_SUB_ACTIVE && c->subs[i].src_done ? 0u : 1u;
+    }
     if (n > 0 && !intent_space(c, n)) {
         return MOQR_ERR_WOULD_BLOCK;
     }
-    uint32_t tgen = t->gen;
     for (uint32_t i = 0; i < c->max_subs; i++) {
         r_sub_t *sub = &c->subs[i];
         if ((sub->gen & 1u) == 0 || sub->track != tslot ||
-            sub->track_gen_slot != tgen) {
-            continue;
+            sub->track_gen_slot != tgen ||
+            (sub->state == R_SUB_ACTIVE && sub->src_done)) {
+            continue;   /* a draining one keeps its owed terminal */
         }
         uint64_t bcookie = 0;
         if (sub->binding < c->max_bindings &&
             c->bindings[sub->binding].gen == sub->binding_gen) {
             bcookie = c->bindings[sub->binding].cookie;
+        }
+        if (sub->state == R_SUB_PARKED) {
+            moqr_intent_t *it = intent_push(c, MOQR_INTENT_REJECT_SUB);
+            it->binding_cookie = bcookie;
+            it->cookie = sub->cookie;
+            it->error_code = t->has_refusal ? t->refusal_code
+                                            : R_ERR_DOES_NOT_EXIST;
+            sub_retire(c, i, now_us);
+            continue;
         }
         moqr_intent_t *it = intent_push(c, MOQR_INTENT_SUB_DONE);
         it->binding_cookie = bcookie;
@@ -482,9 +501,10 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
         }
     }
 
-    /* Phase 1: reject parked subs on tracks this binding upstreams — with
-     * the upstream gone they can never resolve — then transition each track
-     * once its parked set is clear. */
+    /* Phase 1: each track whose last live source this binding gives fails
+     * over to the remaining matching publishers -- its parked subs keep
+     * waiting, now for them -- or, with none, ends its subscribers (parked
+     * ones refused); then the track goes WARM. */
     for (uint32_t i = 0; i < c->max_tracks; i++) {
         r_track_t *t = &c->tracks[i];
         /* Every source this binding gives the track ends; while another
@@ -504,32 +524,10 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
         if (src == NULL) {
             continue;
         }
-        if (t->state == R_TRACK_PENDING) {
-            for (uint32_t s = 0; s < c->max_subs; s++) {
-                r_sub_t *sub = &c->subs[s];
-                if ((sub->gen & 1u) == 0 || sub->track != i ||
-                    sub->track_gen_slot != t->gen ||
-                    sub->state != R_SUB_PARKED) {
-                    continue;
-                }
-                if (!intent_space(c, 1)) {
-                    return MOQR_ERR_WOULD_BLOCK;   /* partial; retry */
-                }
-                moqr_intent_t *it = intent_push(c, MOQR_INTENT_REJECT_SUB);
-                it->cookie = sub->cookie;
-                it->binding_cookie = c->bindings[sub->binding].cookie;
-                /* A longer source's refusal, kept while this one could
-                 * still answer, is the subscribers' answer. */
-                it->error_code = t->has_refusal ? t->refusal_code
-                                                : R_ERR_DOES_NOT_EXIST;
-                sub_retire(c, s, now_us);
-            }
-        }
         if (track_sub_count(c, i) > 0) {
-            /* standing established demand -- on an ACTIVE track, or kept on
-             * a PENDING one by a WARM rejoin or an earlier source loss:
-             * retarget or terminate — the one thing this close may NOT do
-             * is strand it silently */
+            /* standing demand -- established, or parked on a PENDING track:
+             * retarget or end it — the one thing this close may NOT do is
+             * strand it silently */
             bool retargeted = false;
             moqr_result_t frc =
                 track_source_failover(c, i, bslot, b->gen, 0, now_us,
