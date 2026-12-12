@@ -531,9 +531,9 @@ target_link_libraries(test_pq_priority_admission PRIVATE moq::core)
 add_test(NAME pq_priority_admission COMMAND test_pq_priority_admission)
 
 # The browser facade's C side, natively: its JavaScript half is replaced by a
-# recording fake (adapters/wasm_wt/tests), so negotiation, failure, teardown
-# and stream creation are covered by every compiler and sanitizer lane,
-# without Emscripten or a browser.
+# recording fake (adapters/wasm_wt/tests), so negotiation, failure, teardown,
+# stream creation and stream writes and stops are covered by every compiler
+# and sanitizer lane, without Emscripten or a browser.
 if(NOT EMSCRIPTEN)
     add_executable(test_wasm_wt_facade
         ../adapters/wasm_wt/tests/test_wasm_wt_facade.c
@@ -542,7 +542,8 @@ if(NOT EMSCRIPTEN)
         ../adapters/wasm_wt/include
         ../adapters/wasm_wt
         ../adapters/wasm_wt/tests/host
-        ${CMAKE_CURRENT_SOURCE_DIR}/unit)
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit
+        ${CMAKE_CURRENT_SOURCE_DIR}/support)
     target_link_libraries(test_wasm_wt_facade PRIVATE moq::core)
     add_test(NAME wasm_wt_facade COMMAND test_wasm_wt_facade)
 endif()

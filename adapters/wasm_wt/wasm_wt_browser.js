@@ -74,11 +74,62 @@ mergeInto(LibraryManager.library, {
     }
     c.readLoop = readLoop;
 
-    // A stream's record is dropped once both of its halves have ended (a
-    // missing half counts as ended), so the registry holds only live streams.
+    // A stream's record: w writes our half (null on a peer's unidirectional
+    // stream) and r reads the peer's half; readDone and writeDone say a half
+    // has ended (a missing half counts as ended). queued and writes count the
+    // bytes and the writes handed to w that it has not finished; full says a
+    // write was refused at the bound; closing, that our FIN is queued;
+    // aborting, that the page reset our half.
+    c.record = function (w, readDone, writeDone) {
+      return { w: w, r: null, readDone: readDone, writeDone: writeDone, queued: 0, writes: 0,
+               full: false, closing: false, aborting: false };
+    };
+
+    // A stream's record is dropped once both of its halves have ended, so the
+    // registry holds only live streams.
     c.retire = function (id) {
       var e = c.streams[id];
       if (e && e.readDone && e.writeDone) delete c.streams[id];
+    };
+
+    // Each stream holds at most QUEUE_BYTES, or QUEUE_WRITES writes, in its
+    // writer; past that a write is refused and the bridge keeps the data, in
+    // its own priority order, until moq_wasm_wt_on_writable. Below the bound
+    // a write is taken whole, so one large object still goes. The writer's
+    // own desiredSize is not the bound: a WebTransport send stream counts
+    // writes against a high-water mark of one (the Streams default, which W3C
+    // WebTransport keeps), so it would allow a single write at a time.
+    var QUEUE_BYTES = 64 * 1024, QUEUE_WRITES = 64;
+    c.atBound = function (e) { return e.queued >= QUEUE_BYTES || e.writes >= QUEUE_WRITES; };
+
+    // A write handed to the writer has finished. A refused write is waiting
+    // when full is set: once the stream is below its bound libmoq is told it
+    // can write again, once per refusal.
+    c.written = function (e, len) {
+      e.queued -= len;
+      e.writes--;
+      if (e.full && !e.writeDone && !c.dead && !c.atBound(e)) {
+        e.full = false;
+        M._moq_wasm_wt_on_writable(m);
+      }
+    };
+
+    // Our half of a stream failed. The browser fails the writer, whether or
+    // not a write is pending, when the peer sends STOP_SENDING (a
+    // WebTransportError of source "stream" with the peer's code, W3C
+    // WebTransport 7.5) and when the session ends (source "session"; the
+    // session's own end reports that). The stop is reported once, by
+    // whichever of a write and the writer's closed promise shows it first,
+    // and the half takes nothing more. A half the page reset reports nothing.
+    c.sendFailed = function (id, e, err) {
+      if (c.dead || e.aborting || e.writeDone) return;
+      e.writeDone = true;
+      if (!(err && err.source === 'session')) M._moq_wasm_wt_on_stream_stop(m, id, errCode(err));
+      c.retire(id);
+    };
+
+    c.watch = function (id, e) {
+      e.w.closed.then(null, function (err) { c.sendFailed(id, e, err); });
     };
 
     async function acceptLoop(readable, kind) {
@@ -88,9 +139,9 @@ mergeInto(LibraryManager.library, {
           var res = await r.read();
           if (res.done || c.dead) return;
           var id = c.nextId++;
-          var e = { w: null, r: null, chain: Promise.resolve(), readDone: false, writeDone: !kind };
+          var e = c.record(kind ? res.value.writable.getWriter() : null, false, !kind);
           c.streams[id] = e;
-          if (kind) { e.w = res.value.writable.getWriter(); readLoop(id, res.value.readable, 1); }
+          if (kind) { c.watch(id, e); readLoop(id, res.value.readable, 1); }
           else readLoop(id, res.value, 0);
         }
       } catch (e) { /* the connection ended; closed handles it */ }
@@ -163,8 +214,7 @@ mergeInto(LibraryManager.library, {
     var create = bidi ? c.wt.createBidirectionalStream(options) : c.wt.createUnidirectionalStream(options);
     create.then(function (s) {
       if (c.dead) { dispose(s); return; }
-      var e = { w: (bidi ? s.writable : s).getWriter(), r: null, chain: Promise.resolve(),
-                readDone: !bidi, writeDone: false };
+      var e = c.record((bidi ? s.writable : s).getWriter(), !bidi, false);
       c.streams[id] = e;
       if (!Module._moq_wasm_wt_on_stream_created(m, id, bidi)) {
         delete c.streams[id];
@@ -172,6 +222,7 @@ mergeInto(LibraryManager.library, {
         dispose(s);
         return;
       }
+      c.watch(id, e);
       if (bidi) c.readLoop(id, s.readable, 1);   // the peer's half
     }, function (err) {
       if (c.dead) return;
@@ -184,30 +235,43 @@ mergeInto(LibraryManager.library, {
     return id;
   },
 
+  // Hands a write to our half of the stream: 0 when it was taken, 1 when the
+  // stream is at its bound (moq_wasm_wt_on_writable follows once it drains),
+  // 2 when the half has ended or failed. A taken write's bytes are copied
+  // before this returns, so the caller's buffer (an rcbuf payload included)
+  // is free again at once; a refused one is not copied. The writer keeps the
+  // writes in order and the FIN's close behind them.
   moq_wasm_wt_js_write: function (m, id, p, len, fin) {
     var c = Module.moqWasmWt.conns[m];
     var e = c && c.streams[id];
-    if (!e) return;
-    var data = HEAPU8.slice(p, p + len);
-    var ended = function () { e.writeDone = true; c.retire(id); };
-    e.chain = e.chain.then(async function () {
-      if (!e.w) return;
-      if (len) await e.w.write(data);
-      if (fin) { await e.w.close(); ended(); }
-    }).catch(ended);   // a failed stream is reported through its reader or the close
+    if (!e || !e.w || e.writeDone || e.closing || e.aborting) return 2;
+    if (len && c.atBound(e)) { e.full = true; return 1; }
+    if (len) {
+      var data = HEAPU8.slice(p, p + len);
+      e.queued += len;
+      e.writes++;
+      e.w.write(data).then(function () { c.written(e, len); },
+                           function (err) { c.sendFailed(id, e, err); c.written(e, len); });
+    }
+    if (fin) {
+      e.closing = true;
+      e.w.close().then(function () { e.writeDone = true; c.retire(id); },
+                       function (err) { c.sendFailed(id, e, err); });
+    }
+    return 0;
   },
 
   moq_wasm_wt_js_reset: function (m, id, code) {
     var c = Module.moqWasmWt.conns[m];
     var e = c && c.streams[id];
-    if (!e) return;
+    if (!e || !e.w || e.writeDone || e.aborting) return;
     // The stream error code travels only in a WebTransportError: any other
     // abort reason resets with code 0 (W3C WebTransport, send stream abort).
     var reason = new WebTransportError('', { source: 'stream', streamErrorCode: code >>> 0 });
     var ended = function () { e.writeDone = true; c.retire(id); };
-    // Resetting discards queued writes: abort now when the stream exists.
-    if (e.w) e.w.abort(reason).then(ended, ended);
-    else e.chain = e.chain.then(function () { if (e.w) return e.w.abort(reason); }).then(ended, ended);
+    // Resetting discards the queued writes.
+    e.aborting = true;
+    e.w.abort(reason).then(ended, ended);
   },
 
   moq_wasm_wt_js_stop: function (m, id, code) {

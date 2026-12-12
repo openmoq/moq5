@@ -28,7 +28,16 @@ void moq_wasm_wt_js_connect(moq_wasm_wt_managed_t *m, const char *url, const cha
  * of this call. The result arrives later through moq_wasm_wt_on_stream_created
  * or moq_wasm_wt_on_stream_create_failed with that id. */
 int  moq_wasm_wt_js_create_stream(moq_wasm_wt_managed_t *m, int bidi);
-void moq_wasm_wt_js_write(moq_wasm_wt_managed_t *m, int id, const uint8_t *p, int len, int fin);
+/* Hands a write to stream `id`, all or nothing. A write that is taken has
+ * its bytes copied before the call returns. */
+enum {
+    MOQ_WASM_WT_JS_WRITE_OK   = 0,   /* taken, behind the stream's earlier writes */
+    MOQ_WASM_WT_JS_WRITE_FULL = 1,   /* nothing taken: the stream's queue is at its
+                                      * bound; moq_wasm_wt_on_writable follows */
+    MOQ_WASM_WT_JS_WRITE_GONE = 2    /* nothing taken: our half of the stream has
+                                      * ended or failed */
+};
+int  moq_wasm_wt_js_write(moq_wasm_wt_managed_t *m, int id, const uint8_t *p, int len, int fin);
 void moq_wasm_wt_js_reset(moq_wasm_wt_managed_t *m, int id, int code);
 void moq_wasm_wt_js_stop(moq_wasm_wt_managed_t *m, int id, int code);
 void moq_wasm_wt_js_datagram(moq_wasm_wt_managed_t *m, const uint8_t *p, int len);
@@ -50,6 +59,8 @@ void moq_wasm_wt_on_stream_create_failed(moq_wasm_wt_managed_t *m, int id, int b
 int  moq_wasm_wt_on_stream_bytes(moq_wasm_wt_managed_t *m, int id, int kind,
                                  const uint8_t *d, int n, int fin);
 void moq_wasm_wt_on_stream_reset(moq_wasm_wt_managed_t *m, int id, int code);
+void moq_wasm_wt_on_stream_stop(moq_wasm_wt_managed_t *m, int id, int code);
+void moq_wasm_wt_on_writable(moq_wasm_wt_managed_t *m);
 void moq_wasm_wt_on_datagram(moq_wasm_wt_managed_t *m, const uint8_t *d, int n);
 int  moq_wasm_wt_stream_pending(moq_wasm_wt_managed_t *m, int id);
 void moq_wasm_wt_on_timer(moq_wasm_wt_managed_t *m);

@@ -145,19 +145,29 @@ static moq_transport_result_t op_open_bidi(void *c, uint64_t *id)
     return wwm_open((moq_wasm_wt_managed_t *)c, 1, id);
 }
 
-/* A browser write is always accepted: JavaScript queues it behind the stream's
- * earlier writes and the browser applies the stream's flow control. */
+/* A write JavaScript takes is copied before it returns, so the bridge may
+ * release its bytes (an rcbuf payload included) on OK; nothing outlives the
+ * call. A stream holds a bounded queue in the browser: at the bound nothing is
+ * taken, the bridge keeps the write (WOULD_BLOCK), and
+ * moq_wasm_wt_on_writable runs the service that retries it once the queue
+ * drains. A half that has failed takes nothing either: its failure is the
+ * peer's STOP_SENDING, reported through moq_wasm_wt_on_stream_stop, after
+ * which the bridge writes nothing more to the stream, or the session's end. */
+static moq_transport_result_t wwm_write(moq_wasm_wt_managed_t *m, uint64_t id, const uint8_t *d, size_t n,
+                                        bool fin)
+{
+    int r = moq_wasm_wt_js_write(m, (int)id, d, (int)n, fin ? 1 : 0);
+    return r == MOQ_WASM_WT_JS_WRITE_OK ? MOQ_TRANSPORT_OK : MOQ_TRANSPORT_WOULD_BLOCK;
+}
+
 static moq_transport_result_t op_write(void *c, uint64_t id, const uint8_t *d, size_t n, bool fin)
 {
-    moq_wasm_wt_js_write((moq_wasm_wt_managed_t *)c, (int)id, d, (int)n, fin ? 1 : 0);
-    return MOQ_TRANSPORT_OK;
+    return wwm_write((moq_wasm_wt_managed_t *)c, id, d, n, fin);
 }
 
 static moq_transport_result_t op_write_payload(void *c, uint64_t id, moq_rcbuf_t *b, bool fin)
 {
-    moq_wasm_wt_js_write((moq_wasm_wt_managed_t *)c, (int)id, moq_rcbuf_data(b), (int)moq_rcbuf_len(b),
-                         fin ? 1 : 0);
-    return MOQ_TRANSPORT_OK;
+    return wwm_write((moq_wasm_wt_managed_t *)c, id, moq_rcbuf_data(b), moq_rcbuf_len(b), fin);
 }
 
 /* WebTransport stream and session error codes are 32-bit; a larger code is
@@ -449,6 +459,27 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_stream_reset(moq_wasm_wt_managed_t *m, 
     if (!m || m->released || !m->bridge) return;
     (void)moq_transport_bridge_on_peer_stream_reset(m->bridge, (uint64_t)id, (uint64_t)(unsigned)code, wwm_now_us());
     moq_wasm_wt_managed_service(m);
+}
+
+/* The peer stopped reading stream `id`: the browser failed our half's writer
+ * with the peer's STOP_SENDING code. The bridge answers it: on a request
+ * stream the peer opened it is the peer cancelling its request (a
+ * subscription's publisher then resets the subscription's streams), on a
+ * data stream the subscriber's stop of it, on a control stream the end of the
+ * session. */
+EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_stream_stop(moq_wasm_wt_managed_t *m, int id, int code)
+{
+    if (!m || m->released || !m->bridge) return;
+    (void)moq_transport_bridge_on_peer_stop_sending(m->bridge, (uint64_t)id, (uint64_t)(unsigned)code,
+                                                    wwm_now_us());
+    moq_wasm_wt_managed_service(m);
+}
+
+/* A stream that refused a write (MOQ_WASM_WT_JS_WRITE_FULL) has drained below
+ * its bound: the service retries the writes the bridge kept. */
+EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_writable(moq_wasm_wt_managed_t *m)
+{
+    if (m) moq_wasm_wt_managed_service(m);
 }
 
 EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_datagram(moq_wasm_wt_managed_t *m, const uint8_t *d, int n)
