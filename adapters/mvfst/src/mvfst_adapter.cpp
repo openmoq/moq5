@@ -701,10 +701,20 @@ struct moq_mvfst_managed {
     std::condition_variable wake_cv;
     std::atomic<bool> wake_flag{false};
 
+    /* wait() sleeps on wait_cv under wait_mu. Every publication a waiter's
+     * predicate reads (activity, and the terminal flags behind is_closed())
+     * is followed by taking wait_mu before notifying, so it cannot land
+     * between a waiter's predicate check and its sleep. */
     std::mutex wait_mu;
     std::condition_variable wait_cv;
 
     std::atomic<bool> activity_flag{false};
+    /* Advanced with every activity signal (under wait_mu): a wait that is
+     * blocked returns once it moves, so one signal releases every waiter,
+     * while activity_flag keeps a signal no wait was blocked for. */
+    uint64_t activity_gen = 0;
+    /* Serializes stop(): one caller joins, a concurrent one waits for it. */
+    std::mutex stop_mu;
 
     void set_network_tid() {
         std::lock_guard<std::mutex> lk(tid_mu);
@@ -786,7 +796,11 @@ struct moq_mvfst_managed {
     }
 
     void signal_activity() {
-        activity_flag.store(true);
+        {
+            std::lock_guard<std::mutex> lk(wait_mu);
+            activity_flag.store(true);
+            activity_gen++;
+        }
         wait_cv.notify_all();
     }
 
@@ -917,6 +931,8 @@ struct moq_mvfst_managed {
          * racing it. */
         server_pump_enabled.store(false, std::memory_order_release);
         wake_cv.notify_all();
+        /* The terminal flag (running or thread_exited) is already stored. */
+        { std::lock_guard<std::mutex> lk(wait_mu); }
         wait_cv.notify_all();
         /* Break the client pump loop. A stop that lands after the loop has
          * exited, before retirement, stays pending until the owner's final
@@ -1349,8 +1365,16 @@ moq_result_t moq_mvfst_managed_create(
      * Does NOT set thread_exited — only teardown does that.
      */
     auto signal_init = [](moq_mvfst_managed_t *h, moq_result_t rc) {
-        h->init_result.store(rc);
-        h->init_done.store(true);
+#ifdef MOQ_MVFST_TESTING
+        if (moq_mvfst_test_init_signalling) moq_mvfst_test_init_signalling(h);
+#endif
+        {
+            /* Under init_mu: create() checks init_done under it before it
+             * sleeps, so the store cannot fall between the two. */
+            std::lock_guard<std::mutex> lk(h->init_mu);
+            h->init_result.store(rc);
+            h->init_done.store(true);
+        }
         h->init_cv.notify_one();
     };
 
@@ -1959,7 +1983,14 @@ moq_result_t moq_mvfst_managed_create(
     /* Wait for thread to finish init. */
     {
         std::unique_lock<std::mutex> lk(m->init_mu);
-        m->init_cv.wait(lk, [m]() { return m->init_done.load(); });
+        m->init_cv.wait(lk, [m]() {
+            bool done = m->init_done.load();
+#ifdef MOQ_MVFST_TESTING
+            if (!done && moq_mvfst_test_init_sleeping)
+                moq_mvfst_test_init_sleeping(m);
+#endif
+            return done;
+        });
     }
 
     moq_result_t rc = m->init_result.load();
@@ -1981,6 +2012,11 @@ moq_result_t moq_mvfst_managed_stop(moq_mvfst_managed_t *m)
     if (m->joined.load()) return MOQ_OK;
     if (m->is_managed_thread()) return MOQ_ERR_INVAL;
     if (m->is_network_thread()) return MOQ_ERR_INVAL;
+    std::lock_guard<std::mutex> stop_lk(m->stop_mu);
+    if (m->joined.load()) return MOQ_OK;   /* a concurrent stop joined */
+#ifdef MOQ_MVFST_TESTING
+    if (moq_mvfst_test_stop_entered) moq_mvfst_test_stop_entered(m);
+#endif
 
     /* Set running under wake_mu: the server manager thread blocks on
      * wake_cv.wait(!running) with no timeout, so the store must be serialized
@@ -2123,6 +2159,7 @@ moq_result_t moq_mvfst_managed_wait(moq_mvfst_managed_t *m,
     if (!m) return MOQ_ERR_INVAL;
     if (m->is_closed()) return MOQ_ERR_CLOSED;
 
+    std::unique_lock<std::mutex> lk(m->wait_mu);
     if (m->activity_flag.exchange(false)) {
         if (m->is_closed()) return MOQ_ERR_CLOSED;
         return MOQ_OK;
@@ -2130,20 +2167,26 @@ moq_result_t moq_mvfst_managed_wait(moq_mvfst_managed_t *m,
 
     if (timeout_us == 0) return MOQ_DONE;
 
-    std::unique_lock<std::mutex> lk(m->wait_mu);
-    if (timeout_us == UINT64_MAX) {
-        m->wait_cv.wait(lk, [m]() {
-            return m->activity_flag.load() || m->is_closed();
-        });
-    } else {
-        m->wait_cv.wait_for(lk, std::chrono::microseconds(timeout_us),
-            [m]() {
-                return m->activity_flag.load() || m->is_closed();
-            });
-    }
+    /* Another waiter may consume activity_flag first: the generation still
+     * shows activity that happened while this wait was blocked. */
+    const uint64_t gen = m->activity_gen;
+    auto ready = [m, gen]() {
+        bool r = m->activity_gen != gen || m->is_closed();
+#ifdef MOQ_MVFST_TESTING
+        if (!r && moq_mvfst_test_wait_sleeping) moq_mvfst_test_wait_sleeping(m);
+#endif
+        return r;
+    };
+    if (timeout_us == UINT64_MAX)
+        m->wait_cv.wait(lk, ready);
+    else
+        m->wait_cv.wait_for(lk, std::chrono::microseconds(timeout_us), ready);
 
     if (m->is_closed()) return MOQ_ERR_CLOSED;
-    if (m->activity_flag.exchange(false)) return MOQ_OK;
+    if (m->activity_gen != gen) {
+        m->activity_flag.store(false);
+        return MOQ_OK;
+    }
     return MOQ_DONE;
 }
 
@@ -2205,6 +2248,13 @@ extern "C" void moq_mvfst_test_set_hold_observer(moq_mvfst_test_hold_cb cb,
  * (declared in mvfst_managed_testing.h). */
 static int g_test_fail_next = 0;
 extern "C" void moq_mvfst_test_fail_next(int which) { g_test_fail_next = which; }
+/* Interleaving hooks (declared in mvfst_managed_testing.h). */
+extern "C" {
+void (*moq_mvfst_test_stop_entered)(moq_mvfst_managed_t *m) = nullptr;
+void (*moq_mvfst_test_wait_sleeping)(moq_mvfst_managed_t *m) = nullptr;
+void (*moq_mvfst_test_init_signalling)(moq_mvfst_managed_t *m) = nullptr;
+void (*moq_mvfst_test_init_sleeping)(moq_mvfst_managed_t *m) = nullptr;
+}
 static bool mvfst_test_fail(int which)
 {
     if (g_test_fail_next != which) return false;

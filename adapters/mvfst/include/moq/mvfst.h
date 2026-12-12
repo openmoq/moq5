@@ -310,7 +310,9 @@ MOQ_API moq_result_t moq_mvfst_managed_create(
     moq_mvfst_managed_t **out);
 
 /*
- * Request clean shutdown. Idempotent. Joins the network thread.
+ * Request clean shutdown. Idempotent, also across threads: a call that
+ * finds another stop in progress waits for it to finish. Joins the network
+ * thread.
  * After stop returns, no callbacks will fire. The client session stays
  * allocated (but no longer serviced) until _destroy(), like the picoquic
  * facades, so a service-tier consumer that still holds it can tear down
@@ -442,6 +444,7 @@ MOQ_API moq_result_t moq_mvfst_managed_wake(moq_mvfst_managed_t *m);
  * timeout_us == 0: non-blocking check.
  * timeout_us == UINT64_MAX: indefinite wait.
  * Returns MOQ_ERR_CLOSED promptly after stop or natural pump exit.
+ * Activity returns every wait blocked at the time.
  */
 MOQ_API moq_result_t moq_mvfst_managed_wait(moq_mvfst_managed_t *m,
                                               uint64_t timeout_us);

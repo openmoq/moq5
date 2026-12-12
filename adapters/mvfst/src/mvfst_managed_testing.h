@@ -175,6 +175,23 @@ enum {
 };
 void moq_mvfst_test_fail_next(int which);
 
+/*
+ * Interleaving hooks, process-wide; NULL (the default) is off. Each runs on the
+ * calling thread:
+ *  - stop_entered: inside the stop() that will join, holding the facade's stop
+ *    lock, before it asks the network thread to stop.
+ *  - wait_sleeping: inside wait(), holding the facade's wait lock, when the
+ *    wait has found nothing to return for and is about to sleep.
+ *  - init_signalling: on the network thread, as it starts to report its
+ *    initialization result to create(), before taking create's lock.
+ *  - init_sleeping: inside create(), holding its lock, when it has found no
+ *    initialization result yet and is about to sleep.
+ */
+extern void (*moq_mvfst_test_stop_entered)(moq_mvfst_managed_t *m);
+extern void (*moq_mvfst_test_wait_sleeping)(moq_mvfst_managed_t *m);
+extern void (*moq_mvfst_test_init_signalling)(moq_mvfst_managed_t *m);
+extern void (*moq_mvfst_test_init_sleeping)(moq_mvfst_managed_t *m);
+
 #ifdef __cplusplus
 }
 

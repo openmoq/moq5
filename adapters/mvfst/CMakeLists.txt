@@ -328,6 +328,22 @@ if(MOQ_BUILD_TESTS)
     add_test(NAME mvfst_managed_app_deadline COMMAND test_mvfst_managed_app_deadline)
     set_tests_properties(mvfst_managed_app_deadline PROPERTIES TIMEOUT 30)
 
+    # create(), wait() and stop() against the network thread and each other:
+    # the interleaving hooks hold one side where it must not lose the other's
+    # publication. Lifecycle-only clients; no network.
+    add_executable(test_mvfst_managed_stop_wait tests/test_managed_stop_wait.cpp)
+    target_link_libraries(test_mvfst_managed_stop_wait PRIVATE
+        moq-adapter-mvfst-test-internals mvfst::mvfst)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(test_mvfst_managed_stop_wait PRIVATE
+            -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+    endif()
+    foreach(_row init stop waiters stops)
+        add_test(NAME mvfst_managed_stop_wait_${_row}
+            COMMAND test_mvfst_managed_stop_wait ${_row})
+        set_tests_properties(mvfst_managed_stop_wait_${_row} PROPERTIES TIMEOUT 60)
+    endforeach()
+
     # Managed client contract: the client session outlives stop() and the
     # first transport offer is standard QUIC v1 (loopback UDP capture, no
     # responding server or completed TLS handshake).
