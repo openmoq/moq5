@@ -482,6 +482,10 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
     }
 #endif
 
+    /* The session's sources stop authorizing ACCEPT_SUBs before anything a
+     * partial close leaves for the caller's drain. */
+    b->closing = true;
+
     /* Resumable close. The atomic worst case (parked-sub rejects +
      * per-announce NS_GONE fan-out over possibly many announced namespaces)
      * can exceed the intent ring, so close makes bounded progress each call
@@ -502,9 +506,9 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
     }
 
     /* Phase 1: each track whose last live source this binding gives fails
-     * over to the remaining matching publishers -- its parked subs keep
-     * waiting, now for them -- or, with none, ends its subscribers (parked
-     * ones refused); then the track goes WARM. */
+     * over to the remaining matching publishers when a subscriber needs a
+     * source -- its parked subs keep waiting, now for them -- or, with none,
+     * ends its subscribers (parked ones refused); then the track goes WARM. */
     for (uint32_t i = 0; i < c->max_tracks; i++) {
         r_track_t *t = &c->tracks[i];
         /* Every source this binding gives the track ends; while another
@@ -524,7 +528,17 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
         if (src == NULL) {
             continue;
         }
-        if (track_sub_count(c, i) > 0) {
+        /* Only demand that needs a source fails over: a subscriber still
+         * draining a finished source has its objects and its owed terminal
+         * already, and the WARM track keeps both for it. A cluster failover
+         * also finishes the closed route's partial objects, so it still
+         * runs for any subscriber there. */
+        bool wants = c->cluster_enabled && t->subs_head != R_SUB_NIL;
+        for (uint32_t k = t->subs_head; k != R_SUB_NIL && !wants;
+             k = c->subs[k].track_next) {
+            wants = c->subs[k].state == R_SUB_PARKED || !c->subs[k].src_done;
+        }
+        if (wants) {
             /* standing demand -- established, or parked on a PENDING track:
              * retarget or end it — the one thing this close may NOT do is
              * strand it silently */

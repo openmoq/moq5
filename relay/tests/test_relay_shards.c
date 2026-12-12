@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "../../tests/unit/test_support.h"
+#include "../src/core/retrieve_internal.h"
 
 /* Counting allocator (same shape as the other relay tests), with an
  * injection hook: fail_at > 0 fails the Nth allocation from now (counting
@@ -1972,6 +1973,125 @@ pub_track_h(moqr_shards_t *s, uint16_t i, moqr_binding_t b, const char *p,
     return moqr_core_publish_open(moqr_shards_core(s, i), b, ns, name, 900,
                                   out);
 }
+
+/* An owner's acceptance of a remote demand that has not reached the demand
+ * channel when the owner's source ends -- or when its publisher's session
+ * begins closing, before the close reaches the pump-sub -- is not sent: no
+ * ACK goes out without an Established upstream, so the demand is refused
+ * before any ACK (DOES_NOT_EXIST), not acknowledged and then ended. The
+ * reply channel holds one message; the end of another demand, served first,
+ * takes it while the acceptance waits. */
+static int
+test_shards_staged_ack_source_lost(void)
+{
+    int failures = 0;
+    for (int how = 0; how < 2; how++) {   /* source end, closing session */
+        ca_t a;
+        ca_init(&a);
+        moqr_shards_t *s = mk_shards_admit(&a, 2, 1);
+        MOQ_TEST_CHECK(s != NULL);
+        moqr_core_t *owner = moqr_shards_core(s, 0);
+        moqr_binding_t p0 = pub_open(s, 0);
+        MOQ_TEST_CHECK(ann(s, 0, p0, "saA") == MOQR_OK);
+        MOQ_TEST_CHECK(ann(s, 0, p0, "saB") == MOQR_OK);
+        moqr_track_t ta, tb;
+        MOQ_TEST_CHECK(pub_track_h(s, 0, p0, "saA", &ta) == MOQR_OK);
+        MOQ_TEST_CHECK(pub_track_h(s, 0, p0, "saB", &tb) == MOQR_OK);
+        step_n(s, 8);
+        moqr_binding_t d1 = sub_open(s, 1, 2);
+        moqr_sub_t sa, sb;
+        MOQ_TEST_CHECK(do_subscribe(s, 1, d1, "saA", 1, &sa) == MOQR_OK);
+        step_n(s, 8);   /* A acknowledged */
+        MOQ_TEST_CHECK_EQ_U64(dch_total(s, 2), 0);
+        MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_owner_pump_subs(s, 0), 1);
+        MOQ_TEST_CHECK(do_subscribe(s, 1, d1, "saB", 2, &sb) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_shards_debug_step_shard(s, 1, 1000, NULL) ==
+                       MOQR_OK);
+        moqr_shards_debug_round_advance(s);
+        MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_demand_channel_pending(s, 1, 0),
+                              1);
+        /* A's source ends; in the owner's next step A's DONE takes the reply
+         * channel ahead of B's ACK, which the router has just staged. */
+        moqr_pd_desc_t done;
+        MOQ_TEST_CHECK(moqr_pd_desc_local(MOQR_PD_TRACK_ENDED, &done) ==
+                       MOQR_OK);
+        uint64_t ga = 0, gb = 0;
+        MOQ_TEST_CHECK(moqr_core_track_current_generation(owner, ta, &ga) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_source_done(owner, ta, ga, done, 1000) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(moqr_shards_debug_step_shard(s, 0, 1000, NULL) ==
+                       MOQR_OK);
+        moqr_shards_debug_round_advance(s);
+        /* B's pump-sub alone. */
+        MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_owner_pump_subs(s, 0), 1);
+        MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_demand_channel_pending(s, 0, 1),
+                              1);
+        if (how == 0) {
+            /* B's source ends on the owner before its ACK is pushed. */
+            MOQ_TEST_CHECK(moqr_core_track_current_generation(owner, tb, &gb) ==
+                           MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_source_done(owner, tb, gb, done, 1000) ==
+                           MOQR_OK);
+        } else {
+            /* B's publisher session begins closing with the owner's ring full:
+             * the close holds before it reaches B's pump-sub, which the next
+             * owner step refuses itself. */
+            moqr_binding_t observer;
+            MOQ_TEST_CHECK(moqr_core_binding_open(owner, 900, &observer) ==
+                           MOQR_OK);
+            moq_bytes_t q[1] = { { (const uint8_t *)"q", 1 } };
+            moqr_ns_t qns = { q, 1 };
+            moq_bytes_t none = { (const uint8_t *)"none", 4 };
+            uint64_t k = 0;
+            while (k < 100000 &&
+                   moqr_core_track_status(owner, observer, qns, none, k) ==
+                       MOQR_OK) {
+                k++;
+            }
+            MOQ_TEST_CHECK(moqr_core_binding_close(owner, p0, 1000) ==
+                           MOQR_ERR_WOULD_BLOCK);
+            MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_owner_pump_subs(s, 0), 1);
+            moqr_core_stats_t os;
+            moqr_core_get_stats(owner, &os);
+            MOQ_TEST_CHECK_EQ_U64(os.subs, 1);   /* B's pump-sub, accepted */
+            MOQ_TEST_CHECK(moqr_shards_debug_step_shard(s, 0, 1000, NULL) ==
+                           MOQR_OK);
+            moqr_shards_debug_round_advance(s);
+            /* The owner refused the staged ACK itself, retiring the pump-sub,
+             * before the close got to it. */
+            moqr_core_get_stats(owner, &os);
+            MOQ_TEST_CHECK_EQ_U64(os.subs, 0);
+            moqr_result_t crc = MOQR_ERR_WOULD_BLOCK;
+            for (int r = 0; r < 16 && crc == MOQR_ERR_WOULD_BLOCK; r++) {
+                crc = moqr_core_binding_close(owner, p0, 1000);
+                step_n(s, 1);
+            }
+            MOQ_TEST_CHECK(crc == MOQR_OK);
+        }
+        step_n(s, 12);
+        uint64_t code = 0;
+        bool pre_ack = false;
+        uint64_t resolved = moqr_shards_debug_remote_demand_resolved(
+            s, 1, &code, &pre_ack);
+        MOQ_TEST_CHECK_EQ_U64(resolved, 2);
+        MOQ_TEST_CHECK(pre_ack && code == 0x10);   /* B's, the last resolved */
+        MOQ_TEST_CHECK_EQ_U64(rdr(s, 1), 1);
+        moqr_sub_state_t st;
+        MOQ_TEST_CHECK(moqr_core_sub_state(moqr_shards_core(s, 1), sb, &st) ==
+                       MOQR_ERR_STALE_HANDLE);
+        MOQ_TEST_CHECK(moqr_core_sub_state(moqr_shards_core(s, 1), sa, &st) ==
+                       MOQR_ERR_STALE_HANDLE);
+        MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_owner_pump_subs(s, 0), 0);
+        MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_pending_demand(s, 1), 0);
+        MOQ_TEST_CHECK_EQ_U64(dch_total(s, 2), 0);
+        moqr_shards_destroy(s);
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+    MOQ_TEST_PASS("shards_staged_ack_source_lost");
+    return failures;
+}
+
 
 /* Pull one delivery from shard i's TEST binding (pull-model: the bind never
  * pulls for a conn-less binding, so retained records wait for the test),
@@ -4887,7 +5007,10 @@ test_shards_chunk_requester_abandon(void)
 
 /* WOULD_BLOCK between requester terminal stages: the abandon stage commits
  * while a squeezed intent ring holds source_done, and the retry finishes the
- * terminal without repeating the abandon or double-counting the metric. */
+ * terminal without repeating the abandon or double-counting the metric.
+ * While it holds, an ACCEPT_SUB the requester queued for a second local
+ * subscriber on the track may no longer be sent: the source it came from is
+ * ending. */
 static int
 test_shards_chunk_terminal_staged_wb(void)
 {
@@ -4922,6 +5045,16 @@ test_shards_chunk_terminal_staged_wb(void)
     moqr_sub_t sub;
     MOQ_TEST_CHECK(do_subscribe(s, 1, d1, "wbR", 7, &sub) == MOQR_OK);
     step_n(s, 4);   /* ACKED */
+    /* A second local subscriber on the requester's ACTIVE track: its
+     * ACCEPT_SUB is taken from the ring here, unsent. */
+    moqr_core_t *rcore = moqr_shards_core(s, 1);
+    moqr_sub_t second;
+    MOQ_TEST_CHECK(do_subscribe(s, 1, d1, "wbR", 8, &second) == MOQR_OK);
+    moqr_intent_t ack[2];
+    MOQ_TEST_CHECK_EQ_U64(moqr_core_poll_intents(rcore, ack, 2), 1);
+    MOQ_TEST_CHECK(ack[0].kind == MOQR_INTENT_ACCEPT_SUB && ack[0].cookie == 8 &&
+                   moqr_sub_eq(ack[0].sub, second));
+    MOQ_TEST_CHECK(moqr_core_internal_ack_current(rcore, second));
     /* Fill the requester's group 0 (cap 2): one local record plus the
      * remote open object. */
     uint64_t tgen = 0;
@@ -4943,11 +5076,15 @@ test_shards_chunk_terminal_staged_wb(void)
     MOQ_TEST_CHECK(ann(s, 0, p0, "wbQ") == MOQR_OK);
     MOQ_TEST_CHECK(moqr_shards_step(s, 1000) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_shards_step(s, 1000) == MOQR_OK);
-    /* Held: the open object is abandoned, the demand is not yet done. */
+    /* Held: the open object is abandoned, the demand is not yet done, and
+     * both subscribers are still active -- but the queued ACCEPT_SUB may no
+     * longer be sent. */
     moqr_core_stats_t st;
     moqr_core_get_stats(moqr_shards_core(s, 1), &st);
     MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_requester_open_objects(s, 1), 0);
-    MOQ_TEST_CHECK_EQ_U64(st.subs_active, 1);
+    MOQ_TEST_CHECK_EQ_U64(st.subs_active, 2);
+    MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_pending_demand(s, 1), 1);
+    MOQ_TEST_CHECK(!moqr_core_internal_ack_current(rcore, second));
     MOQ_TEST_CHECK_EQ_U64(
         moqr_shards_debug_remote_demand_term_capacity(s, 1), 0);
     step_n(s, 8);   /* the retry commits source_done, then UNDEMANDING */
@@ -7613,6 +7750,7 @@ main(void)
     failures += test_shards_demand_cancel_before_sent();
     failures += test_shards_demand_cancel_after_sent();
     failures += test_shards_demand_channel_full();
+    failures += test_shards_staged_ack_source_lost();
     failures += test_shards_demand_mailbox_isolated();
     failures += test_shards_admit_ack_lifecycle();
     failures += test_shards_reclaim_mirror_interest();

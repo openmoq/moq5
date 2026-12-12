@@ -173,6 +173,33 @@ MOQR_CORE_API bool moqr_core_internal_source_live(const moqr_core_t *core,
 MOQR_CORE_API bool moqr_core_internal_source_leads(const moqr_core_t *core,
     moqr_track_t track, uint64_t source_gen);
 
+/* True while an ACCEPT_SUB queued for `sub` may still be sent: the
+ * subscription is accepted and owes no terminal yet, and its track is ACTIVE
+ * with an Established source whose terminal has not begun
+ * (moqr_core_internal_source_ending) and whose session is not closing
+ * (moqr_core_binding_close has begun). No SUBSCRIBE_OK goes out before an
+ * Established upstream subscription, so a binding refuses an ACCEPT_SUB this
+ * denies instead of sending it -- whether it is fresh, executed during a
+ * retry's drain, or retried from the binding's ordered output -- and a shard
+ * owner refuses a staged one before pushing it. An acceptance already sent is
+ * not affected. Pure; false for a NULL core or a
+ * stale handle. */
+MOQR_CORE_API bool moqr_core_internal_ack_current(const moqr_core_t *core,
+                                                  moqr_sub_t sub);
+
+/* A terminal for the Established source `source_gen` names has begun, before
+ * the core takes it (a call that may return MOQR_ERR_WOULD_BLOCK and be
+ * retried after a drain of the intent ring): from now on the source
+ * authorizes no ACCEPT_SUB. With `whole_track`, every live source of the
+ * track (a malformed track ends them all). A no-op when the named source is
+ * not Established -- the core refuses its terminal -- and for a stale handle
+ * or generation; idempotent. It changes nothing else: delivery, terminals and
+ * their cleanup stay the caller's. */
+MOQR_CORE_API void moqr_core_internal_source_ending(moqr_core_t *core,
+                                                    moqr_track_t track,
+                                                    uint64_t source_gen,
+                                                    bool whole_track);
+
 /* The track is malformed, found through the established source `track_gen`
  * names: every downstream subscriber is terminated with `status` at once
  * and every source ends -- the named one by its owner, which cancels it,

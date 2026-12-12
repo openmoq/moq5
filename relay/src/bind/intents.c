@@ -631,6 +631,19 @@ bind_try_intent(moqr_bind_t *b, const moqr_intent_t *it, uint64_t now_us,
             }
             return true;
         }
+        if (!moqr_core_internal_ack_current(b->core, it->sub)) {
+            /* No SUBSCRIBE_OK before an Established upstream subscription:
+             * the source this acceptance came from ended, or its session
+             * began closing, before the acceptance reached the wire (it
+             * may be a retry from the ordered ring). The request is refused
+             * instead; a terminal queued after it finds no subscription. */
+            (void)moqr_core_unsubscribe(b->core, it->sub, now_us);
+            moqr_intent_t refused = *it;
+            refused.kind = MOQR_INTENT_REJECT_SUB;
+            refused.error_code = MOQ_REQUEST_ERROR_DOES_NOT_EXIST;
+            return bind_try_intent(b, &refused, now_us, mode, parked_out,
+                                   defer);
+        }
         moq_subscription_t ssub = { it->cookie };
         const moqr_bind_meta_ref_t *pin = b->metadata_executing;
         /* Reserve the tracking slot BEFORE accepting on the wire: a sub

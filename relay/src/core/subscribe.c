@@ -829,6 +829,49 @@ moqr_core_internal_source_leads(const moqr_core_t *c, moqr_track_t th,
 }
 
 
+bool
+moqr_core_internal_ack_current(const moqr_core_t *c, moqr_sub_t sh)
+{
+    if (c == NULL) return false;
+    const r_sub_t *s = sub_resolve((moqr_core_t *)(uintptr_t)c, sh, NULL);
+    if (s == NULL || s->state != R_SUB_ACTIVE || s->src_done) return false;
+    const r_track_t *t = &c->tracks[s->track];
+    if (t->gen != s->track_gen_slot || t->state != R_TRACK_ACTIVE) {
+        return false;
+    }
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        const r_src_t *r = &c->srcs[i];
+        if (r->state == R_SRC_ESTABLISHED && !r->ending &&
+            r->binding < c->max_bindings &&
+            c->bindings[r->binding].gen == r->binding_gen &&
+            !c->bindings[r->binding].closing) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+void
+moqr_core_internal_source_ending(moqr_core_t *c, moqr_track_t th,
+                                 uint64_t source_gen, bool whole_track)
+{
+    if (c == NULL) return;
+    r_track_t *t = track_resolve(c, th, NULL);
+    r_src_t *named = t != NULL ? track_src_find(c, t, source_gen) : NULL;
+    /* Only an Established source's terminal can be taken (the core refuses
+     * one for a source not answered yet), so only then does it latch. */
+    if (named == NULL || named->state != R_SRC_ESTABLISHED) return;
+    named->ending = true;
+    for (uint32_t i = t->src_head; whole_track && i != R_SRC_NIL;
+         i = c->srcs[i].next) {
+        if (c->srcs[i].state != R_SRC_RELEASED) {
+            c->srcs[i].ending = true;
+        }
+    }
+}
+
+
 moqr_result_t
 moqr_core_track_metadata_managed(const moqr_core_t *c, moqr_track_t th,
                                 bool *out_managed)

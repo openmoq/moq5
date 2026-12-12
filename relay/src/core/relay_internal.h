@@ -197,6 +197,9 @@ typedef struct r_src {
     r_track_source_t kind;        /* R_TRACK_SOURCE_PULL / _PUSH           */
     r_src_state_t    state;
     bool             refused;     /* released by its own refusal           */
+    /* Its terminal has begun and the core has not taken it yet (the ring
+     * may be full): it authorizes no ACCEPT_SUB from now on. */
+    bool             ending;
     uint32_t         next;        /* the track's list (R_SRC_NIL = end)    */
     /* The source generation its intents and answers carry: the track's
      * track_gen when the source opened, so each source has its own. */
@@ -527,6 +530,9 @@ typedef struct r_binding {
     bool     cluster_negotiated;
     uint64_t peer_hop_id, relay_cost, correlation_id;
     bool     metadata_managed;
+    /* moqr_core_binding_close has begun (it is resumable): the sources this
+     * session gives authorize no ACCEPT_SUB from now on. */
+    bool     closing;
     bool     out_active;          /* one outstanding delivery              */
     bool     out_chunked;         /* outstanding delivery is a chunked rec */
     bool     out_abandoned;       /* outstanding delivery is an abandoned

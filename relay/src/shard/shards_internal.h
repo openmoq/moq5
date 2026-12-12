@@ -153,6 +153,11 @@ _Static_assert(R_CANON_FT_MAX == 4232u, "full-track canon ceiling drifted");
  * mirroring MOQ_REQUEST_ERROR_INTERNAL (moq/session.h). */
 #define R_ERR_INTERNAL       0x0u
 
+/* Wire REQUEST_ERROR code for a demand whose owner-side acceptance lost its
+ * source before it reached the channel, mirroring
+ * MOQ_REQUEST_ERROR_DOES_NOT_EXIST (moq/session.h). */
+#define R_ERR_DOES_NOT_EXIST 0x10u
+
 /* Wire REQUEST_ERROR code for a Joining FETCH whose joined subscription's
  * track is no longer the one its name resolves to, mirroring
  * MOQ_REQUEST_ERROR_INVALID_JOINING_REQUEST_ID (moq/session.h). */

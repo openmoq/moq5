@@ -1,3 +1,4 @@
+moqr_core_internal_ack_current
 moqr_core_internal_cluster_export
 moqr_core_internal_cluster_import
 moqr_core_internal_cluster_upstream_route
@@ -17,6 +18,7 @@ moqr_core_internal_retrieve_view
 moqr_core_internal_set_max_cache_duration
 moqr_core_internal_set_opener
 moqr_core_internal_source_abort
+moqr_core_internal_source_ending
 moqr_core_internal_source_idle
 moqr_core_internal_source_leads
 moqr_core_internal_source_live

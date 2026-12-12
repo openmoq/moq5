@@ -3205,6 +3205,242 @@ test_reopen_edges(void)
     return failures;
 }
 
+/* -- Who may still send a queued SUBSCRIBE_OK ---------------------------------- */
+
+/* moqr_core_internal_ack_current: an accepted subscription may be answered
+ * OK while its track has an Established source whose terminal has not begun
+ * and whose session is not closing -- any such source, not only the one
+ * whose OK accepted it. A parked or ending subscription, a stale one, or one
+ * on a track left with no such source may not. A source not answered yet
+ * does not latch (the core refuses its terminal), and neither latch outlives
+ * its source record or its session's slot. */
+static int
+test_ack_authority(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    moqr_sub_t sub = w.sub;
+    MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));   /* parked */
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 5, false, 0, 0) ==
+                   MOQR_OK);
+    drain_all(w.c);
+    MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, sub));
+    /* p1's terminal begins: nothing else is Established. */
+    moqr_core_internal_source_ending(w.c, w.th, w.gs, false);
+    MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));
+    /* p2 answers: its source authorizes the OK. */
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 6, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, sub));
+    moqr_core_internal_source_ending(w.c, w.th, w.gl, false);
+    MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));
+    MOQ_TEST_CHECK(moqr_core_source_done(w.c, w.th, w.gs,
+                                         pd_local(MOQR_PD_TRACK_ENDED), 7) ==
+                   MOQR_OK);
+    moqr_core_internal_source_ending(w.c, w.th, w.gs, false);   /* stale: no-op */
+    MOQ_TEST_CHECK(moqr_core_source_done(w.c, w.th, w.gl,
+                                         pd_local(MOQR_PD_TRACK_ENDED), 8) ==
+                   MOQR_OK);
+    drain_all(w.c);
+    MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));   /* retired */
+    failures += two_close(&w);
+
+    /* A whole-track end; a finished source; a closing session. */
+    for (int how = 0; how < 3; how++) {
+        failures += two_open(&w);
+        sub = w.sub;
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 5, false, 0, 0) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 6, false, 0, 0) ==
+                       MOQR_OK);
+        drain_all(w.c);
+        MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, sub));
+        if (how == 0) {
+            moqr_core_internal_source_ending(w.c, w.th, w.gs, true);
+            MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));
+            /* The set ends; a rejoin's new records do not keep the latch. */
+            MOQ_TEST_CHECK(moqr_core_source_done(w.c, w.th, w.gs,
+                                                 pd_local(MOQR_PD_TRACK_ENDED),
+                                                 7) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_source_done(w.c, w.th, w.gl,
+                                                 pd_local(MOQR_PD_TRACK_ENDED),
+                                                 7) == MOQR_OK);
+            drain_all(w.c);
+            moq_bytes_t nsb[3];
+            moqr_subscribe_req_t rq;
+            moqr_subscribe_req_init(&rq);
+            rq.ns = NS(nsb, "a", "b", NULL);
+            rq.name = B("x");
+            rq.cookie = 23;
+            moqr_sub_t again;
+            MOQ_TEST_CHECK(moqr_core_subscribe(w.c, w.sb, &rq, &again) == MOQR_OK);
+            moqr_intent_t its[8];
+            memset(its, 0, sizeof(its));
+            MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(w.c, its, 8), 2);
+            MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, its[0].track,
+                                                 its[0].track_gen, 8, false, 0,
+                                                 0) == MOQR_OK);
+            drain_all(w.c);
+            MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, again));
+            /* A malformed signal for a source not answered yet latches
+             * nothing: the other source still authorizes. */
+            moqr_core_internal_source_ending(w.c, its[0].track, its[1].track_gen,
+                                             true);
+            MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, again));
+        } else if (how == 1) {
+            MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_source_finish(w.c, w.th, w.gl,
+                                                   pd_local(MOQR_PD_TRACK_ENDED),
+                                                   7) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, sub));  /* p1 */
+            MOQ_TEST_CHECK(moqr_core_source_finish(w.c, w.th, w.gs,
+                                                   pd_local(MOQR_PD_TRACK_ENDED),
+                                                   8) == MOQR_OK);
+            MOQ_TEST_CHECK(w.c->subs[w.sslot].src_done);   /* still draining */
+            MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));
+        } else {
+            /* p1 closes, p2's session closes with the ring full: the
+             * resumable close stops authorizing before its first WOULD_BLOCK
+             * returns. */
+            MOQ_TEST_CHECK(moqr_core_binding_close(w.c, w.p1, 7) == MOQR_OK);
+            drain_all(w.c);
+            MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, sub));
+            moqr_binding_t observer;
+            MOQ_TEST_CHECK(moqr_core_binding_open(w.c, 900, &observer) ==
+                           MOQR_OK);
+            moq_bytes_t q[1] = { B("q") };
+            moqr_ns_t qns = { .parts = q, .count = 1 };
+            uint64_t k = 0;
+            while (moqr_core_track_status(w.c, observer, qns, B("none"), k) ==
+                   MOQR_OK && k < 1000) {
+                k++;
+            }
+            MOQ_TEST_CHECK(moqr_core_binding_close(w.c, w.p2, 8) ==
+                           MOQR_ERR_WOULD_BLOCK);
+            MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, sub) == false);
+            MOQ_TEST_CHECK(w.c->subs[w.sslot].state == R_SUB_ACTIVE);
+            drain_all(w.c);
+            MOQ_TEST_CHECK(moqr_core_binding_close(w.c, w.p2, 9) == MOQR_OK);
+            drain_all(w.c);
+            /* p2's slot, reused by a new session, starts open: its source
+             * authorizes again. */
+            {
+                moqr_revoked_grant_t rg[8];
+                size_t g = moqr_core_peek_revoked_grants(w.c, rg, 8);
+                for (size_t i = 0; i < g; i++) {
+                    moqr_core_ack_revoked_grant(w.c, rg[i].binding_cookie,
+                                                rg[i].session_cookie);
+                }
+            }
+            moqr_binding_t p4 = MOQR_BINDING_INVALID;
+            for (uint64_t k = 0; k < 4 && !moqr_binding_is_valid(p4); k++) {
+                moqr_binding_t nb;
+                MOQ_TEST_CHECK(moqr_core_binding_open(w.c, 4 + k, &nb) == MOQR_OK);
+                if (moq_handle_slot(nb._opaque) == moq_handle_slot(w.p2._opaque)) {
+                    p4 = nb;
+                }
+            }
+            MOQ_TEST_CHECK(moqr_binding_is_valid(p4) &&
+                           !moqr_binding_eq(p4, w.p2));
+            moq_bytes_t nsb[3];
+            MOQ_TEST_CHECK(moqr_core_announce(w.c, p4, NS(nsb, "a", "b", NULL)) ==
+                           MOQR_OK);
+            moqr_subscribe_req_t rq;
+            moqr_subscribe_req_init(&rq);
+            rq.ns = NS(nsb, "a", "b", NULL);
+            rq.name = B("x");
+            rq.cookie = 24;
+            moqr_sub_t again;
+            MOQ_TEST_CHECK(moqr_core_subscribe(w.c, w.sb, &rq, &again) == MOQR_OK);
+            moqr_intent_t its[8];
+            memset(its, 0, sizeof(its));
+            MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(w.c, its, 8), 1);
+            MOQ_TEST_CHECK(its[0].binding_cookie >= 4);
+            MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, its[0].track,
+                                                 its[0].track_gen, 9, false, 0,
+                                                 0) == MOQR_OK);
+            drain_all(w.c);
+            MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, again));
+        }
+        moqr_core_destroy(w.c);
+        MOQ_TEST_CHECK_EQ_INT((int)w.a.live, 0);
+    }
+    MOQ_TEST_CHECK(!moqr_core_internal_ack_current(NULL, sub));
+    MOQ_TEST_PASS("ack_authority");
+    return failures;
+}
+
+/* A binding close that takes a track's last live source while its only
+ * subscriber still drains an earlier, finished source fails over to no one:
+ * that subscriber needs no new source, so the publisher left out of the
+ * full source pool is not subscribed for it. The track goes WARM, and the
+ * subscriber gets its object, then its owed terminal. */
+static int
+test_close_drain_only(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_core_t *c = mkcore_src(&a, 1, 16, 1);
+    MOQ_TEST_CHECK(c != NULL);
+    moqr_binding_t p1, p2, sb;
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &p1) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 2, &p2) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 9, &sb) == MOQR_OK);
+    moq_bytes_t nsb[3];
+    MOQ_TEST_CHECK(moqr_core_announce(c, p2, NS(nsb, "a", "b", NULL)) == MOQR_OK);
+    moqr_subscribe_req_t rq;
+    moqr_subscribe_req_init(&rq);
+    rq.ns = NS(nsb, "a", "b", NULL);
+    rq.name = B("x");
+    rq.filter.type = MOQR_FILTER_ABSOLUTE_START;
+    rq.cookie = 21;
+    moqr_sub_t drainer, rejoin;
+    MOQ_TEST_CHECK(moqr_core_subscribe(c, sb, &rq, &drainer) == MOQR_OK);
+    moqr_intent_t its[8];
+    memset(its, 0, sizeof(its));
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 1);
+    moqr_track_t th = its[0].track;
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(c, th, its[0].track_gen, 5, false, 0,
+                                         0) == MOQR_OK);
+    MOQ_TEST_CHECK(ing(c, &a, th, 0, 0) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_source_finish(c, th, its[0].track_gen,
+                                           pd_local(MOQR_PD_SUBSCRIPTION_ENDED),
+                                           2) == MOQR_OK);
+    drain_all(c);
+    /* p1 announces; a rejoin re-opens p2 alone (no record spare for p1),
+     * and leaves again. */
+    MOQ_TEST_CHECK(moqr_core_announce(c, p1, NS(nsb, "a", NULL, NULL)) == MOQR_OK);
+    rq.cookie = 22;
+    MOQ_TEST_CHECK(moqr_core_subscribe(c, sb, &rq, &rejoin) == MOQR_OK);
+    memset(its, 0, sizeof(its));
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 1);
+    MOQ_TEST_CHECK(its[0].binding_cookie == 2);
+    MOQ_TEST_CHECK(moqr_core_unsubscribe(c, rejoin, 3) == MOQR_OK);
+    drain_all(c);
+    r_track_t *t = track_resolve(c, th, NULL);
+    MOQ_TEST_CHECK(t != NULL && t->state == R_TRACK_PENDING);
+    MOQ_TEST_CHECK(moqr_core_binding_close(c, p2, 4) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 0);
+    MOQ_TEST_CHECK(t->state == R_TRACK_WARM);
+    moqr_delivery_t d;
+    MOQ_TEST_CHECK(moqr_core_next_delivery(c, sb, 5, &d) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(d.rec.group_id, 0);
+    MOQ_TEST_CHECK(moqr_core_delivery_done(c, sb, MOQR_DELIVERY_DELIVERED, 5) ==
+                   MOQR_OK);
+    (void)moqr_core_next_delivery(c, sb, 6, &d);
+    memset(its, 0, sizeof(its));
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 1);
+    MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_SUB_DONE && its[0].cookie == 21 &&
+                   its[0].pd.value == MOQR_PD_SUBSCRIPTION_ENDED);
+    (void)drainer;
+    moqr_core_destroy(c);
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    MOQ_TEST_PASS("close_drain_only");
+    return failures;
+}
+
 /* -- A WARM track with no source to answer ------------------------------------ */
 
 /* A core with a WARM track (w, x)/t that keeps one object from a finished
@@ -3708,6 +3944,8 @@ main(void)
     failures += test_close_parked_beside_draining();
     failures += test_force_withdraw_warm_track();
     failures += test_reopen_edges();
+    failures += test_ack_authority();
+    failures += test_close_drain_only();
     failures += test_warm_no_source_paths();
     failures += test_warm_held_resumes_with_rejoin();
     failures += test_warm_timeout_owed_first();

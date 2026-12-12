@@ -362,7 +362,8 @@ MOQR_CORE_API moqr_result_t moqr_core_binding_open_with_options(
  * announcements (with NS_GONE fan-out), namespace subscriptions, pending
  * publishes, and every track source it gives. A track another live source
  * still feeds goes on with it. A track left with no live source fails its
- * subscribers over to every other matching publisher (one fresh
+ * subscribers over -- unless every one of them only drains a finished source
+ * (outside cluster mode) -- to every other matching publisher (one fresh
  * UPSTREAM_SUBSCRIBE each, the longest leading, while the source records
  * last; one in cluster mode, along the selected route, and in a core of
  * several shards or with a mirrored announce, to the longest; one that

@@ -64,9 +64,26 @@
  *   late_longer_leads  A answered alone; B's later, longer announce gets a
  *                SUBSCRIBE, and once B answers it leads: later subscribers
  *                get B's properties.
+ *   ack_close_*, ack_goaway_*, ack_malformed  the subscriber's SUBSCRIBE_OK,
+ *                made when A answers, waits in the binding's ordered output
+ *                (its session's one action slot is taken) when A's source
+ *                ends -- its session closes, a GOAWAY ends A's
+ *                subscription, or B's differing copy makes the Track
+ *                malformed (read in a pump after the subscriber's session,
+ *                so its output is not held for its events) -- with the
+ *                intent ring full. No SUBSCRIBE_OK goes out without an
+ *                Established upstream subscription (draft-16 §8.4, draft-18
+ *                §9.4, draft-22 §7.4): with A alone (_alone) the end needs
+ *                the ring, the binding drains its output before the core
+ *                takes it, and the subscriber is refused (DOES_NOT_EXIST)
+ *                with nothing else reaching it; with B also established
+ *                (_kept) A's end needs no ring, and B's source authorizes the
+ *                SUBSCRIBE_OK, which goes out, and B serves it. A malformed
+ *                Track ends B too: refused.
  */
 
 #include "relay_session_binding_harness.h"
+#include "../src/bind/bind_internal.h"
 
 /* Internal seams this suite drives directly: the core's immediate end of a
  * malformed track, and the binding's cancel of the sources it ended. */
@@ -102,6 +119,11 @@ typedef enum src_row {
     SRC_SUBGROUP_RESET_COPY,
     SRC_SUBGROUP_RESET_WHOLE,
     SRC_LATE_LONGER_LEADS,
+    SRC_ACK_CLOSE_ALONE,
+    SRC_ACK_CLOSE_KEPT,
+    SRC_ACK_GOAWAY_ALONE,
+    SRC_ACK_GOAWAY_KEPT,
+    SRC_ACK_MALFORMED,
     SRC_ROWS
 } src_row_t;
 
@@ -111,7 +133,8 @@ static const char *const src_row_names[SRC_ROWS] = {
     "streamed_differs", "datagram", "reset", "end_of_track", "leader_ends",
     "fetch_ok_leads", "late_ok", "late_object", "late_announce",
     "abort_cancels_pull", "subgroup_reset_copy", "subgroup_reset_whole",
-    "late_longer_leads",
+    "late_longer_leads", "ack_close_alone", "ack_close_kept",
+    "ack_goaway_alone", "ack_goaway_kept", "ack_malformed",
 };
 
 typedef struct src {
@@ -134,6 +157,10 @@ typedef struct src {
 #define SRC_A_LATE     8u   /* A announces only when the row says so      */
 #define SRC_NO_SUB    16u   /* no subscription to (live, cam, hd)/v       */
 #define SRC_B_LATE    32u   /* B announces only when the row says so      */
+#define SRC_SUB_DEPTH1 64u  /* the relay's session toward the subscriber
+                             * queues one action                          */
+#define SRC_SUB_FIRST 128u  /* the subscriber connects first, so a pump
+                             * reads its session before the publishers'   */
 
 /* A's events while it answers FETCHes itself. */
 static void
@@ -216,11 +243,19 @@ src_open_ex(src_t *w, moq_version_t v, uint32_t flags)
         return false;
     }
     relay_bind_test_server_streaming_objects = (flags & SRC_STREAMING) != 0;
+    if ((flags & SRC_SUB_FIRST) != 0) {
+        relay_bind_test_max_actions = (flags & SRC_SUB_DEPTH1) != 0 ? 1u : 0u;
+        w->sub = relay_bind_test_rig_connect(&w->rig, v);
+        relay_bind_test_max_actions = 0;
+    }
     w->pa = relay_bind_test_rig_connect(&w->rig, v);
     relay_bind_test_max_actions = (flags & SRC_PB_DEPTH1) != 0 ? 1u : 0u;
     w->pb = relay_bind_test_rig_connect(&w->rig, v);
+    if ((flags & SRC_SUB_FIRST) == 0) {
+        relay_bind_test_max_actions = (flags & SRC_SUB_DEPTH1) != 0 ? 1u : 0u;
+        w->sub = relay_bind_test_rig_connect(&w->rig, v);
+    }
     relay_bind_test_max_actions = 0;
-    w->sub = relay_bind_test_rig_connect(&w->rig, v);
     relay_bind_test_server_streaming_objects = false;
     if (w->pa == NULL || w->pb == NULL || w->sub == NULL) {
         return false;
@@ -368,6 +403,64 @@ src_check_malformed(src_t *w)
     R_CHECK(&w->rig, bs.session_errors == 0);
 }
 
+/* Take the relay's one action slot toward the subscriber with a namespace
+ * offer it does not transport yet (the subscriber's pair stays frozen):
+ * whatever the binding sends it next waits in the ordered output. */
+static void
+src_hold_sub(src_t *w)
+{
+    moq_bytes_t filler = B("held");
+    moq_publish_namespace_cfg_t pc;
+    moq_publish_namespace_cfg_init(&pc);
+    pc.track_namespace = (moq_namespace_t){ .parts = &filler, .count = 1 };
+    moq_announcement_t ann;
+    w->sub->frozen = true;
+    R_CHECK(&w->rig, moq_session_publish_namespace(w->sub->rsess, &pc, w->rig.now,
+                                                   &ann) == MOQ_OK);
+    R_CHECK(&w->rig, moq_session_action_capacity(w->sub->rsess) == 0);
+}
+
+/* The binding's ordered output holds exactly the subscriber's ACK. */
+static bool
+src_ack_held(src_t *w)
+{
+    return w->rig.bind->pending_count == 1 &&
+           w->rig.bind->pending[w->rig.bind->pending_head].kind ==
+               MOQR_INTENT_ACCEPT_SUB;
+}
+
+/* Free the subscriber's action slot without a bind pump, then fill the
+ * core's intent ring with answers for a session that is not connected (so
+ * they are moot when drained): the next core call that needs the ring
+ * returns MOQR_ERR_WOULD_BLOCK and the binding drains, ordered output
+ * first. */
+static void
+src_squeeze(src_t *w)
+{
+    w->sub->frozen = false;
+    relay_bind_test_rig_step_pair(&w->rig, w->sub);
+    w->sub->frozen = true;
+    R_CHECK(&w->rig, moq_session_action_capacity(w->sub->rsess) == 1);
+    moqr_binding_t observer;
+    R_CHECK(&w->rig, moqr_core_binding_open(w->rig.core, 900, &observer) ==
+                         MOQR_OK);
+    moqr_core_limits_t lim;
+    moqr_core_get_limits(w->rig.core, &lim);
+    moq_bytes_t part = B("missing");
+    moqr_ns_t ns = { .parts = &part, .count = 1 };
+    uint32_t queued = 0;
+    for (uint32_t i = 0; i <= lim.max_intents; i++) {
+        moqr_result_t rc = moqr_core_track_status(w->rig.core, observer, ns,
+                                                  B("none"), i);
+        if (rc != MOQR_OK) {
+            R_CHECK(&w->rig, rc == MOQR_ERR_WOULD_BLOCK);
+            break;
+        }
+        queued++;
+    }
+    R_CHECK(&w->rig, queued == lim.max_intents);   /* it was empty */
+}
+
 /* The objects of `group` the subscriber was delivered, each counted once,
  * and whether any arrived twice. */
 static int
@@ -402,7 +495,13 @@ src_case(moq_version_t v, src_row_t row)
                    : row == SRC_LATE_ANNOUNCE ? SRC_A_LATE
                    : row == SRC_ABORT_CANCELS_PULL ? (SRC_A_LATE | SRC_NO_SUB)
                    : row == SRC_SUBGROUP_RESET_COPY ? SRC_STREAMING
-                   : row == SRC_LATE_LONGER_LEADS ? SRC_B_LATE : 0u;
+                   : row == SRC_LATE_LONGER_LEADS ? SRC_B_LATE
+                   : row == SRC_ACK_CLOSE_ALONE || row == SRC_ACK_GOAWAY_ALONE
+                       ? (SRC_NO_SUB | SRC_SUB_DEPTH1 | SRC_B_LATE)
+                   : row == SRC_ACK_CLOSE_KEPT || row == SRC_ACK_GOAWAY_KEPT
+                       ? (SRC_NO_SUB | SRC_SUB_DEPTH1)
+                   : row == SRC_ACK_MALFORMED
+                       ? (SRC_NO_SUB | SRC_SUB_DEPTH1 | SRC_SUB_FIRST) : 0u;
     if (!src_open_ex(&w, v, flags)) {
         printf("FAIL: sources_%s d%u fixture\n", src_row_names[row],
                (unsigned)v);
@@ -989,6 +1088,78 @@ src_case(moq_version_t v, src_row_t row)
         src_send(&w, w.pb, w.pb_ps.up_sub, 0, 0, 0, 0, 'b');
         src_settle(&w);
         R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O && !twice);
+        break;
+    }
+    case SRC_ACK_CLOSE_ALONE:
+    case SRC_ACK_CLOSE_KEPT:
+    case SRC_ACK_GOAWAY_ALONE:
+    case SRC_ACK_GOAWAY_KEPT:
+    case SRC_ACK_MALFORMED: {
+        bool alone = row == SRC_ACK_CLOSE_ALONE || row == SRC_ACK_GOAWAY_ALONE;
+        bool refused = alone || row == SRC_ACK_MALFORMED;
+        R_CHECK(&w.rig, src_subscribe(&w, w.sub, &w.sh) == MOQ_OK);
+        src_settle(&w);
+        R_CHECK(&w.rig, w.pa_ps.up_subs == 1 &&
+                        w.pb_ps.up_subs == (alone ? 0 : 1));
+        src_hold_sub(&w);
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);   /* the ACK is made */
+        if (!alone) {
+            src_accept(&w, w.pb, w.pb_ps.up_sub, none);
+        }
+        if (row == SRC_ACK_MALFORMED) {
+            src_send(&w, w.pa, w.pa_ps.up_sub, 0, 0, 0, 0, 'a');
+            src_settle(&w);
+        }
+        R_CHECK(&w.rig, src_ack_held(&w));
+        R_CHECK(&w.rig, !w.s_ps.subscribe_ok && w.s_ps.subscribe_errors == 0);
+        src_squeeze(&w);
+        if (row == SRC_ACK_CLOSE_ALONE || row == SRC_ACK_CLOSE_KEPT) {
+            (void)moqr_bind_conn_close(w.rig.bind, w.pa->rsess);
+        } else if (row == SRC_ACK_MALFORMED) {
+            /* B's copy of group 0 differs in its payload. */
+            src_send(&w, w.pb, w.pb_ps.up_sub, 0, 0, 0, 0, 'b');
+            relay_bind_test_rig_step_pair(&w.rig, w.pb);
+            relay_bind_test_rig_bind_pump_once(&w.rig);
+        } else {
+            uint32_t slot = 0;
+            uint64_t handle = 0;
+            b_conn_t *cna = conn_by_session(w.rig.bind, w.pa->rsess);
+            R_CHECK(&w.rig, cna != NULL &&
+                            moqr_bind_debug_first_usub(w.rig.bind, &slot, &handle) &&
+                            slot == (uint32_t)(cna - w.rig.bind->conns));
+            moqr_bind_debug_upstream_terminated(w.rig.bind, slot,
+                                                MOQ_REQUEST_FAMILY_SUBSCRIBE,
+                                                handle, 0, w.rig.now);
+        }
+        if (refused) {
+            /* The ordered output was drained before the core took the end,
+             * and the held ACK did not survive it. */
+            R_CHECK(&w.rig, w.rig.bind->pending_count == 0 ||
+                            w.rig.bind->pending[w.rig.bind->pending_head].kind !=
+                                MOQR_INTENT_ACCEPT_SUB);
+        }
+        w.sub->frozen = false;
+        src_settle(&w);
+        src_settle(&w);
+        if (refused) {
+            R_CHECK(&w.rig, !w.s_ps.subscribe_ok && w.s_ps.subscribe_errors == 1 &&
+                            w.s_ps.sub_error_code == MOQ_REQUEST_ERROR_DOES_NOT_EXIST);
+            R_CHECK(&w.rig, w.s_ps.done_count == 0 && w.s_ps.dlv_n == 0);
+        } else {
+            R_CHECK(&w.rig, w.s_ps.subscribe_ok && w.s_ps.subscribe_errors == 0 &&
+                            w.s_ps.done_count == 0);
+            relay_bind_test_dp_send_subgroup(&w.rig, w.pb, w.pb_ps.up_sub, 0, 0);
+            src_settle(&w);
+            R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O &&
+                            !twice);
+        }
+        R_CHECK(&w.rig, !w.s_ps.session_closed);
+        moqr_bind_stats_t bs;
+        moqr_bind_get_stats(w.rig.bind, &bs);
+        R_CHECK(&w.rig, bs.session_errors == 0 && bs.ordered_failed_closed == 0);
+        moqr_core_stats_t cs;
+        moqr_core_get_stats(w.rig.core, &cs);
+        R_CHECK(&w.rig, cs.subs == (refused ? 0u : 1u));
         break;
     }
     case SRC_ROWS:

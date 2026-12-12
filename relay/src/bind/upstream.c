@@ -96,6 +96,10 @@ bind_upstream_terminated(moqr_bind_t *b, b_conn_t *cn,
             continue;
         }
         moqr_result_t rc;
+        /* This source ends before the retry below may drain queued intents:
+         * no ACCEPT_SUB among them may go out on it now. */
+        moqr_core_internal_source_ending(b->core, cn->usubs[i].track,
+                                         cn->usubs[i].track_gen, false);
         BIND_CALL_RETRY(rc, moqr_core_source_done(
             b->core, cn->usubs[i].track, cn->usubs[i].track_gen,
             bind_local_pd(bind_upstream_end_pd(how)), now_us));
@@ -757,6 +761,9 @@ bind_track_malformed(moqr_bind_t *b, b_conn_t *cn, moq_subscription_t sub,
         return;
     }
     b->malformed_tracks++;
+    /* The track ends before the retry below may drain queued intents: no
+     * ACCEPT_SUB among them may go out on its sources now. */
+    moqr_core_internal_source_ending(b->core, track, gen, true);
     bind_reset_track_streams(b, track, now_us);
     moqr_result_t rc;
     BIND_CALL_RETRY(rc, moqr_core_internal_source_malformed(
