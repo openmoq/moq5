@@ -566,6 +566,20 @@ moqr_core_internal_open_by_other(moqr_core_t *c, moqr_track_t th, uint64_t group
 }
 
 
+bool
+moqr_core_internal_subgroup_written_by(moqr_core_t *c, moqr_track_t th,
+                                       uint64_t group_id, uint64_t subgroup_id,
+                                       uint32_t conn, uint64_t src)
+{
+    if (c == NULL) {
+        return false;
+    }
+    r_track_t *t = track_resolve(c, th, NULL);
+    return t != NULL &&
+           moqr_log_subgroup_written_by(t->log, group_id, subgroup_id, conn, src);
+}
+
+
 moqr_result_t
 moqr_core_internal_set_max_cache_duration(moqr_core_t *c, moqr_track_t th,
                                  bool has_duration, uint64_t duration_ms)

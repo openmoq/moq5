@@ -985,6 +985,124 @@ moqr_core_announce(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns)
 }
 
 
+#define R_LATE_NONE    0u
+#define R_LATE_SEND    1u
+#define R_LATE_DECLINE 2u
+
+/* Whether the announce at `node` (namespace `parts`, `depth` of them) owes
+ * track `t` a late SUBSCRIBE (draft-16 §8.5, draft-18 §9.5, draft-22 §7.6:
+ * "When a relay receives an authorized PUBLISH_NAMESPACE for a namespace
+ * that matches one or more existing subscriptions to other upstream
+ * sessions, it MUST send a SUBSCRIBE to the publisher that sent the
+ * PUBLISH_NAMESPACE for each matching subscription"): the track has a
+ * subscription and a live source, the announced namespace is a prefix of
+ * the track's, and the announcing session does not already source it. A
+ * core of several shards, and a mirrored shard's announce or track, keep
+ * their single source. R_LATE_DECLINE when the track already holds
+ * max_ns_nodes live sources -- every release of them must fit an empty
+ * intent ring -- or no source record is spare. */
+static uint32_t
+late_announce_owed(const moqr_core_t *c, uint32_t ti, uint32_t node,
+                   const moq_bytes_t *parts, uint32_t depth)
+{
+    const r_track_t *t = &c->tracks[ti];
+    const r_trie_node_t *nd = &c->nodes[node];
+    if ((t->gen & 1u) == 0 || !nd->has_announce || track_src_lead(c, t) == NULL ||
+        track_sub_count(c, ti) == 0 || c->shard_count > 1 ||
+        c->bindings[nd->ann_binding].cookie >= MOQR_SHARD_COOKIE_BASE ||
+        key_part_count(&t->key) < depth) {
+        return R_LATE_NONE;
+    }
+    for (uint32_t i = 0; i < depth; i++) {
+        moq_bytes_t part = key_part(&t->key, i);
+        if (part.len != parts[i].len ||
+            (part.len != 0 && memcmp(part.data, parts[i].data, part.len) != 0)) {
+            return R_LATE_NONE;
+        }
+    }
+    for (uint32_t k = t->src_head; k != R_SRC_NIL; k = c->srcs[k].next) {
+        const r_src_t *r = &c->srcs[k];
+        if (r->state != R_SRC_RELEASED &&
+            ((r->binding == nd->ann_binding &&
+              r->binding_gen == nd->ann_binding_gen) ||
+             c->bindings[r->binding].cookie >= MOQR_SHARD_COOKIE_BASE)) {
+            return R_LATE_NONE;
+        }
+    }
+    return track_src_live_count(c, t) >= c->max_ns_nodes ||
+                   track_src_spare(c) == 0
+               ? R_LATE_DECLINE : R_LATE_SEND;
+}
+
+
+/* Send the late SUBSCRIBEs the announce at `node` owes, one per track from
+ * its cursor on, each opening a pending source behind any longer one, while
+ * the intent ring lasts; a declined track is counted as
+ * MOQR_REFUSE_SOURCES. The tracks before the cursor were settled once, so
+ * a resumed pass never sends or counts one again (a track created since
+ * subscribed every matching publisher when it opened). One the ring cannot
+ * take now stays owed for the tick (late_owed, late_next). */
+static void
+late_announce_send(moqr_core_t *c, uint32_t node)
+{
+    moq_bytes_t parts[R_SRC_TRACK_MAX];
+    uint32_t depth = 0;
+    for (uint32_t n = node; n != 0 && depth < R_SRC_TRACK_MAX;
+         n = c->nodes[n].parent) {
+        depth++;
+    }
+    uint32_t k = depth;
+    for (uint32_t n = node; n != 0 && k > 0; n = c->nodes[n].parent) {
+        parts[--k] = (moq_bytes_t){ c->nodes[n].part, c->nodes[n].part_len };
+    }
+    r_trie_node_t *nd = &c->nodes[node];
+    nd->late_owed = false;
+    for (uint32_t ti = nd->late_next; ti < c->max_tracks; ti++) {
+        uint32_t owed = late_announce_owed(c, ti, node, parts, depth);
+        if (owed == R_LATE_NONE) {
+            continue;
+        }
+        if (owed == R_LATE_DECLINE) {
+            c->refusals[MOQR_REFUSE_SOURCES]++;
+            continue;
+        }
+        if (!intent_space(c, 1)) {
+            nd->late_owed = true;
+            nd->late_next = ti;
+            c->late_owed_any = true;
+            return;
+        }
+        r_track_t *t = &c->tracks[ti];
+        const r_src_t *src = &c->srcs[track_src_add(
+            c, t, R_TRACK_SOURCE_PULL, R_SRC_PENDING, nd->ann_binding,
+            nd->ann_binding_gen, node)];
+        moqr_intent_t *it = intent_push(c, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
+        it->binding_cookie = c->bindings[nd->ann_binding].cookie;
+        it->track = track_handle(c, ti);
+        it->track_gen = src->source_gen;
+        intent_set_ns_from_key(it, &t->key);
+        r_trace(c, MOQR_TRACE_UPSTREAM_SUBSCRIBE, 4 /* late announce */, ti,
+                src->source_gen, nd->ann_binding, 0);
+    }
+}
+
+
+/* The tick's pass over announces whose late SUBSCRIBEs waited for room. */
+void
+late_announce_sweep(moqr_core_t *c)
+{
+    if (!c->late_owed_any) {
+        return;
+    }
+    c->late_owed_any = false;
+    for (uint32_t n = 0; n < c->max_ns_nodes; n++) {
+        if (c->nodes[n].late_owed) {
+            late_announce_send(c, n);   /* re-arms late_owed_any if needed */
+        }
+    }
+}
+
+
 moqr_result_t
 moqr_core_announce_ex(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
                       uint64_t session_cookie)
@@ -1076,6 +1194,10 @@ moqr_core_announce_ex(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
             it->value = key_rd32(c->ns_subs[s].prefix);
         }
     }
+    /* The late SUBSCRIBEs, after the namespace's own intents; any the ring
+     * cannot take now follow from the tick. */
+    c->nodes[node].late_next = 0;
+    late_announce_send(c, node);
     return MOQR_OK;
 }
 
@@ -1111,6 +1233,7 @@ moqr_core_unannounce(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns)
     }
     uint64_t ann_session_cookie = c->nodes[node].session_cookie;
     c->nodes[node].has_announce = false;
+    c->nodes[node].late_owed = false;
     r_room_changed(c);
     r_bump_route_epoch(c);
     r_trace(c, MOQR_TRACE_ROUTE_REMOVE, 0, node, bslot, 0, 0);
@@ -1235,6 +1358,7 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
     if (owner_cookie >= MOQR_SHARD_COOKIE_BASE) {
         return MOQR_OK;   /* mirror-owned pseudo-binding: never force-withdraw */
     }
+    c->nodes[node].late_owed = false;   /* no new SUBSCRIBE to a loser */
 
     /* -- Resumable purge: one track per reserved unit -- *
      * Each unit (a track's subscriber terminals + its upstream release)
@@ -1255,6 +1379,26 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
     for (uint32_t ti = 0; ti < c->max_tracks; ti++) {
         r_track_t *t = &c->tracks[ti];
         if (!track_sourced_by(c, t, node, ann_bslot, ann_bgen)) {
+            continue;
+        }
+        /* A late source of this announce that never answered fed the track
+         * nothing: it alone ends, by an UPSTREAM_UNSUBSCRIBE, while another
+         * source goes on, and the track is not purged. */
+        r_src_t *mine = NULL;
+        for (uint32_t k = t->src_head; k != R_SRC_NIL && mine == NULL;
+             k = c->srcs[k].next) {
+            r_src_t *r = &c->srcs[k];
+            if (r->state == R_SRC_PENDING && r->ann_node == node &&
+                r->binding == ann_bslot && r->binding_gen == ann_bgen) {
+                mine = r;
+            }
+        }
+        if (mine != NULL && track_src_other(c, t, mine, false)) {
+            if (!intent_space(c, 1)) {
+                return MOQR_ERR_WOULD_BLOCK;   /* partial; drain and retry */
+            }
+            track_src_unsubscribe(c, ti, mine);
+            (void)track_src_drop(c, t, mine);
             continue;
         }
         uint32_t unit = 0;

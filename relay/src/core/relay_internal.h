@@ -110,6 +110,11 @@ typedef struct r_trie_node {
      * a free or move skip the record scan when nothing refers here. */
     uint32_t  src_refs;
     bool      has_announce;
+    /* The announce still owes late SUBSCRIBEs the intent ring could not take
+     * when it was accepted, from track slot late_next on; the tick sends
+     * them. */
+    bool      late_owed;
+    uint32_t  late_next;
     uint32_t  ann_binding;      /* binding slot                            */
     uint32_t  ann_binding_gen;
     uint32_t  cluster_route_index; /* exact projected route, including mirrors */
@@ -642,6 +647,7 @@ struct moqr_core {
      * tag 1 (bit-identical to the pre-shard build). */
     uint16_t shard_index;
     uint16_t shard_count;
+    bool     late_owed_any;   /* some announce node has late_owed set */
     uint16_t shard_tag;
 
     uint32_t max_bindings, max_tracks, max_subs;

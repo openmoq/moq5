@@ -1475,16 +1475,43 @@ moqr_log_set_opener(moqr_log_t *log, uint64_t group_id, uint64_t subgroup_id,
     if (log == NULL) {
         return MOQR_ERR_INVAL;
     }
-    moqr_rec_t *rec = NULL;
-    moqr_result_t rc =
-        resolve_open_rec(log, group_id, subgroup_id, object_id, NULL, NULL, &rec);
-    if (rc != MOQR_OK) {
-        return rc;
+    moqr_group_t *g = group_find(log, group_id, NULL);
+    for (uint32_t s = 0; g != NULL && s < g->sg_count; s++) {
+        moqr_subgroup_t *sg = &g->sgs[s];
+        if (sg->subgroup_id != subgroup_id || sg->v.count == 0) continue;
+        moqr_rec_t *rec = &sg->v.recs[sg->v.count - 1];
+        if (rec->object_id != object_id) break;
+        rec->has_opener = true;
+        rec->opener_conn = conn;
+        rec->opener_src = src;
+        return MOQR_OK;
     }
-    rec->has_opener = true;
-    rec->opener_conn = conn;
-    rec->opener_src = src;
-    return MOQR_OK;
+    return MOQR_ERR_WRONG_STATE;
+}
+
+bool
+moqr_log_subgroup_written_by(const moqr_log_t *log, uint64_t group_id,
+                             uint64_t subgroup_id, uint32_t conn, uint64_t src)
+{
+    if (log == NULL) {
+        return false;
+    }
+    const moqr_group_t *g = group_find(log, group_id, NULL);
+    bool named = false;
+    for (uint32_t s = 0; g != NULL && s < g->sg_count; s++) {
+        const moqr_subgroup_t *sg = &g->sgs[s];
+        if (sg->subgroup_id != subgroup_id) continue;
+        for (uint32_t i = 0; i < sg->v.count; i++) {
+            const moqr_rec_t *rec = &sg->v.recs[i];
+            if (rec->has_opener) {
+                named = true;
+                if (rec->opener_conn == conn && rec->opener_src == src) {
+                    return true;
+                }
+            }
+        }
+    }
+    return !named;
 }
 
 bool

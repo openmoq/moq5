@@ -943,6 +943,7 @@ moqr_core_tick(moqr_core_t *c, uint64_t now_us)
     grant_tick(c, now_us);
     cluster_reparent_sweep(c);
     rendezvous_sweep(c, now_us);
+    late_announce_sweep(c);
     for (uint32_t i = 0; i < c->max_tracks; i++) {
         r_track_t *t = &c->tracks[i];
         if ((t->gen & 1u) == 0) {
@@ -954,6 +955,17 @@ moqr_core_tick(moqr_core_t *c, uint64_t now_us)
          * still surfaces as the cur_group < oldest TOO_OLD terminal in peek.) */
         if (track_fetch_count(c, i) == 0) {
             (void)moqr_log_tick(t->log, now_us);
+        }
+        /* A pull-led track with no subscriber and no linger armed -- its
+         * PUBLISH ended after its last subscriber left, leaving a late
+         * pull source -- lingers out like any other. */
+        if ((t->state == R_TRACK_ACTIVE || t->state == R_TRACK_PENDING) &&
+            track_src_kind(c, t) == R_TRACK_SOURCE_PULL &&
+            t->linger_deadline_us == 0 && track_sub_count(c, i) == 0) {
+            t->linger_deadline_us = now_us + c->linger_us;
+            if (t->linger_deadline_us == 0) {
+                t->linger_deadline_us = 1;   /* armed */
+            }
         }
         if (t->state == R_TRACK_ACTIVE &&
             track_src_kind(c, t) == R_TRACK_SOURCE_PULL &&
@@ -1017,6 +1029,9 @@ moqr_core_next_deadline_us(const moqr_core_t *c)
     if (c == NULL) {
         return UINT64_MAX;
     }
+    if (c->late_owed_any) {
+        return 0;   /* late SUBSCRIBEs wait for the next tick's room */
+    }
     uint64_t dl = UINT64_MAX;
     /* A held rendezvous subscription is answered TIMEOUT at its deadline. */
     for (uint32_t i = 0; i < c->max_subs; i++) {
@@ -1036,6 +1051,11 @@ moqr_core_next_deadline_us(const moqr_core_t *c)
             t->linger_deadline_us != 0 && t->linger_deadline_us < dl &&
             track_sub_count(c, i) == 0) {
             dl = t->linger_deadline_us;
+        }
+        if ((t->state == R_TRACK_ACTIVE || t->state == R_TRACK_PENDING) &&
+            track_src_kind(c, t) == R_TRACK_SOURCE_PULL &&
+            t->linger_deadline_us == 0 && track_sub_count(c, i) == 0) {
+            return 0;   /* the next tick arms its linger */
         }
         if (c->warm_idle_us != UINT64_MAX && track_reclaimable(c, i)) {
             if (t->idle_since_us == 0) {

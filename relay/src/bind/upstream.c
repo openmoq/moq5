@@ -299,6 +299,36 @@ bind_cancel_track_sources(moqr_bind_t *b, moqr_track_t track, uint64_t now_us)
 }
 
 
+/* Whether the track has a live source other than (`cn`, `src`) that this
+ * binding feeds it from. */
+bool
+bind_track_other_source(moqr_bind_t *b, moqr_track_t track, const b_conn_t *cn,
+                        uint64_t src)
+{
+    for (uint32_t c = 0; c < b->max_conns; c++) {
+        const b_conn_t *oc = &b->conns[c];
+        if (!oc->used || oc->closed) continue;
+        for (uint32_t i = 0; i < b->n_usubs; i++) {
+            const b_usub_t *us = &oc->usubs[i];
+            if (us->used && !us->cancel_owed && moqr_track_eq(us->track, track) &&
+                !(oc == cn && us->ssub._opaque == src) &&
+                moqr_core_internal_source_live(b->core, track, us->track_gen)) {
+                return true;
+            }
+        }
+        for (uint32_t i = 0; i < b->n_pubs; i++) {
+            const b_pub_t *bp = &oc->pubs[i];
+            if (bp->used && !bp->cancel_owed && moqr_track_eq(bp->track, track) &&
+                !(oc == cn && bp->pub_raw == src) &&
+                moqr_core_internal_source_live(b->core, track, bp->track_gen)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+
 /* A request terminal can arrive after a source was replaced while its
  * cancellation waited for output credit. The retained track handle alone
  * does not authorize effects on its new source. An intentionally idled

@@ -28,6 +28,9 @@ uint32_t
 cluster_select_node(moqr_core_t *c, moqr_ns_t ns, uint32_t requester,
     uint32_t requester_gen);
 
+void
+late_announce_sweep(moqr_core_t *c);
+
 uint32_t
 track_pull_nodes(moqr_core_t *c, moqr_ns_t ns, uint32_t requester,
                  uint32_t requester_gen, uint32_t *nodes);

@@ -26,6 +26,10 @@ void
 bind_dup_owners_sweep(moqr_bind_t *b);
 
 bool
+bind_track_other_source(moqr_bind_t *b, moqr_track_t track, const b_conn_t *cn,
+                        uint64_t src);
+
+bool
 bind_terminal_owns_track(moqr_bind_t *b, moqr_track_t track, uint64_t source_gen);
 
 uint32_t

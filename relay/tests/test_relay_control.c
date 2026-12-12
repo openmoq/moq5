@@ -5685,7 +5685,16 @@ test_source_failover(void)
     MOQ_TEST_CHECK(ing(c, &a, track, 1, 0, 1, 128) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_core_announce(c, pubB, NS2(nsb, "demo", "cam")) ==
                    MOQR_OK);
-    (void)drain(c, its, 16); /* ns-sub fanout noise, none expected here */
+    /* B's announce matches the track A sources: B gets its SUBSCRIBE at
+     * once, as a second source (the late-announce rule). B refuses it, so
+     * A remains the only source. */
+    n = drain(c, its, 16);
+    MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)1);
+    MOQ_TEST_CHECK_EQ_U64(its[0].kind, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
+    MOQ_TEST_CHECK_EQ_U64(its[0].binding_cookie, 200);
+    MOQ_TEST_CHECK(moqr_core_upstream_error(c, track, its[0].track_gen, 0x10,
+                                            CTRL_NOW) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(drain(c, its, 16), (size_t)0);
 
     /* A's binding dies: exactly one fresh upstream SUBSCRIBE to B, no
      * downstream terminal, no duplicate acceptance. */
@@ -5782,6 +5791,15 @@ test_source_failover_backpressure(void)
                    MOQR_OK);
     MOQ_TEST_CHECK(moqr_core_announce(c, pubB, NS2(nsb, "demo", "cam")) ==
                    MOQR_OK);
+    /* B's late SUBSCRIBE for the track, refused: A stays the only source,
+     * so its close below has to fail over. */
+    n = drain(c, its, 8);
+    MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)1);
+    MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE &&
+                   its[0].binding_cookie == 200);
+    MOQ_TEST_CHECK(moqr_core_upstream_error(c, track, its[0].track_gen, 0x10,
+                                            CTRL_NOW) == MOQR_OK);
+    (void)drain(c, its, 8);
 
     /* FILL the intent ring so the failover's reservation must fail */
     moq_bytes_t nsb2[2];
@@ -8710,7 +8728,8 @@ test_gap_lifetime(int mode, bool b_reset)
 /* A record still arriving names the source that opened it: another source
  * (another connection, or another request on the same one) is told the
  * record is not its own, the opener is not, and once the record completes
- * nobody is. A record that names no opener refuses no source. */
+ * nobody is. A record that names no opener refuses no source. A subgroup
+ * knows which sources wrote its records. */
 static int
 test_open_record_opener(void)
 {
@@ -8733,7 +8752,17 @@ test_open_record_opener(void)
     MOQ_TEST_CHECK(append1(c, &a, track, 4, 0, 0, 2, 0x31) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_core_complete_record(c, track, 4, 0, 0) == MOQR_OK);
     MOQ_TEST_CHECK(!moqr_core_internal_open_by_other(c, track, 4, 0, 0, 2, 77));
+    /* The writer of a subgroup's newest record can be named in any state, as
+     * for a whole Object; a complete record still refuses no source, and the
+     * subgroup knows who wrote it. A subgroup with no named writer counts as
+     * written by anyone. Only the newest record takes a name. */
     MOQ_TEST_CHECK(moqr_core_internal_set_opener(c, track, 4, 0, 0, 1, 77) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(!moqr_core_internal_open_by_other(c, track, 4, 0, 0, 2, 77));
+    MOQ_TEST_CHECK(moqr_core_internal_subgroup_written_by(c, track, 4, 0, 1, 77));
+    MOQ_TEST_CHECK(!moqr_core_internal_subgroup_written_by(c, track, 4, 0, 2, 77));
+    MOQ_TEST_CHECK(moqr_core_internal_subgroup_written_by(c, track, 4, 9, 2, 77));
+    MOQ_TEST_CHECK(moqr_core_internal_set_opener(c, track, 4, 0, 7, 1, 77) ==
                    MOQR_ERR_WRONG_STATE);
     moqr_core_destroy(c);
     MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);

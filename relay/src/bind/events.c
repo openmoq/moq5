@@ -608,6 +608,14 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
             ob->payload = NULL;
             ob->properties = NULL;
             bind_note_relay_largest(b, track);
+            if (!ob->datagram) {
+                /* Its writer, so a subgroup reset can be attributed. */
+                uint64_t wsrc = moq_subscription_is_valid(ob->sub)
+                                    ? ob->sub._opaque : ob->pub._opaque;
+                (void)moqr_core_internal_set_opener(
+                    b->core, track, ob->group_id, ob->subgroup_id,
+                    ob->object_id, bind_conn_slot(b, cn), wsrc);
+            }
         } else {
             /* event cleanup releases the refs */
             bind_ingest_refused(b, cn, track, &d, irc, ob->sub, ob->pub, now_us);
@@ -660,6 +668,9 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
             if (irc == MOQR_OK) {
                 oc->properties = NULL;
                 bind_note_relay_largest(b, track);
+                (void)moqr_core_internal_set_opener(b->core, track, oc->group_id,
+                                                    oc->subgroup_id, oc->object_id,
+                                                    bind_conn_slot(b, cn), src);
             } else {
                 bind_ingest_refused(b, cn, track, &d, irc, oc->sub, oc->pub,
                                     now_us);
@@ -830,7 +841,18 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
          * the list keeps the first terminal recorded. */
         moq_subgroup_reset_event_t *sr = &ev->u.subgroup_reset;
         moqr_track_t track = bind_ingest_track(b, cn, sr->sub, sr->pub);
-        if (moqr_track_is_valid(track)) {
+        /* A source that sent only copies of the subgroup -- every Object it
+         * delivered there was another source's -- resets only its own
+         * stream while another source of the track goes on: the subgroup
+         * continues with the source still delivering it. With no other
+         * source left, the reset ends the subgroup as before. */
+        uint64_t rsrc = moq_subscription_is_valid(sr->sub) ? sr->sub._opaque
+                                                           : sr->pub._opaque;
+        if (moqr_track_is_valid(track) &&
+            (moqr_core_internal_subgroup_written_by(b->core, track, sr->group_id,
+                                                    sr->subgroup_id,
+                                                    bind_conn_slot(b, cn), rsrc) ||
+             !bind_track_other_source(b, track, cn, rsrc))) {
             moqr_reset_desc_t srd = bind_upstream_reset(b, cn,
                                                         sr->error_code);
             if (srd.tag != MOQR_CODE_NONE) {

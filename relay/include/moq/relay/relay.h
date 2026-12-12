@@ -279,8 +279,9 @@ typedef struct moqr_core_relay_cfg {
      * one per source of its last set, kept until a new set opens or the
      * track is freed. Every track keeps one record available, so a track
      * always gets its first source; further sources -- the other matching
-     * publishers a SUBSCRIBE goes to -- take the rest while they last, and
-     * a publisher left out for want of one is counted as
+     * publishers a SUBSCRIBE goes to, when the track opens or when they
+     * announce later -- take the rest while they last, and a publisher
+     * left out for want of one is counted as
      * MOQR_REFUSE_SOURCES. 0 = default (4 x max_tracks); floored to
      * max_tracks. */
     uint32_t max_sources;               /* def 4 x max_tracks               */
@@ -666,6 +667,22 @@ MOQR_CORE_API void moqr_core_ack_revoked_grant(moqr_core_t *core, uint64_t bindi
 
 /* -- Announce / namespace discovery ------------------------------------------ */
 
+/* Accept an announced namespace: one NS_FOUND per matching namespace
+ * subscription, and one UPSTREAM_SUBSCRIBE per track the announce owes one
+ * (draft-16 §8.5, draft-18 §9.5, draft-22 §7.6: a relay MUST send a SUBSCRIBE
+ * to the publisher of a newly accepted PUBLISH_NAMESPACE for each matching
+ * subscription) -- a track with a subscription and a live source, pull or
+ * push, pending or established, whose namespace the announce is a prefix of
+ * and which this binding does not already source. Each becomes a pending
+ * source behind any longer one; a track left out -- no source record spare,
+ * or max_ns_nodes live sources already -- is counted as
+ * MOQR_REFUSE_SOURCES. Cluster mode, a core of several shards and a mirrored
+ * shard's announce or track send none. WARM and rendezvous tracks have no
+ * live source: the rejoin and the rendezvous resume subscribe them.
+ * MOQR_ERR_WOULD_BLOCK with no change while the intent ring cannot take the
+ * NS_FOUNDs; late SUBSCRIBEs it cannot take then are sent by moqr_core_tick
+ * as room frees. MOQR_ERR_WRONG_STATE when the namespace is already
+ * announced. */
 MOQR_CORE_API moqr_result_t moqr_core_announce(moqr_core_t *core, moqr_binding_t b,
                                  moqr_ns_t ns);
 /* Like moqr_core_announce, but records the peer's wire announce handle
@@ -690,6 +707,10 @@ MOQR_CORE_API moqr_result_t moqr_core_unannounce(moqr_core_t *core, moqr_binding
  * queue therefore returns MOQR_ERR_WOULD_BLOCK with PARTIAL PROGRESS ALREADY
  * COMMITTED — the caller must drain the intents and call again until it gets
  * MOQR_OK, exactly like binding_close.
+ *
+ * A track the announce's session sources only by a SUBSCRIBE it has not
+ * answered, beside another live source, is not purged: that source alone
+ * ends, by an UPSTREAM_UNSUBSCRIBE, since it fed the track nothing.
  *
  * The one narrower guarantee that does hold: if there is not room for the
  * FIRST track unit, the call returns WOULD_BLOCK before mutating anything.
@@ -1905,8 +1926,9 @@ typedef uint32_t moqr_refuse_reason_t;
 #define MOQR_REFUSE_NAME_BYTES 5u
 #define MOQR_REFUSE_FETCHES    6u
 /* A matching publisher a SUBSCRIBE was not sent to: the source records
- * (max_sources) could take no further source for the track. The
- * subscription itself goes ahead with the others. */
+ * (max_sources) could take no further source for the track, or, for a late
+ * announce, the track already holds max_ns_nodes live sources. The
+ * subscription itself goes ahead with the sources it has. */
 #define MOQR_REFUSE_SOURCES    7u
 #define MOQR_REFUSE__COUNT     8u
 

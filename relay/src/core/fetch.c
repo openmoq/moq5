@@ -1305,10 +1305,12 @@ moqr_core_limits_resolve(const moqr_core_relay_cfg_t *cfg,
          * subscriber terminals plus its upstream releases. A track with
          * several sources can outgrow the ring; its subscribers'
          * terminals (<= max_subs) then go as a unit of their own, before
-         * the releases (<= max_ns_nodes: one source per matching
-         * announce), and a malformed track splits the same way. The
-         * linger and upstream_cancel release every live source at once,
-         * which the max_ns_nodes term covers. */
+         * the releases (<= max_ns_nodes: a new track subscribes one source
+         * per matching announce, and a late announce adds none to a track
+         * already holding max_ns_nodes live sources), and a malformed
+         * track splits the same way. The linger and upstream_cancel
+         * release every live source at once, which the max_ns_nodes term
+         * covers. */
         if ((uint64_t)out->max_subs + 1u > need) {
             need = (uint64_t)out->max_subs + 1u;
         }

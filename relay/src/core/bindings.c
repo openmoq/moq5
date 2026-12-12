@@ -498,6 +498,14 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
      * Retries re-scan and skip already-processed items (retired subs,
      * cleared announces), so no per-binding cursor state is needed. */
 
+    /* Its announces owe no further late SUBSCRIBE. */
+    for (uint32_t n = 0; n < c->max_ns_nodes; n++) {
+        if (c->nodes[n].late_owed && c->nodes[n].ann_binding == bslot &&
+            c->nodes[n].ann_binding_gen == b->gen) {
+            c->nodes[n].late_owed = false;
+        }
+    }
+
     /* Phase 1: reject parked subs on tracks this binding upstreams — with
      * the upstream gone they can never resolve — then transition each track
      * once its parked set is clear. */

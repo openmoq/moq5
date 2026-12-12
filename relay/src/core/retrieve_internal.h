@@ -257,16 +257,23 @@ MOQR_CORE_API moqr_result_t moqr_core_internal_note_gap(moqr_core_t *core, moqr_
 MOQR_CORE_API uint32_t moqr_core_internal_duplicate(moqr_core_t *core, moqr_track_t track,
                                            const moqr_log_append_desc_t *desc);
 
-/* The ingest source (`conn`, `src`, as the caller names it) that opened the
- * OPEN record at (group, subgroup, object), and whether a source is another
- * one: its chunks are a copy's, never the record's (see moqr_log_set_opener,
- * moqr_log_open_by_other). */
+/* The ingest source (`conn`, `src`, as the caller names it) that wrote the
+ * subgroup's newest record at (group, subgroup, object) -- a streamed record
+ * it opened or a whole Object it delivered -- and whether a source is
+ * another one than an OPEN record's: its chunks are a copy's, never the
+ * record's (see moqr_log_set_opener, moqr_log_open_by_other). And whether a
+ * source wrote any record of a subgroup, or none is named: a subgroup's
+ * reset from a source that sent only copies of it ends none of it (see
+ * moqr_log_subgroup_written_by). */
 MOQR_CORE_API moqr_result_t moqr_core_internal_set_opener(
     moqr_core_t *core, moqr_track_t track, uint64_t group_id, uint64_t subgroup_id,
     uint64_t object_id, uint32_t conn, uint64_t src);
 MOQR_CORE_API bool moqr_core_internal_open_by_other(
     moqr_core_t *core, moqr_track_t track, uint64_t group_id, uint64_t subgroup_id,
     uint64_t object_id, uint32_t conn, uint64_t src);
+MOQR_CORE_API bool moqr_core_internal_subgroup_written_by(
+    moqr_core_t *core, moqr_track_t track, uint64_t group_id, uint64_t subgroup_id,
+    uint32_t conn, uint64_t src);
 
 /* A streamed copy's bytes against the retained payload (see
  * moqr_log_duplicate_range). */

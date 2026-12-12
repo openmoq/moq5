@@ -88,7 +88,7 @@ typedef struct moqr_rec {
     moqr_reset_desc_t gap_reset;     /* follows_gap after an upstream RESET:
                                       * the reset that ended the previous
                                       * stream (NONE otherwise)             */
-    bool              has_opener;    /* OPEN: opener_* name its writer      */
+    bool              has_opener;    /* opener_* name its writer            */
     uint32_t          opener_conn;   /* the ingest source that opened it, as */
     uint64_t          opener_src;    /* the caller names it                 */
 } moqr_rec_t;
@@ -263,9 +263,17 @@ moqr_result_t moqr_log_note_gap(moqr_log_t *log, uint64_t group_id,
  * not compared: §7.1 lets them change. Defined in log.c. */
 uint32_t moqr_log_duplicate(const moqr_log_t *log, const moqr_log_append_desc_t *desc);
 
-/* Name the ingest source (`conn`, `src`) that opened the OPEN record at
- * (group, subgroup, object). MOQR_ERR_WRONG_STATE when no such record is
- * OPEN. Defined in log.c. */
+/* Whether the source (`conn`, `src`) wrote a record of the subgroup, or the
+ * subgroup holds no record whose writer is named (nothing to attribute).
+ * Defined in log.c. */
+bool moqr_log_subgroup_written_by(const moqr_log_t *log, uint64_t group_id,
+                                  uint64_t subgroup_id, uint32_t conn,
+                                  uint64_t src);
+
+/* Name the ingest source (`conn`, `src`) that wrote the record at (group,
+ * subgroup, object), the subgroup's newest: a streamed record it opened, or a
+ * whole Object it delivered. MOQR_ERR_WRONG_STATE when that is not the
+ * subgroup's newest record. Defined in log.c. */
 moqr_result_t moqr_log_set_opener(moqr_log_t *log, uint64_t group_id,
                                   uint64_t subgroup_id, uint64_t object_id,
                                   uint32_t conn, uint64_t src);
