@@ -351,7 +351,7 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                 moqr_result_t mrc;
                 b->malformed_tracks++;
                 bind_reset_track_streams(b, track, now_us);
-                BIND_CALL_RETRY(mrc, moqr_core_source_done(
+                BIND_CALL_RETRY(mrc, moqr_core_internal_source_malformed(
                     b->core, track, cn->usubs[i].track_gen,
                     bind_local_pd(MOQR_PD_MALFORMED_TRACK), now_us));
                 if (mrc != MOQR_OK && mrc != MOQR_ERR_STALE_HANDLE &&
@@ -876,7 +876,7 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
              * queues no intent and cannot be refused for room). */
             moqr_result_t lrc;
             if (malformed) {
-                BIND_CALL_RETRY(lrc, moqr_core_source_done(
+                BIND_CALL_RETRY(lrc, moqr_core_internal_source_malformed(
                     b->core, cn->pubs[i].track, cn->pubs[i].track_gen,
                     bind_local_pd(MOQR_PD_MALFORMED_TRACK), now_us));
                 if (lrc == MOQR_ERR_WOULD_BLOCK) {

@@ -48,6 +48,22 @@ r_src_t *
 track_src_lead(const moqr_core_t *c, const r_track_t *t);
 
 r_src_t *
+track_src_find(const moqr_core_t *c, const r_track_t *t, uint64_t source_gen);
+
+bool
+track_src_other(const moqr_core_t *c, const r_track_t *t, const r_src_t *skip,
+                bool established);
+
+bool
+track_src_drop(moqr_core_t *c, r_track_t *t, r_src_t *r);
+
+uint32_t
+track_src_live_count(const moqr_core_t *c, const r_track_t *t);
+
+void
+track_src_unsubscribe(moqr_core_t *c, uint32_t slot, const r_src_t *r);
+
+r_src_t *
 track_src_provenance(const moqr_core_t *c, const r_track_t *t);
 
 r_track_source_t

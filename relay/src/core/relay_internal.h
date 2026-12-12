@@ -188,6 +188,9 @@ typedef struct r_src {
     r_track_source_t kind;        /* R_TRACK_SOURCE_PULL / _PUSH           */
     r_src_state_t    state;
     uint32_t         next;        /* the track's list (R_SRC_NIL = end)    */
+    /* The source generation its intents and answers carry: the track's
+     * track_gen when the source opened, so each source has its own. */
+    uint64_t         source_gen;
     uint32_t         depth;       /* matched namespace length              */
     uint32_t         binding;     /* the upstream session                  */
     uint32_t         binding_gen;
@@ -210,7 +213,10 @@ typedef struct r_track {
      * namespace first. Force-withdraw purges by their stored announce
      * identity, never a re-derived longest prefix. */
     uint32_t        src_head;
-    uint64_t        track_gen;    /* upstream attempt identity guard       */
+    /* The newest source generation: each source opened takes the next one,
+     * and releasing the track's last source takes one more (a release by an
+     * upstream refusal does not). */
+    uint64_t        track_gen;
     uint64_t        cluster_route_lifetime;
     uint64_t        cluster_origin;
     uint64_t        cluster_requester_hop, cluster_requester_correlation;

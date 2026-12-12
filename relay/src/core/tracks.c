@@ -327,6 +327,7 @@ track_src_add(moqr_core_t *c, r_track_t *t, r_track_source_t kind,
     r->used = true;
     r->kind = kind;
     r->state = state;
+    r->source_gen = ++t->track_gen;
     r->binding = binding;
     r->binding_gen = binding_gen;
     r->ann_node = ann_node;
@@ -398,6 +399,94 @@ track_src_lead(const moqr_core_t *c, const r_track_t *t)
         }
     }
     return pending;
+}
+
+
+/* The live source the generation names, or NULL. */
+r_src_t *
+track_src_find(const moqr_core_t *c, const r_track_t *t, uint64_t source_gen)
+{
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        r_src_t *r = &c->srcs[i];
+        if (r->state != R_SRC_RELEASED && r->source_gen == source_gen) {
+            return r;
+        }
+    }
+    return NULL;
+}
+
+
+/* Whether a live source other than `skip` remains; with `established`, one
+ * that is established. */
+bool
+track_src_other(const moqr_core_t *c, const r_track_t *t, const r_src_t *skip,
+                bool established)
+{
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        const r_src_t *r = &c->srcs[i];
+        if (r != skip && r->state != R_SRC_RELEASED &&
+            (!established || r->state == R_SRC_ESTABLISHED)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+/* The track's live sources. */
+uint32_t
+track_src_live_count(const moqr_core_t *c, const r_track_t *t)
+{
+    uint32_t n = 0;
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        n += c->srcs[i].state != R_SRC_RELEASED ? 1u : 0u;
+    }
+    return n;
+}
+
+
+/* Queue the UPSTREAM_UNSUBSCRIBE that retires live source `r` of the track
+ * in `slot`, toward its binding while that binding lives. The caller has
+ * reserved the intent. */
+void
+track_src_unsubscribe(moqr_core_t *c, uint32_t slot, const r_src_t *r)
+{
+    moqr_intent_t *it = intent_push(c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
+    it->track = track_handle(c, slot);
+    it->track_gen = r->source_gen;
+    it->cookie = r->upstream_cookie;
+    if ((c->bindings[r->binding].gen & 1u) != 0) {
+        it->binding_cookie = c->bindings[r->binding].cookie;
+    }
+}
+
+
+/* Source `r` of the track is gone. While another live source remains it
+ * keeps the track going: the record is returned to the pool and the track is
+ * ACTIVE if an established source remains, else PENDING; true. Otherwise
+ * nothing changes and the caller releases the track as its last source;
+ * false. */
+bool
+track_src_drop(moqr_core_t *c, r_track_t *t, r_src_t *r)
+{
+    if (!track_src_other(c, t, r, false)) {
+        return false;
+    }
+    uint32_t i = (uint32_t)(r - c->srcs);
+    uint32_t *link = &t->src_head;
+    while (*link != i) {
+        link = &c->srcs[*link].next;
+    }
+    *link = r->next;
+    if (r->ann_node != UINT32_MAX) {
+        c->nodes[r->ann_node].src_refs--;
+    }
+    memset(r, 0, sizeof(*r));
+    r->next = c->src_free;
+    c->src_free = i;
+    t->state = track_src_other(c, t, NULL, true) ? R_TRACK_ACTIVE
+                                                 : R_TRACK_PENDING;
+    return true;
 }
 
 

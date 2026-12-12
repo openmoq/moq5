@@ -896,7 +896,6 @@ rendezvous_sweep(moqr_core_t *c, uint64_t now_us)
                 continue;   /* next tick; the deadline does not move */
             }
             t->state = R_TRACK_PENDING;
-            t->track_gen++;
             const r_src_t *src = track_src_open(
                 c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
                 c->nodes[pub_node].ann_binding_gen, pub_node);
@@ -966,17 +965,14 @@ moqr_core_tick(moqr_core_t *c, uint64_t now_us)
             t->linger_deadline_us != 0 &&
             now_us >= t->linger_deadline_us &&
             track_sub_count(c, i) == 0) {
-            if (!intent_space(c, 1)) {
+            if (!intent_space(c, track_src_live_count(c, t))) {
                 continue;   /* retry next tick; deterministic given inputs */
             }
-            const r_src_t *src = track_src_lead(c, t);
-            moqr_intent_t *it = intent_push(c,
-                                            MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
-            it->track = track_handle(c, i);
-            it->track_gen = t->track_gen;
-            it->cookie = src->upstream_cookie;
-            if ((c->bindings[src->binding].gen & 1u) != 0) {
-                it->binding_cookie = c->bindings[src->binding].cookie;
+            for (uint32_t k = t->src_head; k != R_SRC_NIL;
+                 k = c->srcs[k].next) {
+                if (c->srcs[k].state != R_SRC_RELEASED) {
+                    track_src_unsubscribe(c, i, &c->srcs[k]);
+                }
             }
             t->linger_deadline_us = 0;
             track_src_release(c, t);

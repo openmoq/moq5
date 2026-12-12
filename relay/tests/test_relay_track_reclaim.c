@@ -794,8 +794,11 @@ free_path_case(int path)
         MOQ_TEST_CHECK(moqr_core_binding_close(c, pb, 20) == MOQR_OK);
         break;
     case FREE_BY_AGED_TICK:
+        /* The close ends the rejoined subscriber: no other announce for
+         * "v" to fail over to. */
         MOQ_TEST_CHECK(moqr_core_binding_close(c, pb, 20) == MOQR_OK);
-        MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 21) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 21) ==
+                       MOQR_ERR_STALE_HANDLE);
         MOQ_TEST_CHECK(moqr_core_tick(c, 100) == MOQR_OK);
         break;
     case FREE_BY_FORCE_WITHDRAW:
@@ -804,7 +807,8 @@ free_path_case(int path)
         break;
     case FREE_BY_CAPACITY:
         MOQ_TEST_CHECK(moqr_core_binding_close(c, pb, 20) == MOQR_OK);
-        MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 21) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 21) ==
+                       MOQR_ERR_STALE_HANDLE);
         {
             moqr_sub_t s2;
             MOQ_TEST_CHECK(subscribe(c, sb, "o", "x", 10, &s2) == MOQR_OK);
@@ -812,7 +816,8 @@ free_path_case(int path)
         break;
     case FREE_BY_IDLE:
         MOQ_TEST_CHECK(moqr_core_binding_close(c, pb, 20) == MOQR_OK);
-        MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 21) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 21) ==
+                       MOQR_ERR_STALE_HANDLE);
         MOQ_TEST_CHECK(moqr_core_tick(c, 1000) == MOQR_OK);    /* arms */
         MOQ_TEST_CHECK(moqr_core_tick(c, 2000) == MOQR_OK);    /* frees */
         break;

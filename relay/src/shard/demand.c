@@ -563,14 +563,12 @@ shard_pd_forwarded(moqr_pd_desc_t pd)
 
 
 /* A track handle identifies retained storage; a source transition can keep
- * that handle and change only track_gen. Every queued response must match
- * the current source generation before touching that storage. */
+ * that handle and change only the source generation. Every queued response
+ * must name a live source of the track before touching that storage. */
 static bool
 pend_source_current(const r_mgr *m, const r_pdemand *d)
 {
-    uint64_t generation = 0;
-    return moqr_core_track_current_generation(m->core, d->track, &generation)
-               == MOQR_OK && generation == d->track_gen;
+    return moqr_core_internal_source_live(m->core, d->track, d->track_gen);
 }
 
 

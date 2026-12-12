@@ -329,7 +329,6 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         pub_node = (c->cluster_enabled ? cluster_select_node(c, req->ns, bslot, b->gen) : trie_longest_announce(c, req->ns));
         r_track_t *t = &c->tracks[tslot];
         t->state = R_TRACK_PENDING;
-        t->track_gen++;
         const r_src_t *src = track_src_open(
             c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
             c->nodes[pub_node].ann_binding_gen, pub_node);
@@ -468,7 +467,6 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         uint32_t pub_node = (c->cluster_enabled ? cluster_select_node(c, req->ns, bslot, b->gen) : trie_longest_announce(c, req->ns));
         if (pub_node != UINT32_MAX) {
             t->state = R_TRACK_PENDING;
-            t->track_gen++;
             const r_src_t *src = track_src_open(
                 c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
                 c->nodes[pub_node].ann_binding_gen, pub_node);
@@ -773,6 +771,16 @@ moqr_core_internal_source_idle(const moqr_core_t *c, moqr_track_t th,
     const r_track_t *t = track_resolve((moqr_core_t *)(uintptr_t)c, th, NULL);
     return t != NULL && t->state == R_TRACK_WARM &&
         track_src_lead(c, t) == NULL && t->track_gen == old_source_gen + 1;
+}
+
+
+bool
+moqr_core_internal_source_live(const moqr_core_t *c, moqr_track_t th,
+                               uint64_t source_gen)
+{
+    if (c == NULL) return false;
+    const r_track_t *t = track_resolve((moqr_core_t *)(uintptr_t)c, th, NULL);
+    return t != NULL && track_src_find(c, t, source_gen) != NULL;
 }
 
 

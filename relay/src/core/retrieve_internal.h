@@ -150,13 +150,37 @@ MOQR_CORE_API moqr_result_t moqr_core_internal_rendezvous_expire(moqr_core_t *co
 MOQR_CORE_API bool moqr_core_internal_source_idle(const moqr_core_t *core,
     moqr_track_t track, uint64_t old_source_gen);
 
-/* The immediate end of a failed source for when moqr_core_source_done
- * cannot queue its terminals (MOQR_ERR_WOULD_BLOCK that a drain did not
- * clear): every subscription of the track is retired with `status` by its
- * binding's next delivery scan, before anything else is delivered for it,
- * and the source is released now, exactly as by moqr_core_source_done. It
- * queues no intent and is never refused for room: MOQR_OK, MOQR_ERR_INVAL,
- * MOQR_ERR_STALE_HANDLE or MOQR_ERR_WRONG_STATE (the track is not ACTIVE). */
+/* True while `source_gen` names a live source of the track -- one whose
+ * UPSTREAM_SUBSCRIBE is unanswered or answered OK, or an accepted PUBLISH.
+ * A track can hold several sources, each with its own generation, so this
+ * is the test a source's own objects and terminals apply, where
+ * moqr_core_track_current_generation names only the newest. Pure; false for
+ * a NULL core or a dead or replaced handle. */
+MOQR_CORE_API bool moqr_core_internal_source_live(const moqr_core_t *core,
+    moqr_track_t track, uint64_t source_gen);
+
+/* The track is malformed, found through the established source `track_gen`
+ * names: every downstream subscriber is terminated with `status` at once
+ * and every source ends -- the named one by its owner, which cancels it,
+ * every other live one by an UPSTREAM_UNSUBSCRIBE. Reserve-before-mutate:
+ * MOQR_ERR_WOULD_BLOCK with no state change when the intent ring cannot take
+ * one intent per subscriber and per other live source. MOQR_OK,
+ * MOQR_ERR_INVAL, MOQR_ERR_STALE_HANDLE (no such live source) or
+ * MOQR_ERR_WRONG_STATE (the source has had no answer yet). */
+MOQR_CORE_API moqr_result_t moqr_core_internal_source_malformed(
+    moqr_core_t *core, moqr_track_t track, uint64_t track_gen,
+    moqr_pd_desc_t status, uint64_t now_us);
+
+/* The immediate end of a failed source for when moqr_core_source_done or
+ * moqr_core_internal_source_malformed cannot queue its terminals
+ * (MOQR_ERR_WOULD_BLOCK that a drain did not clear): every subscription of
+ * the track is retired with `status` by its binding's next delivery scan,
+ * before anything else is delivered for it -- whatever other source
+ * remains -- and the named source is released now, as by
+ * moqr_core_source_done. Other live sources are not cancelled: it queues no
+ * intent and is never refused for room. MOQR_OK, MOQR_ERR_INVAL,
+ * MOQR_ERR_STALE_HANDLE (no such live source) or MOQR_ERR_WRONG_STATE (the
+ * source has had no answer yet). */
 MOQR_CORE_API moqr_result_t moqr_core_internal_source_abort(
     moqr_core_t *core, moqr_track_t track, uint64_t track_gen,
     moqr_pd_desc_t status);

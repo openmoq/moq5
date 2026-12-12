@@ -1327,19 +1327,16 @@ moqr_core_get_limits(const moqr_core_t *c, moqr_core_limits_t *out)
 }
 
 
-moqr_result_t
-moqr_core_upstream_lost(moqr_core_t *c, moqr_track_t th, uint64_t track_gen)
+/* Source `src` of the track in `tslot` is gone. Another live source keeps
+ * the track going (track_src_drop). Without one the track's sources are
+ * released: the generation moves on so a late answer is refused, and the
+ * track is freed when nothing is retained, subscribed or fetched, else kept
+ * WARM for a rejoin. */
+static void
+source_gone(moqr_core_t *c, uint32_t tslot, r_track_t *t, r_src_t *src)
 {
-    if (c == NULL) {
-        return MOQR_ERR_INVAL;
-    }
-    uint32_t tslot = 0;
-    r_track_t *t = track_resolve(c, th, &tslot);
-    if (t == NULL || t->track_gen != track_gen) {
-        return MOQR_ERR_STALE_HANDLE;
-    }
-    if (t->state != R_TRACK_ACTIVE) {
-        return MOQR_ERR_WRONG_STATE;
+    if (track_src_drop(c, t, src)) {
+        return;
     }
     track_src_release(c, t);
     t->track_gen++;
@@ -1353,45 +1350,49 @@ moqr_core_upstream_lost(moqr_core_t *c, moqr_track_t th, uint64_t track_gen)
         track_touch(c, tslot);   /* source released: last use */
         r_room_changed(c);
     }
-    return MOQR_OK;
 }
 
 
-/* The track's SOURCE ended gracefully — a pull upstream that sent SUBSCRIBE_DONE
- * or a push publisher that finished (PUBLISH_FINISHED). Terminate every
- * downstream subscriber on the track with a wire SUBSCRIBE_DONE carrying
- * `status`, then release the source — mirroring moqr_core_upstream_lost (WARM if
- * retained content remains for a rejoin, else freed) — so no downstream hangs
- * behind a now-sourceless ACTIVE track. Generation-guarded like the other
- * upstream resolutions; a stale or non-ACTIVE track is refused. Reserve-before-
- * mutate: needs one intent per downstream sub, so a short ring returns
- * MOQR_ERR_WOULD_BLOCK with NO state change and the binding retries after a
- * drain. */
+/* The established source the generation names, for the source ends below:
+ * MOQR_ERR_STALE_HANDLE when it names no live source of the track,
+ * MOQR_ERR_WRONG_STATE when that source has had no answer yet. */
+static moqr_result_t
+source_established(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
+                   uint32_t *tslot, r_track_t **t, r_src_t **src)
+{
+    *t = track_resolve(c, th, tslot);
+    *src = *t != NULL ? track_src_find(c, *t, track_gen) : NULL;
+    if (*src == NULL) {
+        return MOQR_ERR_STALE_HANDLE;
+    }
+    return (*src)->state == R_SRC_ESTABLISHED ? MOQR_OK : MOQR_ERR_WRONG_STATE;
+}
+
+
 moqr_result_t
-moqr_core_source_done(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
-                      moqr_pd_desc_t status, uint64_t now_us)
+moqr_core_upstream_lost(moqr_core_t *c, moqr_track_t th, uint64_t track_gen)
 {
     if (c == NULL) {
         return MOQR_ERR_INVAL;
     }
-    /* Reject a corrupt terminal before retiring anything: every downstream subscription must stay live. */
-    if (!moqr_pd_desc_valid(status)) {
-        return MOQR_ERR_INVAL;
-    }
     uint32_t tslot = 0;
-    r_track_t *t = track_resolve(c, th, &tslot);
-    if (t == NULL || t->track_gen != track_gen) {
-        return MOQR_ERR_STALE_HANDLE;
+    r_track_t *t = NULL;
+    r_src_t *src = NULL;
+    moqr_result_t rc = source_established(c, th, track_gen, &tslot, &t, &src);
+    if (rc != MOQR_OK) {
+        return rc;
     }
-    if (t->state != R_TRACK_ACTIVE) {
-        return MOQR_ERR_WRONG_STATE;
-    }
-    /* One SUB_DONE per downstream sub, reserved up front: either every
-     * subscriber is told or none is (no partial termination on a short ring). */
-    uint32_t n = track_sub_count(c, tslot);
-    if (n > 0 && !intent_space(c, n)) {
-        return MOQR_ERR_WOULD_BLOCK;
-    }
+    source_gone(c, tslot, t, src);
+    return MOQR_OK;
+}
+
+
+/* One SUB_DONE carrying `status` per downstream sub of the track, each sub
+ * retired; the caller has reserved the intents. */
+static void
+subs_done_all(moqr_core_t *c, uint32_t tslot, moqr_pd_desc_t status,
+              uint64_t now_us)
+{
     uint32_t tgen = c->tracks[tslot].gen; /* pool gen; stable across the loop */
     for (uint32_t i = 0; i < c->max_subs; i++) {
         r_sub_t *s = &c->subs[i];
@@ -1411,21 +1412,88 @@ moqr_core_source_done(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
         it->pd = status; /* the forwarded terminal, with its own origin */
         sub_retire(c, i, now_us);
     }
-    /* Release the upstream, mirroring moqr_core_upstream_lost: bump the gen so a
-     * late upstream resolution is refused; keep retained content WARM for a
-     * rejoin, or free the track when nothing remains. */
-    track_src_release(c, t);
-    t->track_gen++;
-    moqr_log_stats_t ls;
-    moqr_log_get_stats(t->log, &ls);
-    if (ls.record_count == 0 && track_sub_count(c, tslot) == 0 &&
-        track_fetch_count(c, tslot) == 0) {
-        track_free_slot(c, tslot);
-    } else {
-        t->state = R_TRACK_WARM;
-        track_touch(c, tslot);   /* source released: last use */
-        r_room_changed(c);
+}
+
+
+/* A SOURCE of the track ended with a terminal -- a pull upstream that sent
+ * SUBSCRIBE_DONE or a push publisher that finished (PUBLISH_FINISHED). While
+ * another established source remains, the subscribers keep receiving from it
+ * and only this source ends. When it was the last established source, every
+ * downstream subscriber on the track is terminated with a wire SUBSCRIBE_DONE
+ * carrying `status` and the source is released (source_gone), so no
+ * downstream hangs behind a sourceless ACTIVE track. Reserve-before-mutate:
+ * needs one intent per downstream sub, so a short ring returns
+ * MOQR_ERR_WOULD_BLOCK with NO state change and the binding retries after a
+ * drain. */
+moqr_result_t
+moqr_core_source_done(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
+                      moqr_pd_desc_t status, uint64_t now_us)
+{
+    if (c == NULL) {
+        return MOQR_ERR_INVAL;
     }
+    /* Reject a corrupt terminal before retiring anything: every downstream subscription must stay live. */
+    if (!moqr_pd_desc_valid(status)) {
+        return MOQR_ERR_INVAL;
+    }
+    uint32_t tslot = 0;
+    r_track_t *t = NULL;
+    r_src_t *src = NULL;
+    moqr_result_t rc = source_established(c, th, track_gen, &tslot, &t, &src);
+    if (rc != MOQR_OK) {
+        return rc;
+    }
+    if (track_src_other(c, t, src, true)) {
+        (void)track_src_drop(c, t, src);
+        return MOQR_OK;
+    }
+    /* One SUB_DONE per downstream sub, reserved up front: either every
+     * subscriber is told or none is (no partial termination on a short ring). */
+    uint32_t n = track_sub_count(c, tslot);
+    if (n > 0 && !intent_space(c, n)) {
+        return MOQR_ERR_WOULD_BLOCK;
+    }
+    subs_done_all(c, tslot, status, now_us);
+    source_gone(c, tslot, t, src);
+    return MOQR_OK;
+}
+
+
+/* The track is malformed (draft-16 §8.6 duplicate rules, draft-18 §9.1,
+ * draft-22 §7.1, §12.1), found through the source the generation names:
+ * every downstream subscriber is terminated with `status` at once and every
+ * source ends -- the named one by its owner, which cancels it, every other
+ * live one by an UPSTREAM_UNSUBSCRIBE -- since no source can be told apart
+ * from the copies the track already merged. Reserve-before-mutate: one
+ * intent per subscriber and per other live source, MOQR_ERR_WOULD_BLOCK with
+ * no state change. */
+moqr_result_t
+moqr_core_internal_source_malformed(moqr_core_t *c, moqr_track_t th,
+                                    uint64_t track_gen, moqr_pd_desc_t status,
+                                    uint64_t now_us)
+{
+    if (c == NULL || !moqr_pd_desc_valid(status)) {
+        return MOQR_ERR_INVAL;
+    }
+    uint32_t tslot = 0;
+    r_track_t *t = NULL;
+    r_src_t *src = NULL;
+    moqr_result_t rc = source_established(c, th, track_gen, &tslot, &t, &src);
+    if (rc != MOQR_OK) {
+        return rc;
+    }
+    uint32_t n = track_sub_count(c, tslot) + track_src_live_count(c, t) - 1u;
+    if (n > 0 && !intent_space(c, n)) {
+        return MOQR_ERR_WOULD_BLOCK;
+    }
+    subs_done_all(c, tslot, status, now_us);
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        if (&c->srcs[i] != src && c->srcs[i].state != R_SRC_RELEASED) {
+            track_src_unsubscribe(c, tslot, &c->srcs[i]);
+            c->srcs[i].state = R_SRC_RELEASED;
+        }
+    }
+    source_gone(c, tslot, t, src);
     return MOQR_OK;
 }
 
@@ -1434,18 +1502,22 @@ moqr_core_source_done(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
  * scans; `abort` selects the immediate ending (below) over the graceful one.
  *
  * Graceful: the track's SOURCE finished and no further objects will be
- * admitted for it. Every forwarding downstream subscriber keeps what was
- * already admitted -- its pending records, notices and FINs are delivered in
- * their usual order -- and retires with a SUB_DONE carrying `status` from
- * moqr_core_next_delivery once nothing is left to deliver for it, so the
- * terminal follows the data (draft-18 section 10.11, draft-22 section 9.9:
- * the publisher sends PUBLISH_DONE after closing its streams, and a relay
- * forwarding that subscription is that publisher for its subscribers). A
- * paused subscriber (Forward=0) has asked for nothing further and retires on
- * its binding's next delivery scan. Every terminal is produced by that scan,
- * so finishing queues no intent and cannot be refused for intent room: the
- * caller never has to keep a finished source alive to retry. The source is
- * released exactly as by moqr_core_source_done (in either ending). */
+ * admitted for it. While another established source remains, the
+ * subscribers keep receiving from it and only this source ends. When it was
+ * the last established source, every forwarding downstream subscriber keeps
+ * what was already admitted -- its pending records, notices and FINs are
+ * delivered in their usual order -- and retires with a SUB_DONE carrying
+ * `status` from moqr_core_next_delivery once nothing is left to deliver for
+ * it, so the terminal follows the data (draft-18 section 10.11, draft-22
+ * section 9.9: the publisher sends PUBLISH_DONE after closing its streams,
+ * and a relay forwarding that subscription is that publisher for its
+ * subscribers). A paused subscriber (Forward=0) has asked for nothing
+ * further and retires on its binding's next delivery scan. Every terminal is
+ * produced by that scan, so finishing queues no intent and cannot be refused
+ * for intent room: the caller never has to keep a finished source alive to
+ * retry. The source is released as by moqr_core_source_done (in either
+ * ending); the immediate ending marks every subscriber whatever other source
+ * remains. */
 static moqr_result_t
 source_end_by_scan(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
                    moqr_pd_desc_t status, bool abort)
@@ -1457,12 +1529,15 @@ source_end_by_scan(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
         return MOQR_ERR_INVAL;
     }
     uint32_t tslot = 0;
-    r_track_t *t = track_resolve(c, th, &tslot);
-    if (t == NULL || t->track_gen != track_gen) {
-        return MOQR_ERR_STALE_HANDLE;
+    r_track_t *t = NULL;
+    r_src_t *src = NULL;
+    moqr_result_t rc = source_established(c, th, track_gen, &tslot, &t, &src);
+    if (rc != MOQR_OK) {
+        return rc;
     }
-    if (t->state != R_TRACK_ACTIVE) {
-        return MOQR_ERR_WRONG_STATE;
+    if (!abort && track_src_other(c, t, src, true)) {
+        (void)track_src_drop(c, t, src);
+        return MOQR_OK;
     }
     uint32_t tgen = c->tracks[tslot].gen;
     for (uint32_t i = 0; i < c->max_subs; i++) {
@@ -1481,18 +1556,7 @@ source_end_by_scan(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
             ready_mark(c, s->binding);
         }
     }
-    track_src_release(c, t);
-    t->track_gen++;
-    moqr_log_stats_t ls;
-    moqr_log_get_stats(t->log, &ls);
-    if (ls.record_count == 0 && track_sub_count(c, tslot) == 0 &&
-        track_fetch_count(c, tslot) == 0) {
-        track_free_slot(c, tslot);
-    } else {
-        t->state = R_TRACK_WARM;
-        track_touch(c, tslot);   /* source released: last use */
-        r_room_changed(c);
-    }
+    source_gone(c, tslot, t, src);
     return MOQR_OK;
 }
 

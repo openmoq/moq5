@@ -1253,9 +1253,11 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
         } else if (t->state == R_TRACK_ACTIVE) {
             unit += track_sub_count(c, ti);
         }
-        const r_src_t *src = track_src_lead(c, t);
-        if (src != NULL && (c->bindings[src->binding].gen & 1u) != 0) {
-            unit++;
+        for (uint32_t k = t->src_head; k != R_SRC_NIL; k = c->srcs[k].next) {
+            if (c->srcs[k].state != R_SRC_RELEASED &&
+                (c->bindings[c->srcs[k].binding].gen & 1u) != 0) {
+                unit++;   /* its upstream release */
+            }
         }
         if (!intent_space(c, unit)) {
             return MOQR_ERR_WOULD_BLOCK;   /* partial; drain and retry */
@@ -1304,13 +1306,11 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
          * outlives the purged track, and the NEXT generation's fresh
          * demand dies as a duplicate — an accepted re-announcement that
          * can never carry data again. */
-        if (src != NULL && (c->bindings[src->binding].gen & 1u) != 0) {
-            moqr_intent_t *ui =
-                intent_push(c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE);
-            ui->track = track_handle(c, ti);
-            ui->track_gen = t->track_gen;
-            ui->cookie = src->upstream_cookie;
-            ui->binding_cookie = c->bindings[src->binding].cookie;
+        for (uint32_t k = t->src_head; k != R_SRC_NIL; k = c->srcs[k].next) {
+            if (c->srcs[k].state != R_SRC_RELEASED &&
+                (c->bindings[c->srcs[k].binding].gen & 1u) != 0) {
+                track_src_unsubscribe(c, ti, &c->srcs[k]);
+            }
         }
         track_free_slot(c, ti);   /* pool-gen bump orphans any stragglers */
     }

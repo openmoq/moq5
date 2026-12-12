@@ -51,7 +51,6 @@ rendezvous_publish(moqr_core_t *c, uint32_t tslot, uint32_t bslot,
     }
     t->state = R_TRACK_ACTIVE;
     t->metadata_managed = b->metadata_managed;
-    t->track_gen++;
     track_open_push_source(c, t, ns, bslot, b->gen);
     moqr_intent_t *acc = intent_push(c, MOQR_INTENT_ACCEPT_PUBLISH);
     acc->binding_cookie = b->cookie;
@@ -225,7 +224,6 @@ moqr_core_publish_open(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
         }
         t->state = R_TRACK_ACTIVE;
         t->metadata_managed = b->metadata_managed;
-        t->track_gen++;
         track_open_push_source(c, t, ns, bslot, b->gen);
         moqr_intent_t *it = intent_push(c, MOQR_INTENT_ACCEPT_PUBLISH);
         it->binding_cookie = b->cookie;
@@ -243,7 +241,6 @@ moqr_core_publish_open(moqr_core_t *c, moqr_binding_t bh, moqr_ns_t ns,
     r_track_t *t = &c->tracks[tslot];
     t->state = R_TRACK_ACTIVE;
     t->metadata_managed = b->metadata_managed;
-    t->track_gen = 1;
     track_open_push_source(c, t, ns, bslot, b->gen);
     moqr_intent_t *it = intent_push(c, MOQR_INTENT_ACCEPT_PUBLISH);
     it->binding_cookie = b->cookie;

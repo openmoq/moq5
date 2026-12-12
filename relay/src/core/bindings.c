@@ -415,7 +415,6 @@ track_source_failover(moqr_core_t *c, uint32_t tslot, uint32_t excl_bslot,
             }
         }
         t->state = R_TRACK_PENDING;
-        t->track_gen++;
         const r_src_t *src = track_src_open(
             c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
             c->nodes[pub_node].ann_binding_gen, pub_node);
@@ -501,8 +500,21 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
      * once its parked set is clear. */
     for (uint32_t i = 0; i < c->max_tracks; i++) {
         r_track_t *t = &c->tracks[i];
-        const r_src_t *src = (t->gen & 1u) != 0 ? track_src_lead(c, t) : NULL;
-        if (src == NULL || src->binding != bslot || src->binding_gen != b->gen) {
+        /* Every source this binding gives the track ends; while another
+         * live source remains it keeps the track going. */
+        r_src_t *src = NULL;
+        do {
+            src = NULL;
+            for (uint32_t k = (t->gen & 1u) != 0 ? t->src_head : R_SRC_NIL;
+                 k != R_SRC_NIL && src == NULL; k = c->srcs[k].next) {
+                if (c->srcs[k].state != R_SRC_RELEASED &&
+                    c->srcs[k].binding == bslot &&
+                    c->srcs[k].binding_gen == b->gen) {
+                    src = &c->srcs[k];
+                }
+            }
+        } while (src != NULL && track_src_drop(c, t, src));
+        if (src == NULL) {
             continue;
         }
         if (t->state == R_TRACK_PENDING) {
@@ -523,9 +535,11 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
                 sub_retire(c, s, now_us);
             }
         }
-        if (t->state == R_TRACK_ACTIVE && track_sub_count(c, i) > 0) {
-            /* standing established demand: retarget or terminate — the
-             * one thing this close may NOT do is strand it silently */
+        if (track_sub_count(c, i) > 0) {
+            /* standing established demand -- on an ACTIVE track, or kept on
+             * a PENDING one by a WARM rejoin or an earlier source loss:
+             * retarget or terminate — the one thing this close may NOT do
+             * is strand it silently */
             bool retargeted = false;
             moqr_result_t frc =
                 track_source_failover(c, i, bslot, b->gen, 0, now_us,

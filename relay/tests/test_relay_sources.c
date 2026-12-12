@@ -9,7 +9,11 @@
  * through the public lifecycle a track holds one record, whose upstream
  * answer handle its unsubscribe carries; and a push whose namespace's longest
  * announce belongs to another binding has no announce identity, in cluster
- * mode as outside it. Every core destroys leak-free.
+ * mode as outside it. Per source, on a track with two: each source has its
+ * own generation; a refusal, a loss or an end acts on that source alone
+ * while another keeps the track, and the last one's reaches the
+ * subscribers; a release, a force-withdraw and a malformed track end every
+ * source. Every core destroys leak-free.
  */
 
 #include "relay_internal.h"
@@ -127,6 +131,16 @@ list_depths(const moqr_core_t *c, const r_track_t *t, uint32_t *out,
         out[n++] = c->srcs[i].depth;
     }
     return n;
+}
+
+static moqr_pd_desc_t
+pd_local(moqr_pd_status_t st)
+{
+    moqr_pd_desc_t d;
+    if (moqr_pd_desc_local(st, &d) != MOQR_OK) {
+        return moqr_pd_desc_none();
+    }
+    return d;
 }
 
 static moqr_result_t
@@ -520,6 +534,593 @@ test_cluster_push_identity(void)
 }
 
 
+/* -- Per-source lifecycle -------------------------------------------------- */
+
+/* A track with two pull sources: the longest announce (a, b) of p2, which
+ * the subscription chose, and a second source for p1's (a) opened beside
+ * it, each with its own generation, and one parked subscriber. */
+typedef struct two {
+    ca_t a;
+    moqr_core_t *c;
+    moqr_binding_t p1, p2, sb;
+    moqr_track_t th;
+    r_track_t *t;
+    moqr_sub_t sub;
+    uint32_t sslot;
+    uint64_t gl;   /* p2 (a, b), the longest */
+    uint64_t gs;   /* p1 (a), the shorter    */
+} two_t;
+
+static int
+two_open(two_t *w)
+{
+    int failures = 0;
+    memset(w, 0, sizeof(*w));
+    ca_init(&w->a);
+    w->c = mkcore(&w->a, 4, 16);
+    MOQ_TEST_CHECK(w->c != NULL);
+    moqr_core_t *c = w->c;
+    moq_bytes_t nsb[3];
+    moqr_intent_t its[16];
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &w->p1) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 2, &w->p2) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 9, &w->sb) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_announce(c, w->p1, NS(nsb, "a", NULL, NULL)) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_announce(c, w->p2, NS(nsb, "a", "b", NULL)) ==
+                   MOQR_OK);
+    moqr_subscribe_req_t rq;
+    moqr_subscribe_req_init(&rq);
+    rq.ns = NS(nsb, "a", "b", NULL);
+    rq.name = B("x");
+    rq.cookie = 21;
+    MOQ_TEST_CHECK(moqr_core_subscribe(c, w->sb, &rq, &w->sub) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 16), 1);
+    MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE &&
+                   its[0].binding_cookie == 2);
+    w->th = its[0].track;
+    w->gl = its[0].track_gen;
+    uint32_t tslot = 0;
+    w->t = track_resolve(c, w->th, &tslot);
+    MOQ_TEST_CHECK(w->t != NULL);
+    uint32_t s1 = moq_handle_slot(w->p1._opaque);
+    MOQ_TEST_CHECK(track_src_add(c, w->t, R_TRACK_SOURCE_PULL, R_SRC_PENDING,
+                                 s1, c->bindings[s1].gen,
+                                 trie_walk(c, NS(nsb, "a", NULL, NULL))) !=
+                   UINT32_MAX);
+    w->gs = w->t->track_gen;
+    w->sslot = moq_handle_slot(w->sub._opaque);
+    return failures;
+}
+
+static int
+two_close(two_t *w)
+{
+    int failures = 0;
+    moqr_core_destroy(w->c);
+    MOQ_TEST_CHECK_EQ_INT((int)w->a.live, 0);
+    return failures;
+}
+
+static void
+drain_all(moqr_core_t *c)
+{
+    moqr_intent_t its[16];
+    while (moqr_core_poll_intents(c, its, 16) != 0) {
+    }
+}
+
+/* The count of `kind` in what the core queued, each one's cookie (binding
+ * cookie for an unsubscribe) appended to `seen`. */
+static size_t
+drain_kind(moqr_core_t *c, uint32_t kind, uint64_t *seen, size_t cap,
+           size_t *total)
+{
+    moqr_intent_t its[32];
+    size_t n = moqr_core_poll_intents(c, its, 32), k = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (its[i].kind != kind) continue;
+        if (seen != NULL && k < cap) {
+            seen[k] = kind == MOQR_INTENT_UPSTREAM_UNSUBSCRIBE
+                ? its[i].binding_cookie * 1000u + its[i].track_gen
+                : its[i].cookie;
+        }
+        k++;
+    }
+    if (total != NULL) *total = n;
+    return k;
+}
+
+static int
+test_generation_per_source(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    /* Each source takes the next generation; the newest is the track's. */
+    MOQ_TEST_CHECK_EQ_U64(w.gs, w.gl + 1);
+    uint64_t cur = 0;
+    MOQ_TEST_CHECK(moqr_core_track_current_generation(w.c, w.th, &cur) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(cur, w.gs);
+    MOQ_TEST_CHECK(moqr_core_internal_source_live(w.c, w.th, w.gl));
+    MOQ_TEST_CHECK(moqr_core_internal_source_live(w.c, w.th, w.gs));
+    MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gs + 1));
+    /* A generation that names no live source is stale; an answered or an
+     * unanswered source is in the wrong state for the other kind of call. */
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs + 1, 1, false, 0, 0) ==
+                   MOQR_ERR_STALE_HANDLE);
+    MOQ_TEST_CHECK(moqr_core_upstream_lost(w.c, w.th, w.gs) ==
+                   MOQR_ERR_WRONG_STATE);
+    MOQ_TEST_CHECK(moqr_core_internal_source_malformed(
+        w.c, w.th, w.gs, pd_local(MOQR_PD_MALFORMED_TRACK), 1) ==
+                   MOQR_ERR_WRONG_STATE);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 1, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_error(w.c, w.th, w.gs, 0x10, 1) ==
+                   MOQR_ERR_WRONG_STATE);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 1, false, 0, 0) ==
+                   MOQR_ERR_WRONG_STATE);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("generation_per_source");
+    return failures;
+}
+
+/* A refusal ends only its own source while another may still answer; the
+ * parked subscriber is refused only when the last one refuses. */
+static int
+test_refusal_per_source(void)
+{
+    int failures = 0;
+    for (int order = 0; order < 2; order++) {
+        two_t w;
+        failures += two_open(&w);
+        uint64_t first = order == 0 ? w.gs : w.gl;
+        uint64_t second = order == 0 ? w.gl : w.gs;
+        MOQ_TEST_CHECK(moqr_core_upstream_error(w.c, w.th, first, 0x10, 1) ==
+                       MOQR_OK);
+        size_t total = 0;
+        MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_REJECT_SUB, NULL, 0,
+                                          &total), 0);
+        MOQ_TEST_CHECK_EQ_SIZE(total, 0);
+        MOQ_TEST_CHECK(w.t->state == R_TRACK_PENDING);
+        MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, first));
+        MOQ_TEST_CHECK(moqr_core_upstream_error(w.c, w.th, first, 0x10, 1) ==
+                       MOQR_ERR_STALE_HANDLE);
+        if (order == 0) {
+            /* The other source's OK accepts the subscriber. */
+            MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, second, 5, false,
+                                                 0, 0) == MOQR_OK);
+            uint64_t seen[4] = { 0 };
+            MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_ACCEPT_SUB,
+                                              seen, 4, NULL), 1);
+            MOQ_TEST_CHECK_EQ_U64(seen[0], 21);
+        } else {
+            /* The last refusal rejects it, with its own code. */
+            MOQ_TEST_CHECK(moqr_core_upstream_error(w.c, w.th, second, 0x11,
+                                                    1) == MOQR_OK);
+            moqr_intent_t its[8];
+            memset(its, 0, sizeof(its));
+            MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(w.c, its, 8), 1);
+            MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_REJECT_SUB &&
+                           its[0].cookie == 21 && its[0].error_code == 0x11);
+        }
+        failures += two_close(&w);
+    }
+    MOQ_TEST_PASS("refusal_per_source");
+    return failures;
+}
+
+/* The first OK answers the parked subscriber; a later OK answers nothing
+ * again, and the longest established source leads. */
+static int
+test_first_ok_answers_once(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 7, true, 3, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_ACCEPT_SUB, NULL, 0,
+                                      NULL), 1);
+    MOQ_TEST_CHECK(w.t->state == R_TRACK_ACTIVE);
+    MOQ_TEST_CHECK(track_src_lead(w.c, w.t)->source_gen == w.gs);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 8, true, 4, 0) ==
+                   MOQR_OK);
+    size_t total = 0;
+    MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_ACCEPT_SUB, NULL, 0,
+                                      &total), 0);
+    MOQ_TEST_CHECK_EQ_SIZE(total, 0);
+    MOQ_TEST_CHECK(track_src_lead(w.c, w.t)->source_gen == w.gl);
+    MOQ_TEST_CHECK(w.t->has_largest && w.t->largest_group == 4);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("first_ok_answers_once");
+    return failures;
+}
+
+/* An end of one established source leaves the subscriber to the other;
+ * the last established source's end reaches it. */
+static int
+test_ends_per_source(void)
+{
+    int failures = 0;
+    for (int how = 0; how < 3; how++) {   /* finish, done, lost */
+        two_t w;
+        failures += two_open(&w);
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 7, false, 0, 0) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 8, false, 0, 0) ==
+                       MOQR_OK);
+        drain_all(w.c);
+        MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_OK);
+        moqr_pd_desc_t pd = pd_local(MOQR_PD_TRACK_ENDED);
+        moqr_result_t rc = how == 0 ? moqr_core_source_finish(w.c, w.th, w.gl, pd, 2)
+                         : how == 1 ? moqr_core_source_done(w.c, w.th, w.gl, pd, 2)
+                                    : moqr_core_upstream_lost(w.c, w.th, w.gl);
+        MOQ_TEST_CHECK(rc == MOQR_OK);
+        size_t total = 0;
+        (void)drain_kind(w.c, MOQR_INTENT_SUB_DONE, NULL, 0, &total);
+        MOQ_TEST_CHECK_EQ_SIZE(total, 0);
+        MOQ_TEST_CHECK(w.t->state == R_TRACK_ACTIVE);
+        MOQ_TEST_CHECK((w.c->subs[w.sslot].gen & 1u) != 0 &&
+                       !w.c->subs[w.sslot].src_done);
+        MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gl));
+        MOQ_TEST_CHECK(moqr_core_internal_source_live(w.c, w.th, w.gs));
+        MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 1) == MOQR_OK);
+        /* The last one. */
+        rc = how == 0 ? moqr_core_source_finish(w.c, w.th, w.gs, pd, 3)
+           : how == 1 ? moqr_core_source_done(w.c, w.th, w.gs, pd, 3)
+                      : moqr_core_upstream_lost(w.c, w.th, w.gs);
+        MOQ_TEST_CHECK(rc == MOQR_OK);
+        size_t done = drain_kind(w.c, MOQR_INTENT_SUB_DONE, NULL, 0, NULL);
+        MOQ_TEST_CHECK(w.t->state == R_TRACK_WARM);
+        MOQ_TEST_CHECK(track_src_lead(w.c, w.t) == NULL);
+        /* A released source's generation answers nothing any more. */
+        MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gs));
+        MOQ_TEST_CHECK(moqr_core_upstream_lost(w.c, w.th, w.gs) ==
+                       MOQR_ERR_STALE_HANDLE);
+        if (how == 0) {
+            MOQ_TEST_CHECK_EQ_SIZE(done, 0);   /* delivered first, then ended */
+            MOQ_TEST_CHECK(w.c->subs[w.sslot].src_done);
+        } else if (how == 1) {
+            MOQ_TEST_CHECK_EQ_SIZE(done, 1);
+        } else {
+            MOQ_TEST_CHECK_EQ_SIZE(done, 0);   /* a loss ends no subscriber */
+        }
+        failures += two_close(&w);
+    }
+    MOQ_TEST_PASS("ends_per_source");
+    return failures;
+}
+
+/* The last established source's terminal reaches the subscriber even while
+ * another source is still unanswered; that source keeps the track PENDING,
+ * and its OK makes it ACTIVE again. A loss instead keeps the subscriber. */
+static int
+test_last_established_with_pending(void)
+{
+    int failures = 0;
+    for (int loss = 0; loss < 2; loss++) {
+        two_t w;
+        failures += two_open(&w);
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 7, false, 0, 0) ==
+                       MOQR_OK);
+        drain_all(w.c);
+        moqr_result_t rc = loss
+            ? moqr_core_upstream_lost(w.c, w.th, w.gl)
+            : moqr_core_source_done(w.c, w.th, w.gl,
+                                    pd_local(MOQR_PD_TRACK_ENDED), 2);
+        MOQ_TEST_CHECK(rc == MOQR_OK);
+        MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_SUB_DONE, NULL, 0,
+                                          NULL), loss ? 0u : 1u);
+        MOQ_TEST_CHECK(w.t->state == R_TRACK_PENDING);
+        MOQ_TEST_CHECK(moqr_core_internal_source_live(w.c, w.th, w.gs));
+        MOQ_TEST_CHECK(((w.c->subs[w.sslot].gen & 1u) != 0) == (loss != 0));
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 8, false, 0, 0) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(w.t->state == R_TRACK_ACTIVE);
+        size_t total = 0;
+        MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_ACCEPT_SUB, NULL, 0,
+                                          &total), 0);   /* nobody parked */
+        failures += two_close(&w);
+    }
+    MOQ_TEST_PASS("last_established_with_pending");
+    return failures;
+}
+
+/* Releasing a track releases every live source: one unsubscribe each, from
+ * a cancel with nobody subscribed and from the linger. */
+static int
+test_release_unsubscribes_all(void)
+{
+    int failures = 0;
+    for (int linger = 0; linger < 2; linger++) {
+        two_t w;
+        failures += two_open(&w);
+        if (linger) {
+            MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0,
+                                                 0) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0,
+                                                 0) == MOQR_OK);
+            drain_all(w.c);
+            MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_OK);   /* kept WARM */
+            MOQ_TEST_CHECK(moqr_core_unsubscribe(w.c, w.sub, 10) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_tick(w.c, 10 + 1000) == MOQR_OK);
+        } else {
+            MOQ_TEST_CHECK(moqr_core_unsubscribe(w.c, w.sub, 10) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_upstream_cancel(w.c, w.th, w.gs, 10) ==
+                           MOQR_OK);
+        }
+        uint64_t seen[4] = { 0 };
+        MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE,
+                                          seen, 4, NULL), 2);
+        /* Binding cookie and generation of each: p2's (a, b), then p1's (a). */
+        MOQ_TEST_CHECK_EQ_U64(seen[0], 2u * 1000u + w.gl);
+        MOQ_TEST_CHECK_EQ_U64(seen[1], 1u * 1000u + w.gs);
+        if (linger) {
+            /* WARM with its retained object, both sources released. */
+            MOQ_TEST_CHECK(w.t->state == R_TRACK_WARM);
+            MOQ_TEST_CHECK(track_src_lead(w.c, w.t) == NULL);
+            MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gl));
+            MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gs));
+        } else {
+            /* Nothing retained, nobody subscribed: the track is freed. */
+            MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_ERR_STALE_HANDLE);
+        }
+        failures += two_close(&w);
+    }
+    MOQ_TEST_PASS("release_unsubscribes_all");
+    return failures;
+}
+
+/* A force-withdraw of the shorter source's announce purges the track and
+ * releases both sources. */
+static int
+test_force_withdraw_all_sources(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                   MOQR_OK);
+    drain_all(w.c);
+    moq_bytes_t nsb[3];
+    MOQ_TEST_CHECK(moqr_core_force_withdraw(w.c, NS(nsb, "a", NULL, NULL), 0x10,
+                                            5) == MOQR_OK);
+    uint64_t seen[4] = { 0 };
+    MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_UPSTREAM_UNSUBSCRIBE,
+                                      seen, 4, NULL), 2);
+    MOQ_TEST_CHECK_EQ_U64(seen[0], 2u * 1000u + w.gl);
+    MOQ_TEST_CHECK_EQ_U64(seen[1], 1u * 1000u + w.gs);
+    MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_ERR_STALE_HANDLE);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("force_withdraw_all_sources");
+    return failures;
+}
+
+/* A malformed track ends every subscriber and every source: the other
+ * source by an unsubscribe. */
+static int
+test_malformed_ends_all(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0, 0) ==
+                   MOQR_OK);
+    drain_all(w.c);
+    MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_OK);   /* kept WARM */
+    MOQ_TEST_CHECK(moqr_core_internal_source_malformed(
+        w.c, w.th, w.gl, pd_local(MOQR_PD_MALFORMED_TRACK), 2) == MOQR_OK);
+    moqr_intent_t its[8];
+    memset(its, 0, sizeof(its));
+    size_t n = moqr_core_poll_intents(w.c, its, 8);
+    MOQ_TEST_CHECK_EQ_SIZE(n, 2);
+    MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_SUB_DONE && its[0].cookie == 21 &&
+                   its[0].pd.tag == MOQR_CODE_LOCAL &&
+                   its[0].pd.value == MOQR_PD_MALFORMED_TRACK);
+    MOQ_TEST_CHECK(its[1].kind == MOQR_INTENT_UPSTREAM_UNSUBSCRIBE &&
+                   its[1].binding_cookie == 1 && its[1].track_gen == w.gs &&
+                   its[1].cookie == 80);
+    MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gs));
+    MOQ_TEST_CHECK(w.t->state == R_TRACK_WARM);
+    MOQ_TEST_CHECK(track_src_lead(w.c, w.t) == NULL);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("malformed_ends_all");
+    return failures;
+}
+
+/* A closing binding takes only its own source: the other keeps the track
+ * and its subscriber, with no terminal and no replacement SUBSCRIBE. */
+static int
+test_binding_close_per_source(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0, 0) ==
+                   MOQR_OK);
+    drain_all(w.c);
+    MOQ_TEST_CHECK(moqr_core_binding_close(w.c, w.p2, 2) == MOQR_OK);
+    size_t total = 0;
+    MOQ_TEST_CHECK_EQ_SIZE(drain_kind(w.c, MOQR_INTENT_SUB_DONE, NULL, 0,
+                                      &total), 0);
+    MOQ_TEST_CHECK_EQ_SIZE(total, 0);   /* nor an UPSTREAM_SUBSCRIBE */
+    MOQ_TEST_CHECK(w.t->state == R_TRACK_ACTIVE);
+    MOQ_TEST_CHECK(moqr_core_internal_source_live(w.c, w.th, w.gs));
+    MOQ_TEST_CHECK((w.c->subs[w.sslot].gen & 1u) != 0);
+    MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_OK);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("binding_close_per_source");
+    return failures;
+}
+
+
+/* A closing binding takes every source it gives the track: with another
+ * binding's source left the track goes on; with none, its subscriber ends
+ * (no alternate announce to fail over to). */
+static int
+test_binding_close_takes_all_its_sources(void)
+{
+    int failures = 0;
+    for (int other = 0; other < 2; other++) {
+        two_t w;
+        failures += two_open(&w);
+        /* A second source from p2 itself, on its own (a) announce... */
+        moq_bytes_t nsb[3];
+        uint32_t s2 = moq_handle_slot(w.p2._opaque);
+        MOQ_TEST_CHECK(moqr_core_announce(w.c, w.p2, NS(nsb, "a", "b", "c")) ==
+                       MOQR_OK);
+        uint32_t i2 = track_src_add(w.c, w.t, R_TRACK_SOURCE_PULL,
+                                    R_SRC_PENDING, s2, w.c->bindings[s2].gen,
+                                    trie_walk(w.c, NS(nsb, "a", "b", "c")));
+        MOQ_TEST_CHECK(i2 != UINT32_MAX);
+        uint64_t g3 = w.t->track_gen;
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, g3, 71, false, 0, 0) ==
+                       MOQR_OK);
+        if (other) {
+            MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0,
+                                                 0) == MOQR_OK);
+        } else {
+            MOQ_TEST_CHECK(moqr_core_upstream_error(w.c, w.th, w.gs, 0x10, 1) ==
+                           MOQR_OK);
+            /* ...and no other announce for a failover to take. */
+            MOQ_TEST_CHECK(moqr_core_unannounce(w.c, w.p1,
+                                                NS(nsb, "a", NULL, NULL)) ==
+                           MOQR_OK);
+        }
+        drain_all(w.c);
+        MOQ_TEST_CHECK(moqr_core_binding_close(w.c, w.p2, 2) == MOQR_OK);
+        size_t done = drain_kind(w.c, MOQR_INTENT_SUB_DONE, NULL, 0, NULL);
+        MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gl));
+        MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, g3));
+        if (other) {
+            MOQ_TEST_CHECK_EQ_SIZE(done, 0);
+            MOQ_TEST_CHECK(w.t->state == R_TRACK_ACTIVE);
+            MOQ_TEST_CHECK(track_src_live_count(w.c, w.t) == 1);
+            MOQ_TEST_CHECK(moqr_core_internal_source_live(w.c, w.th, w.gs));
+        } else {
+            MOQ_TEST_CHECK_EQ_SIZE(done, 1);
+            MOQ_TEST_CHECK((w.c->subs[w.sslot].gen & 1u) == 0);
+        }
+        failures += two_close(&w);
+    }
+    MOQ_TEST_PASS("binding_close_takes_all_its_sources");
+    return failures;
+}
+
+/* A subscriber kept through a source loss is ended, not stranded, when the
+ * source left refuses. */
+static int
+test_loss_then_refusal_ends_subscriber(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                   MOQR_OK);
+    drain_all(w.c);
+    MOQ_TEST_CHECK(moqr_core_binding_close(w.c, w.p2, 2) == MOQR_OK);
+    MOQ_TEST_CHECK(w.t->state == R_TRACK_PENDING);
+    MOQ_TEST_CHECK((w.c->subs[w.sslot].gen & 1u) != 0);
+    drain_all(w.c);
+    MOQ_TEST_CHECK(moqr_core_upstream_error(w.c, w.th, w.gs, 0x10, 3) == MOQR_OK);
+    moqr_intent_t its[8];
+    memset(its, 0, sizeof(its));
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(w.c, its, 8), 1);
+    MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_SUB_DONE && its[0].cookie == 21 &&
+                   its[0].pd.tag == MOQR_CODE_LOCAL &&
+                   its[0].pd.value == MOQR_PD_TRACK_ENDED);
+    MOQ_TEST_CHECK((w.c->subs[w.sslot].gen & 1u) == 0);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("loss_then_refusal_ends_subscriber");
+    return failures;
+}
+
+/* A WARM rejoin accepts its subscriber before the upstream answers. When
+ * that upstream refuses, or its binding closes with no announce left to fail
+ * over to, the subscriber ends with a terminal instead of being left with no
+ * source; with another announce the close fails over to it. The refused
+ * source's generation is stale afterwards. */
+static int
+test_warm_rejoin_unanswered(void)
+{
+    int failures = 0;
+    for (int how = 0; how < 3; how++) {   /* refusal, close, close + alternate */
+        ca_t a;
+        ca_init(&a);
+        moqr_core_t *c = mkcore(&a, 4, 16);
+        MOQ_TEST_CHECK(c != NULL);
+        moqr_binding_t pb, qb, sb;
+        MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &pb) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_binding_open(c, 2, &qb) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_binding_open(c, 9, &sb) == MOQR_OK);
+        moq_bytes_t nsb[3];
+        moqr_intent_t its[8];
+        MOQ_TEST_CHECK(moqr_core_announce(c, pb, NS(nsb, "w", "v", NULL)) ==
+                       MOQR_OK);
+        if (how == 2) {
+            MOQ_TEST_CHECK(moqr_core_announce(c, qb, NS(nsb, "w", NULL, NULL)) ==
+                           MOQR_OK);
+        }
+        moqr_subscribe_req_t rq;
+        moqr_subscribe_req_init(&rq);
+        rq.ns = NS(nsb, "w", "v", NULL);
+        rq.name = B("t");
+        rq.cookie = 31;
+        moqr_sub_t sub;
+        MOQ_TEST_CHECK(moqr_core_subscribe(c, sb, &rq, &sub) == MOQR_OK);
+        MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 1);
+        moqr_track_t th = its[0].track;
+        MOQ_TEST_CHECK(moqr_core_upstream_ok(c, th, its[0].track_gen, 5, false,
+                                             0, 0) == MOQR_OK);
+        MOQ_TEST_CHECK(ing(c, &a, th, 0, 0) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 10) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_tick(c, 10 + 1000) == MOQR_OK);
+        drain_all(c);
+        /* The rejoin: accepted at once, upstream re-sent. */
+        rq.cookie = 32;
+        MOQ_TEST_CHECK(moqr_core_subscribe(c, sb, &rq, &sub) == MOQR_OK);
+        memset(its, 0, sizeof(its));
+        MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 2);
+        MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_ACCEPT_SUB &&
+                       its[1].kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE);
+        uint64_t g = its[1].track_gen;
+        if (how == 0) {
+            MOQ_TEST_CHECK(moqr_core_upstream_error(c, th, g, 0x10, 20) ==
+                           MOQR_OK);
+        } else {
+            MOQ_TEST_CHECK(moqr_core_binding_close(c, pb, 20) == MOQR_OK);
+        }
+        memset(its, 0, sizeof(its));
+        size_t n = moqr_core_poll_intents(c, its, 8);
+        if (how < 2) {
+            MOQ_TEST_CHECK_EQ_SIZE(n, 1);
+            MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_SUB_DONE &&
+                           its[0].cookie == 32 &&
+                           its[0].pd.value == MOQR_PD_TRACK_ENDED);
+        } else {
+            MOQ_TEST_CHECK_EQ_SIZE(n, 1);
+            MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE &&
+                           its[0].binding_cookie == 2);
+        }
+        if (how == 0) {
+            MOQ_TEST_CHECK(moqr_core_upstream_ok(c, th, g, 6, false, 0, 0) ==
+                           MOQR_ERR_STALE_HANDLE);
+        }
+        moqr_core_destroy(c);
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+    MOQ_TEST_PASS("warm_rejoin_unanswered");
+    return failures;
+}
+
+
 int
 main(void)
 {
@@ -528,6 +1129,18 @@ main(void)
     failures += test_compaction_rewrites_records();
     failures += test_lifecycle_one_record();
     failures += test_cluster_push_identity();
+    failures += test_generation_per_source();
+    failures += test_refusal_per_source();
+    failures += test_first_ok_answers_once();
+    failures += test_ends_per_source();
+    failures += test_last_established_with_pending();
+    failures += test_release_unsubscribes_all();
+    failures += test_force_withdraw_all_sources();
+    failures += test_malformed_ends_all();
+    failures += test_binding_close_per_source();
+    failures += test_binding_close_takes_all_its_sources();
+    failures += test_loss_then_refusal_ends_subscriber();
+    failures += test_warm_rejoin_unanswered();
     if (failures != 0) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

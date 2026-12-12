@@ -348,9 +348,12 @@ MOQR_CORE_API moqr_result_t moqr_core_binding_open_with_options(
 
 /* Retires everything the binding owns: subscriptions (cursors),
  * announcements (with NS_GONE fan-out), namespace subscriptions, pending
- * publishes. Tracks whose upstream was this binding become WARM and keep
- * serving retained content. Queues no intents targeting the closed
- * binding. */
+ * publishes, and every track source it gives. A track another live source
+ * still feeds goes on with it. A track left with no live source fails its
+ * accepted subscribers over to the longest other announce (one fresh
+ * UPSTREAM_SUBSCRIBE) or, with none, ends them (SUB_DONE), never leaving
+ * them without a source; otherwise it becomes WARM and keeps serving
+ * retained content. Queues no intents targeting the closed binding. */
 MOQR_CORE_API moqr_result_t moqr_core_binding_close(moqr_core_t *core, moqr_binding_t b,
                                       uint64_t now_us);
 
@@ -1172,8 +1175,19 @@ MOQR_CORE_API moqr_result_t moqr_core_sub_state(const moqr_core_t *core, moqr_su
 MOQR_CORE_API moqr_result_t moqr_core_revoke_sub(moqr_core_t *core, moqr_sub_t sub,
                                    moqr_pd_desc_t status, uint64_t now_us);
 
-/* -- Upstream resolution (answers an UPSTREAM_SUBSCRIBE intent) ---------------- */
+/* -- Upstream resolution (answers an UPSTREAM_SUBSCRIBE intent) ---------------- *
+ * A track can hold several sources -- upstream subscriptions, or an accepted
+ * PUBLISH -- each with its own source generation: the track_gen its intent
+ * carried. The calls below and the source ends further down act on the one
+ * source the generation names, MOQR_ERR_STALE_HANDLE when it names no live
+ * source of the track. */
 
+/* The source's UPSTREAM_SUBSCRIBE was answered OK: it is established, and the
+ * first established source makes the track ACTIVE and accepts every parked
+ * subscriber (ACCEPT_SUB). MOQR_ERR_WRONG_STATE when the source is not
+ * awaiting an answer (already answered, or an accepted PUBLISH);
+ * MOQR_ERR_WOULD_BLOCK with no change when the intent ring cannot take one
+ * ACCEPT_SUB per parked subscriber. */
 MOQR_CORE_API moqr_result_t moqr_core_upstream_ok(moqr_core_t *core, moqr_track_t track,
                                     uint64_t track_gen,
                                     uint64_t upstream_cookie,
@@ -1181,9 +1195,17 @@ MOQR_CORE_API moqr_result_t moqr_core_upstream_ok(moqr_core_t *core, moqr_track_
                                     uint64_t largest_group,
                                     uint64_t largest_object);
 
-/* now_us is the deterministic clock: rejecting the parked subscribers retires
- * them, and a retire may arm the warm-track linger deadline (now_us +
- * linger_us). */
+/* The source's UPSTREAM_SUBSCRIBE was refused. Only that source ends while
+ * another live source remains. When it was the last, every parked subscriber
+ * is rejected with `error_code` (REJECT_SUB), every subscriber already
+ * accepted -- by a WARM rejoin, or kept through a failover or a source
+ * loss -- ends with TRACK_ENDED (SUB_DONE) unless a finished source already
+ * owes it its terminal, and the track is released. MOQR_ERR_WRONG_STATE
+ * when the source is not awaiting an answer; MOQR_ERR_WOULD_BLOCK with no
+ * change when the intent ring cannot take one intent per subscriber it
+ * answers or ends. now_us is the deterministic clock:
+ * rejecting the parked subscribers retires them, and a retire may arm the
+ * warm-track linger deadline (now_us + linger_us). */
 MOQR_CORE_API moqr_result_t moqr_core_upstream_error(moqr_core_t *core, moqr_track_t track,
                                        uint64_t track_gen,
                                        uint64_t error_code, uint64_t now_us);
@@ -1192,14 +1214,15 @@ MOQR_CORE_API moqr_result_t moqr_core_upstream_error(moqr_core_t *core, moqr_tra
  * Retire a PENDING track's outstanding upstream attempt once nothing wants
  * it: valid ONLY on a live PENDING track with ZERO subscribers of ANY state
  * (a WARM rejoin accepts its subscriber and only then re-enters PENDING, so
- * "no parked subs" alone would not be safe). Emits exactly one
- * UPSTREAM_UNSUBSCRIBE toward the track's upstream binding — carrying the
- * track handle, generation, and the stored upstream cookie — preflighted:
- * MOQR_ERR_WOULD_BLOCK with ZERO mutation when the intent ring is full
- * (retry later). On OK the track identity is bumped (a late upstream answer
- * is STALE_HANDLE) and the release mirrors the source-release rules: with no
- * retained records and no open fetches the slot is freed; otherwise the
- * track transitions to WARM, preserving retained content and fetches.
+ * "no parked subs" alone would not be safe). `track_gen` names any live
+ * source of the track. Emits one UPSTREAM_UNSUBSCRIBE per live source, each
+ * toward that source's upstream binding — carrying the track handle, the
+ * source's generation, and its stored upstream cookie — preflighted:
+ * MOQR_ERR_WOULD_BLOCK with ZERO mutation when the intent ring cannot take
+ * them all (retry later). On OK the track identity is bumped (a late upstream
+ * answer is STALE_HANDLE) and the release mirrors the source-release rules:
+ * with no retained records and no open fetches the slot is freed; otherwise
+ * the track transitions to WARM, preserving retained content and fetches.
  * WRONG_STATE when the track is not PENDING or any subscriber remains;
  * STALE_HANDLE via the usual generation guard.
  */
@@ -1775,36 +1798,42 @@ MOQR_CORE_API moqr_result_t moqr_core_limits_resolve(const moqr_core_relay_cfg_t
                                        moqr_core_limits_t *out);
 
 /*
- * Declare an ACTIVE track's upstream lost (e.g. the binding accepted a
- * PUBLISH it cannot track, or the transport dropped the source without a
- * session close). The track keeps serving retained content (WARM) or is
- * freed when empty and subscriber-less. Generation-guarded like the other
- * upstream resolutions.
+ * Declare an established source lost (e.g. the binding accepted a PUBLISH it
+ * cannot track, or the transport dropped the source without a session
+ * close). While another live source remains only this one ends; when it was
+ * the last, the track keeps serving retained content (WARM) or is freed when
+ * empty and subscriber-less. Generation-guarded like the other upstream
+ * resolutions; MOQR_ERR_WRONG_STATE when the source has had no answer yet.
  */
 MOQR_CORE_API moqr_result_t moqr_core_upstream_lost(moqr_core_t *core, moqr_track_t track,
                                       uint64_t track_gen);
 
 /*
- * The track's SOURCE finished gracefully — an upstream subscription that got
- * its terminal, or a push publisher that finished (PUBLISH_FINISHED):
- * terminate every downstream subscriber on the track with PUBLISH_DONE
- * carrying `status` for its wire profile (so none hangs behind a sourceless
- * ACTIVE track), then release the source like moqr_core_upstream_lost (WARM
- * if retained content remains, else freed). Generation-guarded;
- * MOQR_ERR_STALE_HANDLE for a stale track, MOQR_ERR_WRONG_STATE when not
- * ACTIVE, MOQR_ERR_WOULD_BLOCK when the intent ring can't hold one SUB_DONE
- * per downstream sub (no state change — retry after a drain).
+ * An established SOURCE of the track ended with a terminal — an upstream
+ * subscription that got its terminal, or a push publisher that finished
+ * (PUBLISH_FINISHED). While another established source remains, only this
+ * source ends and the subscribers keep receiving from the others. When it
+ * was the last established source, terminate every downstream subscriber on
+ * the track with PUBLISH_DONE carrying `status` for its wire profile (so none
+ * hangs behind a sourceless ACTIVE track), then release the source like
+ * moqr_core_upstream_lost (PENDING while another source is still unanswered,
+ * else WARM if retained content remains, else freed).
+ * Generation-guarded; MOQR_ERR_STALE_HANDLE when the generation names no
+ * live source, MOQR_ERR_WRONG_STATE when the source has had no answer yet,
+ * MOQR_ERR_WOULD_BLOCK when the intent ring can't hold one SUB_DONE per
+ * downstream sub (no state change — retry after a drain).
  */
 MOQR_CORE_API moqr_result_t moqr_core_source_done(moqr_core_t *core, moqr_track_t track,
                                     uint64_t track_gen, moqr_pd_desc_t status,
                                     uint64_t now_us);
 
 /*
- * The track's SOURCE finished gracefully and no further objects will be
- * admitted for it: an upstream subscription that got its terminal, or a
- * push publisher that finished (PUBLISH_FINISHED). Unlike
- * moqr_core_source_done, which terminates every downstream subscriber at
- * once (for failures such as a malformed track), each forwarding subscriber
+ * An established SOURCE of the track finished gracefully and no further
+ * objects will be admitted from it: an upstream subscription that got its
+ * terminal, or a push publisher that finished (PUBLISH_FINISHED). While
+ * another established source remains, only this source ends. When it was
+ * the last established source, unlike moqr_core_source_done, which
+ * terminates every downstream subscriber at once, each forwarding subscriber
  * first receives what was already admitted -- records, seals and FINs in
  * their usual order -- and is then terminated with PUBLISH_DONE carrying
  * `status` for its wire profile from moqr_core_next_delivery, so the terminal
@@ -1812,8 +1841,9 @@ MOQR_CORE_API moqr_result_t moqr_core_source_done(moqr_core_t *core, moqr_track_
  * nothing further and is terminated by its binding's next delivery scan.
  * The source is released as by moqr_core_source_done. Every terminal comes
  * from the delivery scans, so this call queues no intent and never returns
- * MOQR_ERR_WOULD_BLOCK: MOQR_OK, MOQR_ERR_INVAL, MOQR_ERR_STALE_HANDLE or
- * MOQR_ERR_WRONG_STATE (the track is not ACTIVE).
+ * MOQR_ERR_WOULD_BLOCK: MOQR_OK, MOQR_ERR_INVAL, MOQR_ERR_STALE_HANDLE (no
+ * such live source) or MOQR_ERR_WRONG_STATE (the source has had no answer
+ * yet).
  */
 MOQR_CORE_API moqr_result_t moqr_core_source_finish(moqr_core_t *core, moqr_track_t track,
                                       uint64_t track_gen, moqr_pd_desc_t status,

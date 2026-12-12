@@ -13,7 +13,7 @@ set -u
 for relay_c in "$@"; do
     [ -f "$relay_c" ] || { echo "FAIL: missing core source" >&2; exit 2; }
 done
-expected_producers=12
+expected_producers=13
 fail=0
 
 # Executable code only, joined into one stream so a producer split across lines

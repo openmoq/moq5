@@ -232,19 +232,19 @@ bind_ingest_track(moqr_bind_t *b, b_conn_t *cn, moq_subscription_t sub,
     if (moq_subscription_is_valid(sub)) {
         for (uint32_t i = 0; i < b->n_usubs; i++) {
             if (cn->usubs[i].used && cn->usubs[i].ssub._opaque == sub._opaque) {
-                uint64_t current;
                 return !cn->usubs[i].cancel_owed &&
-                    moqr_core_track_current_generation(b->core, cn->usubs[i].track, &current) == MOQR_OK &&
-                    current == cn->usubs[i].track_gen ? cn->usubs[i].track : MOQR_TRACK_INVALID;
+                    moqr_core_internal_source_live(b->core, cn->usubs[i].track,
+                                                   cn->usubs[i].track_gen)
+                    ? cn->usubs[i].track : MOQR_TRACK_INVALID;
             }
         }
     } else if (moq_publication_is_valid(pub)) {
         for (uint32_t i = 0; i < b->n_pubs; i++) {
             if (cn->pubs[i].used && cn->pubs[i].pub_raw == pub._opaque) {
-                uint64_t current;
                 return !cn->pubs[i].cancel_owed &&
-                    moqr_core_track_current_generation(b->core, cn->pubs[i].track, &current) == MOQR_OK &&
-                    current == cn->pubs[i].track_gen ? cn->pubs[i].track : MOQR_TRACK_INVALID;
+                    moqr_core_internal_source_live(b->core, cn->pubs[i].track,
+                                                   cn->pubs[i].track_gen)
+                    ? cn->pubs[i].track : MOQR_TRACK_INVALID;
             }
         }
     }
@@ -259,9 +259,7 @@ bind_ingest_track(moqr_bind_t *b, b_conn_t *cn, moq_subscription_t sub,
 bool
 bind_terminal_owns_track(moqr_bind_t *b, moqr_track_t track, uint64_t source_gen)
 {
-    uint64_t current = 0;
-    return (moqr_core_track_current_generation(b->core, track, &current) == MOQR_OK &&
-            current == source_gen) ||
+    return moqr_core_internal_source_live(b->core, track, source_gen) ||
            moqr_core_internal_source_idle(b->core, track, source_gen);
 }
 
@@ -647,7 +645,7 @@ bind_track_malformed(moqr_bind_t *b, b_conn_t *cn, moq_subscription_t sub,
     b->malformed_tracks++;
     bind_reset_track_streams(b, track, now_us);
     moqr_result_t rc;
-    BIND_CALL_RETRY(rc, moqr_core_source_done(
+    BIND_CALL_RETRY(rc, moqr_core_internal_source_malformed(
         b->core, track, gen, bind_local_pd(MOQR_PD_MALFORMED_TRACK), now_us));
     if (rc != MOQR_OK && rc != MOQR_ERR_STALE_HANDLE &&
         rc != MOQR_ERR_WRONG_STATE) {
