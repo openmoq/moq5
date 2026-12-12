@@ -1129,8 +1129,9 @@ int main(void)
         moq_simpair_destroy(sp);
     }
 
-    /* == draft-16 has no fetch-object Datagram bit: encode rejects datagram=true,
-     *    while draft-18 accepts it (drive the profile encode op directly). ==== */
+    /* == Both drafts' fetch objects carry the Datagram bit (draft-16
+     *    §10.4.4.1, draft-18 §11.4.4.1): encode datagram=true sets 0x40 with
+     *    the subgroup bits zero (drive the profile encode op directly). ===== */
     {
         moq_simpair_t *sp16 = make_pair(MOQ_VERSION_DRAFT_16, false, 0, 0);
         moq_simpair_t *sp18 = make_pair(MOQ_VERSION_DRAFT_18, false, 0, 0);
@@ -1144,12 +1145,16 @@ int main(void)
         fa.datagram = true; fa.payload_len = 1;
 
         uint8_t buf[32]; moq_buf_writer_t w;
-        /* draft-16: no such bit -> MOQ_ERR_INVAL, nothing written. */
+        /* draft-16: flags 0x5C (Datagram | priority | group | object) as a
+         * two-byte varint, group 0, object 0, priority 0, payload length 1;
+         * no Subgroup ID. */
         moq_buf_writer_init(&w, buf, sizeof(buf));
         MOQ_TEST_CHECK_EQ_INT(
             (int)s16->profile->encode_fetch_object(s16, &w, MOQ_GROUP_ORDER_ASCENDING, &fa, NULL),
-            (int)MOQ_ERR_INVAL);
-        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_writer_offset(&w), 0);
+            (int)MOQ_OK);
+        const uint8_t d16_want[] = { 0x40, 0x5C, 0x00, 0x00, 0x00, 0x01 };
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_writer_offset(&w), sizeof(d16_want));
+        MOQ_TEST_CHECK(memcmp(buf, d16_want, sizeof(d16_want)) == 0);
 
         /* draft-18: accepted, and the encoded flags carry the 0x40 Datagram bit. */
         moq_buf_writer_init(&w, buf, sizeof(buf));

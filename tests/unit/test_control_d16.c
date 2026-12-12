@@ -1,6 +1,42 @@
 #include <moq/codec.h>
 #include "test_support.h"
+#include <stddef.h>
 #include <string.h>
+
+/* The FETCH object record as it was before it carried the Forwarding
+ * Preference. The datagram flag sits in its padding: the size and every
+ * other field's offset are unchanged on every data model. */
+typedef struct d16_fetch_object_v0 {
+    bool     is_end_of_range;
+    uint32_t range_kind;
+    uint64_t group_id;
+    uint64_t subgroup_id;
+    uint64_t object_id;
+    uint8_t  publisher_priority;
+    const uint8_t *extensions;
+    size_t   extensions_len;
+    uint64_t payload_len;
+    const uint8_t *payload;
+} d16_fetch_object_v0_t;
+
+#define D16_FETCH_OBJECT_PIN(field) \
+    _Static_assert(offsetof(moq_d16_fetch_object_t, field) == \
+                   offsetof(d16_fetch_object_v0_t, field), #field " moved")
+_Static_assert(sizeof(moq_d16_fetch_object_t) == sizeof(d16_fetch_object_v0_t),
+               "moq_d16_fetch_object_t changed size");
+_Static_assert(offsetof(moq_d16_fetch_object_t, datagram) <
+               offsetof(d16_fetch_object_v0_t, range_kind),
+               "datagram must sit in the padding before range_kind");
+D16_FETCH_OBJECT_PIN(is_end_of_range);
+D16_FETCH_OBJECT_PIN(range_kind);
+D16_FETCH_OBJECT_PIN(group_id);
+D16_FETCH_OBJECT_PIN(subgroup_id);
+D16_FETCH_OBJECT_PIN(object_id);
+D16_FETCH_OBJECT_PIN(publisher_priority);
+D16_FETCH_OBJECT_PIN(extensions);
+D16_FETCH_OBJECT_PIN(extensions_len);
+D16_FETCH_OBJECT_PIN(payload_len);
+D16_FETCH_OBJECT_PIN(payload);
 
 int main(void)
 {
@@ -3887,6 +3923,148 @@ int main(void)
         dg.publisher_priority = 128;
         MOQ_TEST_CHECK(moq_d16_encode_object_datagram(&w, &dg) == MOQ_ERR_INVAL);
         MOQ_TEST_CHECK_EQ_SIZE(w.pos, 0);
+    }
+
+    /* == FETCH object Forwarding Preference (§10.4.4.1, flag 0x40) ===== */
+
+    /* -- Datagram and subgroup-zero objects decode apart -------------- */
+    {
+        /* Identical fields; only flag 0x40 differs. */
+        const uint8_t dgram[] = { 0x40, 0x5C, 0x07, 0x02, 0x09, 0x01, 'x' };
+        const uint8_t sub0[]  = { 0x1C, 0x07, 0x02, 0x09, 0x01, 'x' };
+        moq_buf_reader_t r;
+        moq_d16_fetch_object_t a, b;
+        moq_buf_reader_init(&r, dgram, sizeof(dgram));
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d16_decode_fetch_object(&r, NULL, &a),
+                              (int)MOQ_OK);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_reader_remaining(&r), 0);
+        moq_buf_reader_init(&r, sub0, sizeof(sub0));
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d16_decode_fetch_object(&r, NULL, &b),
+                              (int)MOQ_OK);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_reader_remaining(&r), 0);
+        MOQ_TEST_CHECK(a.datagram);
+        MOQ_TEST_CHECK(!b.datagram);
+        MOQ_TEST_CHECK_EQ_U64(a.subgroup_id, 0);
+        MOQ_TEST_CHECK_EQ_U64(b.subgroup_id, 0);
+        MOQ_TEST_CHECK_EQ_U64(a.group_id, 7);
+        MOQ_TEST_CHECK_EQ_U64(a.object_id, 2);
+        MOQ_TEST_CHECK(a.publisher_priority == 9);
+        MOQ_TEST_CHECK(a.payload_len == 1 && a.payload[0] == 'x');
+    }
+
+    /* -- Datagram: the two subgroup bits are ignored, no Subgroup ID --- */
+    {
+        /* 0x5F: Datagram with subgroup bits 0x03 ("field present"). The
+         * subscriber MUST ignore the bits, so no Subgroup ID is read: the
+         * next varint is the Group ID. */
+        const uint8_t in[] = { 0x40, 0x5F, 0x07, 0x02, 0x09, 0x01, 'x' };
+        moq_buf_reader_t r;
+        moq_buf_reader_init(&r, in, sizeof(in));
+        moq_d16_fetch_object_t o;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d16_decode_fetch_object(&r, NULL, &o),
+                              (int)MOQ_OK);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_reader_remaining(&r), 0);
+        MOQ_TEST_CHECK(o.datagram);
+        MOQ_TEST_CHECK_EQ_U64(o.group_id, 7);
+        MOQ_TEST_CHECK_EQ_U64(o.subgroup_id, 0);
+        MOQ_TEST_CHECK_EQ_U64(o.object_id, 2);
+        MOQ_TEST_CHECK(o.payload_len == 1 && o.payload[0] == 'x');
+    }
+
+    /* -- Encode a Datagram object: 0x40 set, subgroup bits zero -------- */
+    {
+        moq_d16_fetch_object_t obj;
+        memset(&obj, 0, sizeof(obj));
+        obj.datagram = true;
+        obj.group_id = 7;
+        obj.subgroup_id = 5;           /* ignored: a Datagram has none */
+        obj.object_id = 2;
+        obj.publisher_priority = 9;
+        obj.payload = (const uint8_t *)"x";
+        obj.payload_len = 1;
+        uint8_t buf[32];
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, buf, sizeof(buf));
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d16_encode_fetch_object(&w, &obj, NULL),
+                              (int)MOQ_OK);
+        const uint8_t want[] = { 0x40, 0x5C, 0x07, 0x02, 0x09, 0x01, 'x' };
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_writer_offset(&w), sizeof(want));
+        MOQ_TEST_CHECK(memcmp(buf, want, sizeof(want)) == 0);
+
+        moq_buf_reader_t r;
+        moq_buf_reader_init(&r, buf, moq_buf_writer_offset(&w));
+        moq_d16_fetch_object_t dec;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d16_decode_fetch_object(&r, NULL, &dec),
+                              (int)MOQ_OK);
+        MOQ_TEST_CHECK(dec.datagram);
+        MOQ_TEST_CHECK_EQ_U64(dec.subgroup_id, 0);
+    }
+
+    /* -- A subgroup object, then a Datagram object, then a subgroup one -- */
+    {
+        moq_d16_fetch_object_t first, dg, next;
+        memset(&first, 0, sizeof(first));
+        first.group_id = 4; first.subgroup_id = 3; first.object_id = 0;
+        first.publisher_priority = 50;
+        memset(&dg, 0, sizeof(dg));
+        dg.datagram = true;
+        dg.group_id = 4; dg.subgroup_id = 3; dg.object_id = 1;
+        dg.publisher_priority = 50;
+        memset(&next, 0, sizeof(next));
+        next.group_id = 4; next.subgroup_id = 1; next.object_id = 2;
+        next.publisher_priority = 50;
+
+        uint8_t buf[64];
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, buf, sizeof(buf));
+        MOQ_TEST_CHECK(moq_d16_encode_fetch_object(&w, &first, NULL) == MOQ_OK);
+        size_t dg_at = moq_buf_writer_offset(&w);
+        MOQ_TEST_CHECK(moq_d16_encode_fetch_object(&w, &dg, &first) == MOQ_OK);
+        /* Same group and priority, next object, Datagram: only 0x40. */
+        MOQ_TEST_CHECK_EQ_INT((int)buf[dg_at], 0x40);
+        MOQ_TEST_CHECK_EQ_INT((int)buf[dg_at + 1], 0x40);
+        size_t next_at = moq_buf_writer_offset(&w);
+        MOQ_TEST_CHECK(moq_d16_encode_fetch_object(&w, &next, &dg) == MOQ_OK);
+        /* The Datagram prior counts as Subgroup ID 0, so Subgroup ID 1 is
+         * "prior plus one" (mode 0x02), not the 3 dg.subgroup_id holds. */
+        MOQ_TEST_CHECK_EQ_INT((int)buf[next_at], 0x02);
+
+        moq_buf_reader_t r;
+        moq_buf_reader_init(&r, buf, moq_buf_writer_offset(&w));
+        moq_d16_fetch_object_t d1, d2, d3;
+        MOQ_TEST_CHECK(moq_d16_decode_fetch_object(&r, NULL, &d1) == MOQ_OK);
+        MOQ_TEST_CHECK(moq_d16_decode_fetch_object(&r, &d1, &d2) == MOQ_OK);
+        MOQ_TEST_CHECK(moq_d16_decode_fetch_object(&r, &d2, &d3) == MOQ_OK);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_reader_remaining(&r), 0);
+        MOQ_TEST_CHECK(!d1.datagram && d1.subgroup_id == 3);
+        MOQ_TEST_CHECK(d2.datagram && d2.subgroup_id == 0 && d2.object_id == 1);
+        MOQ_TEST_CHECK(!d3.datagram && d3.subgroup_id == 1 && d3.object_id == 2);
+
+        /* Decoding "prior subgroup" (0x01) against a Datagram prior whose
+         * record holds a stale Subgroup ID still yields zero. */
+        const uint8_t prior_mode[] = { 0x01, 0x00 };
+        moq_d16_fetch_object_t stale = dg;     /* datagram, subgroup_id 3 */
+        moq_buf_reader_init(&r, prior_mode, sizeof(prior_mode));
+        moq_d16_fetch_object_t d4;
+        MOQ_TEST_CHECK(moq_d16_decode_fetch_object(&r, &stale, &d4) == MOQ_OK);
+        MOQ_TEST_CHECK(!d4.datagram && d4.subgroup_id == 0 && d4.object_id == 2);
+    }
+
+    /* -- An End-of-Range marker after a Datagram object ---------------- */
+    {
+        const uint8_t in[] = {
+            0x40, 0x5C, 0x07, 0x02, 0x09, 0x00,        /* Datagram object */
+            0x40, 0x8C, 0x07, 0x05,                    /* End of Non-Existent */
+        };
+        moq_buf_reader_t r;
+        moq_buf_reader_init(&r, in, sizeof(in));
+        moq_d16_fetch_object_t o, m;
+        MOQ_TEST_CHECK(moq_d16_decode_fetch_object(&r, NULL, &o) == MOQ_OK);
+        MOQ_TEST_CHECK(moq_d16_decode_fetch_object(&r, &o, &m) == MOQ_OK);
+        MOQ_TEST_CHECK(o.datagram);
+        MOQ_TEST_CHECK(m.is_end_of_range && !m.datagram);
+        MOQ_TEST_CHECK_EQ_U64(m.subgroup_id, 0);
+        MOQ_TEST_CHECK(m.publisher_priority == 9);
     }
 
     MOQ_TEST_PASS("test_control_d16");

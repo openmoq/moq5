@@ -2532,7 +2532,7 @@ typedef struct moq_fetch_object_event {
     uint64_t      object_id;
     uint8_t       publisher_priority;
     bool          datagram;      /* original object's forwarding preference was
-                                  * Datagram (§11.4.4.1, 0x40): no subgroup */
+                                  * Datagram (FETCH object flag 0x40): no subgroup */
     uint8_t       _pad[6];
     moq_rcbuf_t  *payload;     /* OWNED ref transferred on poll; NULL for zero-length */
     moq_rcbuf_t  *properties;  /* OWNED ref transferred on poll; NULL if none */
@@ -4487,9 +4487,8 @@ typedef struct moq_fetch_object_cfg {
     uint64_t    subgroup_id;   /* ignored when datagram is true (object has no subgroup) */
     uint64_t    object_id;
     uint8_t     publisher_priority;
-    bool        datagram;      /* emit with forwarding preference Datagram (§11.4.4.1,
-                                * 0x40): no subgroup. draft-18 only (draft-16 fetch
-                                * objects have no such bit -> MOQ_ERR_INVAL). */
+    bool        datagram;      /* emit with forwarding preference Datagram (FETCH
+                                * object flag 0x40): no subgroup */
     uint8_t     _pad[6];
     moq_rcbuf_t *payload;
     moq_rcbuf_t *properties;  /* NULL if none */
@@ -4624,9 +4623,9 @@ MOQ_API moq_result_t moq_session_write_fetch_range_before_group(
 
 /*
  * True when the negotiated draft's FETCH object header can carry the
- * datagram-preference bit (draft-18 yes, draft-16 no). Pure query: a publisher
- * asks the capability instead of testing a draft version, so version details
- * never leak into caller logic. False for a NULL session.
+ * datagram-preference bit (drafts 16, 18 and 22 all can). Pure query: a
+ * publisher asks the capability instead of testing a draft version, so
+ * version details never leak into caller logic. False for a NULL session.
  */
 MOQ_API bool moq_session_supports_fetch_datagram(const moq_session_t *s);
 

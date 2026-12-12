@@ -242,7 +242,7 @@ struct fetch_object_config {
     uint8_t       publisher_priority = 128;
     const buffer *properties         = nullptr;
     // Appended after properties to keep positional aggregate init stable.
-    bool          datagram           = false;  // forwarding preference Datagram (draft-18)
+    bool          datagram           = false;  // forwarding preference Datagram
 };
 
 struct publish_config {

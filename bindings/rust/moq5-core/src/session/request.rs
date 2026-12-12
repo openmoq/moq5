@@ -940,7 +940,7 @@ pub struct FetchObjectWrite {
     pub object_id: u64,
     /// The publisher priority.
     pub publisher_priority: u8,
-    /// Datagram forwarding preference (drafts 18 and 22).
+    /// Datagram forwarding preference.
     pub datagram: bool,
     /// The payload.
     pub payload: Buffer,

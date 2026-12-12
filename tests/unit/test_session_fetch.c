@@ -3894,8 +3894,8 @@ int main(void)
         MOQ_TEST_CHECK(alloc_state.balance == 0);
     }
 
-    /* fetch-datagram capability is profile-owned : draft-16 reports no support, draft-18 reports support; the query
-     * never leaks the version. */
+    /* fetch-datagram capability is profile-owned: draft-16 (§10.4.4.1) and draft-18 (§11.4.4.1) both carry the
+     * Forwarding Preference in a FETCH object; the query never leaks the version. */
     {
         test_alloc_state_t alloc_state = {0};
         moq_alloc_t alloc = test_allocator(&alloc_state);
@@ -3903,8 +3903,8 @@ int main(void)
         moq_session_cfg_t s16 = MOQ_SESSION_CFG_INIT; s16.version = MOQ_VERSION_DRAFT_16;
         moq_session_t *c = NULL, *sv = NULL;
         establish_pair(&alloc, 10, 10, &c, &sv, &c16, &s16);
-        MOQ_TEST_CHECK(moq_session_supports_fetch_datagram(c) == false);
-        MOQ_TEST_CHECK(moq_session_supports_fetch_datagram(sv) == false);
+        MOQ_TEST_CHECK(moq_session_supports_fetch_datagram(c) == true);
+        MOQ_TEST_CHECK(moq_session_supports_fetch_datagram(sv) == true);
         moq_session_destroy(c); moq_session_destroy(sv);
 
         moq_session_cfg_t c18 = MOQ_SESSION_CFG_INIT; c18.version = MOQ_VERSION_DRAFT_18;

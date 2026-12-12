@@ -4943,6 +4943,7 @@ static moq_result_t d16_decode_fetch_object_op(moq_session_t *s,
     out->subgroup_id = wire_out.subgroup_id;
     out->object_id = wire_out.object_id;
     out->publisher_priority = wire_out.publisher_priority;
+    out->datagram = wire_out.datagram;
     out->payload_len = wire_out.payload_len;
     out->properties = wire_out.extensions;
     out->properties_len = wire_out.extensions_len;
@@ -4960,9 +4961,6 @@ static moq_result_t d16_encode_fetch_object_op(moq_session_t *s,
 {
     (void)s;
     (void)effective_order;  /* draft-16 carries absolute locations */
-    /* draft-16 fetch-object serialization has no Datagram forwarding-preference
-     * bit; refuse rather than silently dropping the requested preference. */
-    if (args->datagram) return MOQ_ERR_INVAL;
     const moq_d16_fetch_object_t *wire_prev = NULL;
     moq_d16_fetch_object_t prev_wire;
     if (prev && prev->has_actual) {
@@ -4976,12 +4974,14 @@ static moq_result_t d16_encode_fetch_object_op(moq_session_t *s,
 
     if (args->header_only) {
         /* Encode flags + fields + extensions_len only. Extension bytes
-         * and payload_len are sent in separate SEND_DATA actions. */
-        uint64_t flags = 0;
+         * and payload_len are sent in separate SEND_DATA actions. A Datagram
+         * object sets 0x40 with the subgroup bits zero and no Subgroup ID
+         * (§10.4.4.1). */
+        uint64_t flags = args->datagram ? MOQ_D16_FETCH_FLAG_DATAGRAM : 0;
         if (!wire_prev) {
             flags |= MOQ_D16_FETCH_FLAG_GROUP_ID | MOQ_D16_FETCH_FLAG_OBJECT_ID |
                      MOQ_D16_FETCH_FLAG_PRIORITY;
-            if (args->subgroup_id != 0) flags |= 0x03;
+            if (!args->datagram && args->subgroup_id != 0) flags |= 0x03;
         } else {
             if (args->group_id != wire_prev->group_id)
                 flags |= MOQ_D16_FETCH_FLAG_GROUP_ID;
@@ -4989,7 +4989,7 @@ static moq_result_t d16_encode_fetch_object_op(moq_session_t *s,
                 flags |= MOQ_D16_FETCH_FLAG_OBJECT_ID;
             if (args->publisher_priority != wire_prev->publisher_priority)
                 flags |= MOQ_D16_FETCH_FLAG_PRIORITY;
-            if (args->subgroup_id == 0) { /* mode 0 */ }
+            if (args->datagram || args->subgroup_id == 0) { /* mode 0 */ }
             else if (args->subgroup_id == wire_prev->subgroup_id) flags |= 0x01;
             else if (args->subgroup_id == wire_prev->subgroup_id + 1) flags |= 0x02;
             else flags |= 0x03;
@@ -5027,6 +5027,7 @@ static moq_result_t d16_encode_fetch_object_op(moq_session_t *s,
     moq_d16_fetch_object_t obj;
     memset(&obj, 0, sizeof(obj));
     obj.group_id = args->group_id;
+    obj.datagram = args->datagram;
     obj.subgroup_id = args->subgroup_id;
     obj.object_id = args->object_id;
     obj.publisher_priority = args->publisher_priority;
@@ -5266,7 +5267,7 @@ static const moq_profile_ops_t d16_ops = {
     .uses_request_streams            = false,
     .object_payload_len_max          = MOQ_QUIC_VARINT_MAX,
     .location_varint_max             = MOQ_QUIC_VARINT_MAX,
-    .fetch_datagram_supported = false,   /* no datagram bit in the fetch header */
+    .fetch_datagram_supported = true,    /* fetch object flag 0x40 (§10.4.4.1) */
     .request_error_wire_max          = MOQ_QUIC_VARINT_MAX,
     .semantic_request_error          = d16_semantic_request_error,
     .fetch_descending_supported      = true,   /* absolute Group IDs on the wire */

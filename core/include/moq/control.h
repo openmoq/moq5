@@ -615,9 +615,20 @@ typedef struct moq_d16_fetch_header {
  * End-of-range markers carry group/object from wire plus inherited
  * subgroup/priority from prev, so the struct is usable as prev for
  * the next object's delta decoding without separate bookkeeping.
+ *
+ * datagram is the Object's Forwarding Preference (§10.4.4.1, flag 0x40):
+ * true for Datagram, which has no Subgroup ID. The decoder sets it and
+ * reports subgroup_id 0, ignoring the two subgroup bits. The encoder, when
+ * it is set, writes the flag with those bits zero and no Subgroup ID field,
+ * ignoring subgroup_id. As the prior object, a Datagram object counts as
+ * Subgroup ID 0. It is false on an end-of-range marker. The field sits in
+ * what was padding after is_end_of_range, so the record's size and every
+ * other field's offset are unchanged; zero the record (memset or = {0})
+ * before filling it for the encoder.
  */
 typedef struct moq_d16_fetch_object {
     bool     is_end_of_range;
+    bool     datagram;             /* Forwarding Preference Datagram (0x40) */
     uint32_t range_kind;           /* MOQ_D16_FETCH_END_NON_EXISTENT or _UNKNOWN */
     uint64_t group_id;
     uint64_t subgroup_id;

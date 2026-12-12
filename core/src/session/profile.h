@@ -459,10 +459,10 @@ typedef struct moq_profile_ops {
 
     /*
      * Capability: true if this profile's FETCH object header can carry the
-     * datagram-preference bit. Draft-18 sets true; draft-16 sets false (no
-     * datagram bit in the fetch header). The session core asks this capability
-     * (moq_session_supports_fetch_datagram) instead of testing a draft version,
-     * so the query never leaks the version.
+     * datagram-preference bit. Every current profile sets true (draft-16
+     * §10.4.4.1 and draft-18 §11.4.4.1 define flag 0x40). The session core
+     * asks this capability (moq_session_supports_fetch_datagram) instead of
+     * testing a draft version, so the query never leaks the version.
      */
     bool fetch_datagram_supported;
 

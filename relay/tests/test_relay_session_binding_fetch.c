@@ -17,8 +17,8 @@
  */
 #include "relay_session_binding_harness.h"
 
-/* Ingest a NORMAL object flagged with datagram preference (a d18 fetcher keeps
- * the bit; a d16 fetcher clears it). Otherwise identical to relay_bind_test_fetch_ing. */
+/* Ingest a NORMAL object flagged with datagram preference (a FETCH carries the
+ * bit on every draft). Otherwise identical to relay_bind_test_fetch_ing. */
 static void
 fetch_ing_dg(rig_t *r, moqr_track_t tk, uint64_t g, uint64_t sg, uint64_t o,
              uint8_t fp)
@@ -667,12 +667,12 @@ draft22_fill_in_progress(void)
     return rig.failures;
 }
 
-/* A retained object carrying datagram preference, fetched per draft. The
- * d18 fetch header can encode the bit (expect_dg=true); the d16 header cannot,
- * so the relay clears it and serves the object normally (expect_dg=false) WITHOUT
- * a session close. Identity/payload are the same either way. */
+/* A retained object carrying datagram preference, fetched per draft. Both
+ * fetch headers carry the bit (draft-16 §10.4.4.1, draft-18 §11.4.4.1), so the
+ * fetcher receives a Datagram object, with no Subgroup ID, and no session
+ * close. */
 static int
-fetch_datagram_pref(moq_version_t version, bool expect_dg)
+fetch_datagram_pref(moq_version_t version)
 {
     ca_t a;
     relay_bind_test_ca_init(&a);
@@ -695,28 +695,29 @@ fetch_datagram_pref(moq_version_t version, bool expect_dg)
     memset(&ps, 0, sizeof(ps));
     relay_bind_test_peer_drain(&rig, sub, &ps, false, false, 0, 0);
 
-    R_CHECK(&rig, !ps.session_closed);       /* d16 must NOT hard-close */
+    R_CHECK(&rig, !ps.session_closed);
     R_CHECK(&rig, ps.fetch_ok);
     R_CHECK(&rig, ps.fetch_error == 0);
     R_CHECK(&rig, ps.fdlv_n == 1);
     R_CHECK(&rig, ps.fdlv[0].group == 7 && ps.fdlv[0].object == 0);
     R_CHECK(&rig, ps.fdlv[0].fp == 0xD7);
-    R_CHECK(&rig, ps.fdlv[0].datagram == expect_dg);
+    R_CHECK(&rig, ps.fdlv[0].datagram);
+    R_CHECK(&rig, ps.fdlv[0].subgroup == 0);
     R_CHECK(&rig, ps.fetch_complete == 1);
 
     relay_bind_test_rig_destroy(&rig);
     R_CHECK(&rig, a.live == 0);
     if (rig.failures == 0) {
         printf("PASS: fetch_datagram_pref_%s\n",
-               version == MOQ_VERSION_DRAFT_18 ? "d18" : "d16_clear");
+               version == MOQ_VERSION_DRAFT_18 ? "d18" : "d16");
     }
     return rig.failures;
 }
 
-/* Cross-draft parity. The SAME retained matrix (mixed datagram preference)
- * fetched by a d16 and a d18 fetcher delivers identical group/object/payload in
- * identical order; the only difference is the datagram bit -- preserved on the
- * pref object for d18, cleared for d16. */
+/* Cross-draft parity. The SAME retained matrix (mixed datagram preference,
+ * with an actual Subgroup ID zero on either side of the datagram object)
+ * fetched by a d16 and a d18 fetcher delivers identical group, subgroup,
+ * object, payload and datagram preference, in identical order. */
 static int
 fetch_datagram_parity(void)
 {
@@ -757,10 +758,11 @@ fetch_datagram_parity(void)
         R_CHECK(&rig, p18.fdlv[i].object == (uint64_t)i);
         R_CHECK(&rig, p16.fdlv[i].fp == (uint8_t)(0x80 + i));
         R_CHECK(&rig, p18.fdlv[i].fp == (uint8_t)(0x80 + i));
+        R_CHECK(&rig, p16.fdlv[i].subgroup == 0 && p18.fdlv[i].subgroup == 0);
     }
-    /* Only the datagram bit differs: d18 preserves it on the pref object (1);
-     * d16 clears all three. */
-    R_CHECK(&rig, !p16.fdlv[0].datagram && !p16.fdlv[1].datagram &&
+    /* The datagram preference survives on both drafts, on the pref object
+     * only: the Subgroup ID zero objects around it stay subgroup objects. */
+    R_CHECK(&rig, !p16.fdlv[0].datagram && p16.fdlv[1].datagram &&
                       !p16.fdlv[2].datagram);
     R_CHECK(&rig, !p18.fdlv[0].datagram && p18.fdlv[1].datagram &&
                       !p18.fdlv[2].datagram);
@@ -4262,9 +4264,9 @@ main(int argc, char **argv)
                                        MOQ_FETCH_RANGE_UNKNOWN, UINT64_MAX);
     failures += fetch_unvouched_marked(MOQ_VERSION_DRAFT_22,
                                        MOQ_FETCH_RANGE_UNKNOWN, UINT64_MAX);
-    /* Fetch datagram-preference cross-draft (d18 preserves, d16 clears). */
-    failures += fetch_datagram_pref(MOQ_VERSION_DRAFT_18, true);
-    failures += fetch_datagram_pref(MOQ_VERSION_DRAFT_16, false);
+    /* Fetch datagram preference, carried on both drafts. */
+    failures += fetch_datagram_pref(MOQ_VERSION_DRAFT_18);
+    failures += fetch_datagram_pref(MOQ_VERSION_DRAFT_16);
     failures += fetch_datagram_parity();
     /* Retained FETCH over chunked COMPLETE records —
      * parity with whole-object storage across d16/d18 + a backpressure variant. */

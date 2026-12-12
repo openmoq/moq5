@@ -1695,6 +1695,13 @@ moq_result_t moq_d16_encode_fetch_header(moq_buf_writer_t *w,
 
 /* -- Fetch Object Fields ------------------------------------------ */
 
+/* The prior object's Subgroup ID for the subgroup delta modes: a Datagram
+ * object has none and counts as zero (§10.4.4.1). */
+static uint64_t fetch_prior_subgroup(const moq_d16_fetch_object_t *prev)
+{
+    return prev->datagram ? 0 : prev->subgroup_id;
+}
+
 moq_result_t moq_d16_decode_fetch_object(moq_buf_reader_t *r,
                                            const moq_d16_fetch_object_t *prev,
                                            moq_d16_fetch_object_t *out)
@@ -1719,7 +1726,7 @@ moq_result_t moq_d16_decode_fetch_object(moq_buf_reader_t *r,
         if (rc < 0) { r->pos = saved; return rc; }
 
         if (prev) {
-            out->subgroup_id = prev->subgroup_id;
+            out->subgroup_id = fetch_prior_subgroup(prev);
             out->publisher_priority = prev->publisher_priority;
         }
 
@@ -1756,9 +1763,10 @@ moq_result_t moq_d16_decode_fetch_object(moq_buf_reader_t *r,
         out->group_id = prev->group_id;
     }
 
-    /* Subgroup ID */
+    /* Subgroup ID. A Datagram Forwarding Preference object has none: the
+     * subscriber MUST ignore the two subgroup bits (§10.4.4.1). */
     if ((flags & MOQ_D16_FETCH_FLAG_DATAGRAM) != 0) {
-        /* datagram: ignore subgroup bits, subgroup_id = 0 */
+        out->datagram = true;
         out->subgroup_id = 0;
     } else {
         switch (subgroup_mode) {
@@ -1767,11 +1775,11 @@ moq_result_t moq_d16_decode_fetch_object(moq_buf_reader_t *r,
             break;
         case 1: /* prior */
             if (!prev) { r->pos = saved; return MOQ_ERR_PROTO; }
-            out->subgroup_id = prev->subgroup_id;
+            out->subgroup_id = fetch_prior_subgroup(prev);
             break;
         case 2: /* prior + 1 */
             if (!prev) { r->pos = saved; return MOQ_ERR_PROTO; }
-            out->subgroup_id = prev->subgroup_id + 1;
+            out->subgroup_id = fetch_prior_subgroup(prev) + 1;
             break;
         case 3: /* present */
             rc = moq_buf_read_varint(r, &out->subgroup_id);
@@ -1848,13 +1856,19 @@ moq_result_t moq_d16_encode_fetch_object(moq_buf_writer_t *w,
     /* Compute optimal flags */
     uint64_t flags = 0;
 
+    if (obj->datagram) {
+        /* A Datagram object has no Subgroup ID: the publisher MUST set 0x40
+         * and SHOULD leave the two subgroup bits zero (§10.4.4.1). */
+        flags |= MOQ_D16_FETCH_FLAG_DATAGRAM;
+    }
+
     if (!prev) {
         /* First object: must encode group_id, object_id, priority */
         flags |= MOQ_D16_FETCH_FLAG_GROUP_ID;
         flags |= MOQ_D16_FETCH_FLAG_OBJECT_ID;
         flags |= MOQ_D16_FETCH_FLAG_PRIORITY;
         /* Subgroup: encode explicitly if non-zero, else use mode 0 (zero) */
-        if (obj->subgroup_id != 0) {
+        if (!obj->datagram && obj->subgroup_id != 0) {
             flags |= 0x03; /* present */
         }
     } else {
@@ -1874,11 +1888,12 @@ moq_result_t moq_d16_encode_fetch_object(moq_buf_writer_t *w,
         }
 
         /* Subgroup: compute minimal encoding */
-        if (obj->subgroup_id == 0) {
+        uint64_t prior_subgroup = fetch_prior_subgroup(prev);
+        if (obj->datagram || obj->subgroup_id == 0) {
             /* mode 0: zero — no bits set */
-        } else if (obj->subgroup_id == prev->subgroup_id) {
+        } else if (obj->subgroup_id == prior_subgroup) {
             flags |= 0x01; /* prior */
-        } else if (obj->subgroup_id == prev->subgroup_id + 1) {
+        } else if (obj->subgroup_id == prior_subgroup + 1) {
             flags |= 0x02; /* prior + 1 */
         } else {
             flags |= 0x03; /* present */

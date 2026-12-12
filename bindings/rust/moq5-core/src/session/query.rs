@@ -560,7 +560,7 @@ impl Session {
     }
 
     /// The draft's FETCH objects can carry the datagram preference (drafts
-    /// 18 and 22).
+    /// 16, 18 and 22).
     #[must_use]
     pub fn supports_fetch_datagram(&self) -> bool {
         // SAFETY: an observing call on a live session.

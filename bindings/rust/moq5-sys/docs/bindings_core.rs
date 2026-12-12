@@ -3955,7 +3955,7 @@ pub struct moq_fetch_object_event {
     pub subgroup_id: u64,
     pub object_id: u64,
     pub publisher_priority: u8,
-    #[doc = " original object's forwarding preference was\n Datagram (§11.4.4.1, 0x40): no subgroup"]
+    #[doc = " original object's forwarding preference was\n Datagram (FETCH object flag 0x40): no subgroup"]
     pub datagram: bool,
     pub _pad: [u8; 6usize],
     #[doc = " OWNED ref transferred on poll; NULL for zero-length"]
@@ -6522,7 +6522,7 @@ pub struct moq_fetch_object_cfg {
     pub subgroup_id: u64,
     pub object_id: u64,
     pub publisher_priority: u8,
-    #[doc = " emit with forwarding preference Datagram (§11.4.4.1,\n 0x40): no subgroup. draft-18 only (draft-16 fetch\n objects have no such bit -> MOQ_ERR_INVAL)."]
+    #[doc = " emit with forwarding preference Datagram (FETCH\n object flag 0x40): no subgroup"]
     pub datagram: bool,
     pub _pad: [u8; 6usize],
     pub payload: *mut moq_rcbuf_t,
@@ -6656,7 +6656,7 @@ unsafe extern "C" {
     ) -> moq_result_t;
 }
 unsafe extern "C" {
-    #[doc = " True when the negotiated draft's FETCH object header can carry the\n datagram-preference bit (draft-18 yes, draft-16 no). Pure query: a publisher\n asks the capability instead of testing a draft version, so version details\n never leak into caller logic. False for a NULL session."]
+    #[doc = " True when the negotiated draft's FETCH object header can carry the\n datagram-preference bit (drafts 16, 18 and 22 all can). Pure query: a\n publisher asks the capability instead of testing a draft version, so\n version details never leak into caller logic. False for a NULL session."]
     pub fn moq_session_supports_fetch_datagram(s: *const moq_session_t) -> bool;
 }
 unsafe extern "C" {

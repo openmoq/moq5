@@ -594,6 +594,11 @@ add_executable(test_session_fetch unit/test_session_fetch.c)
 target_link_libraries(test_session_fetch PRIVATE moq-core-test-internals)
 add_test(NAME session_fetch COMMAND test_session_fetch)
 
+add_executable(test_d16_fetch_datagram unit/test_d16_fetch_datagram.c)
+target_link_libraries(test_d16_fetch_datagram PRIVATE moq::core)
+add_test(NAME d16_fetch_datagram COMMAND test_d16_fetch_datagram)
+set_tests_properties(d16_fetch_datagram PROPERTIES TIMEOUT 30)
+
 add_executable(test_d16_pending_join unit/test_d16_pending_join.c)
 target_link_libraries(test_d16_pending_join PRIVATE moq::core)
 add_test(NAME d16_pending_join COMMAND test_d16_pending_join)
