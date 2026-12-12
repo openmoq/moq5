@@ -1044,8 +1044,12 @@ moq_result_t sender_admit_locked(moq_media_sender_t *s,
             const long dur_nsec =
                 (long)((s->block_timeout_us % 1000000ull) * 1000ull);
             for (;;) {
+                /* Terminal state and the interrupt latch are read before
+                 * capacity: one wake can bring room and a terminal transition
+                 * together (a failure that latches fatal also purges the
+                 * queue), and the object must not be taken, nor OK returned,
+                 * once the sender has failed, closed or been interrupted. */
                 if (track->auth_failed) { wres = MOQ_ERR_WRONG_STATE; break; }
-                if (preq_fits(s, need)) { wres = MOQ_OK; break; }
                 if (s->fatal) { wres = MOQ_ERR_CLOSED; break; }
                 /* ep->mu-free closed check (sender_ep_closed): this loop holds s->mu,
                  * and the endpoint hook lock order is ep->mu -> s->mu, so calling the
@@ -1055,6 +1059,7 @@ moq_result_t sender_admit_locked(moq_media_sender_t *s,
                 if (moq_endpoint_interrupted_internal(s->ep)) {
                     wres = MOQ_ERR_INTERRUPTED; break;
                 }
+                if (preq_fits(s, need)) { wres = MOQ_OK; break; }
                 struct timespec now;
                 if (SENDER_CLOCK_REALTIME(&now) != 0) {
                     wres = MOQ_ERR_INTERNAL; break;
@@ -1090,8 +1095,8 @@ moq_result_t sender_admit_locked(moq_media_sender_t *s,
                 if (wrc != 0 && wrc != ETIMEDOUT) {
                     wres = MOQ_ERR_INTERNAL; break;
                 }
-                /* A wake or a slice timeout re-enters the loop, where capacity,
-                 * terminal state, the interrupt latch and then expiry are all
+                /* A wake or a slice timeout re-enters the loop, where terminal
+                 * state, the interrupt latch, capacity and then expiry are all
                  * re-evaluated in that order. */
             }
         }

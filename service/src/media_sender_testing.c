@@ -264,6 +264,18 @@ void moq_media_sender_test_set_fatal(moq_media_sender_t *s, bool fatal)
 }
 
 
+/* Latch the sender fatal, as a failure on the network thread does
+ * (sender_set_fatal_locked). PRECONDITION: s->mu is already held by the caller
+ * (a scripted wait hook runs inside the write's critical section), so this
+ * must not lock. */
+void moq_media_sender_test_set_fatal_locked(moq_media_sender_t *s);
+
+void moq_media_sender_test_set_fatal_locked(moq_media_sender_t *s)
+{
+    sender_set_fatal_locked(s, MOQ_MEDIA_SENDER_FATAL_SETUP_FAILED);
+}
+
+
 /* Point a test sender at a (bare) endpoint so the BLOCK_TIMEOUT closed-check can
  * be exercised; pair with set_ep(s, NULL) before free so sender_free does not
  * touch a test-owned endpoint. */

@@ -14,6 +14,16 @@
  *     without ownership transfer.
  * d2  Minimal BLOCK_TIMEOUT deadline (1 us) on a full queue returns
  *     MOQ_ERR_WOULD_BLOCK, no transfer, one stall counted.
+ * d3  One wake brings room AND a terminal transition -- the sender latched
+ *     fatal, the endpoint's interrupt latch set, or the endpoint closed -- in
+ *     the same critical section that frees the queued object, as a failure
+ *     that latches fatal and purges the queue does. The blocked write
+ *     returns MOQ_ERR_CLOSED / MOQ_ERR_INTERRUPTED and takes nothing, whether
+ *     it continues the open group or opens a new one. The wake with room
+ *     alone (the control) is accepted, so the room is real. The wait is the
+ *     scripted test rail: its first call frees the slot, applies the latch
+ *     and wakes; any later call ends the wait as an error, so a product that
+ *     keeps waiting cannot loop.
  *
  * Allocation oracle (t1/t2): the sender is constructed through the test
  * allocator seam, so one LEDGER lives from construction through destruction
@@ -71,6 +81,9 @@ void moq_media_sender_test_set_fatal(moq_media_sender_t *s, bool fatal);
 moq_endpoint_t *moq_endpoint_test_make_bare(void);
 void moq_endpoint_test_free_bare(moq_endpoint_t *ep);
 void moq_media_sender_test_set_wait_entry_hook(void (*fn)(void *), void *ctx);
+void moq_media_sender_test_set_cond_wait_hook(int (*fn)(const struct timespec *, void *), void *ctx);
+void moq_media_sender_test_release_one_locked(moq_media_sender_t *s);
+void moq_media_sender_test_set_fatal_locked(moq_media_sender_t *s);
 void moq_media_sender_test_set_add_track_gap_hook(void (*fn)(void *), void *ctx);
 size_t moq_media_sender_test_track_count(moq_media_sender_t *s);
 
@@ -536,6 +549,107 @@ static void test_d2_minimal_block_timeout_returns_would_block(void)
     moq_media_sender_test_free(s);
 }
 
+/* -- d3 -------------------------------------------------------------------- */
+typedef enum { WAKE_ROOM_ONLY, WAKE_FATAL, WAKE_INTERRUPT, WAKE_CLOSED } wake_kind_t;
+static const char *const WAKE_NAME[] = { "room_only", "fatal", "interrupt", "closed" };
+
+typedef struct {
+    moq_media_sender_t *s;
+    moq_endpoint_t     *ep;
+    wake_kind_t         kind;
+    int                 calls;
+    moq_result_t        stop_rc;
+} wake_t;
+
+/* Runs where the write would wait, with the sender's lock held. No service
+ * is attached to the endpoint (test_set_ep bypasses attachment), so stopping
+ * it here takes only the endpoint's own lock. */
+static int wake_with_room(const struct timespec *abs, void *ctx)
+{
+    (void)abs;
+    wake_t *w = (wake_t *)ctx;
+    if (w->calls++ > 0) return EINVAL;
+    moq_media_sender_test_release_one_locked(w->s);
+    switch (w->kind) {
+    case WAKE_ROOM_ONLY: break;
+    case WAKE_FATAL: moq_media_sender_test_set_fatal_locked(w->s); break;
+    case WAKE_INTERRUPT: moq_endpoint_set_interrupted(w->ep, true); break;
+    case WAKE_CLOSED: w->stop_rc = moq_endpoint_stop(w->ep); break;
+    }
+    return 0;
+}
+
+static void d3_row(wake_kind_t kind, bool new_group)
+{
+    char what[64];
+    snprintf(what, sizeof(what), "d3.%s.%s", WAKE_NAME[kind],
+             new_group ? "new_group" : "continuation");
+    moq_media_track_t *t = NULL;
+    moq_media_sender_t *s = lossless_sender(10000000, &t);
+    moq_endpoint_t *ep = moq_endpoint_test_make_bare();
+    moq_rcbuf_t *first = payload(8), *second = payload(8);
+    bool fixture = s && ep && first && second;
+    ROW(what, "fixture", fixture);
+    if (!fixture) {
+        if (first) moq_rcbuf_decref(first);
+        if (second) moq_rcbuf_decref(second);
+        if (s) moq_media_sender_test_free(s);
+        moq_endpoint_test_free_bare(ep);
+        return;
+    }
+    moq_media_sender_test_set_ep(s, ep);
+    moq_media_send_object_t o; send_obj(&o, first, true, true);
+    moq_result_t wr1 = moq_media_sender_write(s, t, &o);   /* fills the queue */
+    ROW(what, "first_write_ok", wr1 == MOQ_OK);
+    if (wr1 != MOQ_OK) moq_rcbuf_decref(first);
+
+    moq_media_sender_stats_t before; memset(&before, 0, sizeof(before));
+    ROW(what, "stats_before", moq_media_sender_get_stats(s, &before, sizeof(before)) == MOQ_OK);
+    moq_rcbuf_t *observer = moq_rcbuf_incref(second);
+    wake_t w = { s, ep, kind, 0, MOQ_OK };
+    moq_media_sender_test_set_cond_wait_hook(wake_with_room, &w);
+    send_obj(&o, second, new_group, new_group);
+    moq_result_t wr = moq_media_sender_write(s, t, &o);
+    moq_media_sender_test_set_cond_wait_hook(NULL, NULL);
+
+    moq_result_t want = kind == WAKE_ROOM_ONLY ? MOQ_OK
+                      : kind == WAKE_INTERRUPT ? MOQ_ERR_INTERRUPTED : MOQ_ERR_CLOSED;
+    if (wr != want)
+        fprintf(stderr, "  %s: blocked write measured %d, expected %d (waits %d)\n",
+                what, (int)wr, (int)want, w.calls);
+    ROW(what, "result", wr == want);
+    ROW(what, "one_wait", w.calls == 1);
+    ROW(what, "endpoint_stopped", kind != WAKE_CLOSED || w.stop_rc == MOQ_OK);
+    moq_media_sender_stats_t after; memset(&after, 0, sizeof(after));
+    ROW(what, "stats_after", moq_media_sender_get_stats(s, &after, sizeof(after)) == MOQ_OK);
+    ROW(what, "one_stall", after.backpressure_stalls == before.backpressure_stalls + 1);
+    if (want == MOQ_OK) {
+        ROW(what, "transfer", moq_rcbuf_refcount(observer) == 2 &&
+                              after.objects_written == before.objects_written + 1);
+    } else {
+        /* Nothing taken: the caller's reference and the observer's only. */
+        ROW(what, "no_transfer", moq_rcbuf_refcount(observer) == 2 &&
+                                 after.objects_written == before.objects_written);
+        ROW(what, "last_error_is_result", after.last_error == wr);
+    }
+    if (wr != MOQ_OK) moq_rcbuf_decref(second);   /* refused: still ours */
+    moq_endpoint_set_interrupted(ep, false);
+    moq_media_sender_test_set_ep(s, NULL);
+    moq_media_sender_test_free(s);                /* releases anything the queue took */
+    moq_endpoint_test_free_bare(ep);
+    ROW(what, "observer_sole_owner_after_teardown", moq_rcbuf_refcount(observer) == 1);
+    moq_rcbuf_decref(observer);
+}
+
+static void test_d3_wake_with_room_and_terminal_takes_nothing(void)
+{
+    static const wake_kind_t kinds[] = { WAKE_ROOM_ONLY, WAKE_FATAL, WAKE_INTERRUPT, WAKE_CLOSED };
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        d3_row(kinds[i], false);
+        d3_row(kinds[i], true);
+    }
+}
+
 /* -- controls: the join-failure policy, proven in a child process ----------- */
 /* Spawns this binary with `--control join-failure`, which runs ONLY d1 with a
  * refusing join while the real worker is created and unjoined, and requires:
@@ -602,6 +716,7 @@ int main(int argc, char **argv)
     test_t2_terminal_transition_in_add_track_gap();
     test_d1_extreme_block_timeout_still_observes_terminal();
     test_d2_minimal_block_timeout_returns_would_block();
+    test_d3_wake_with_room_and_terminal_takes_nothing();
     if (failures) {
         fprintf(stderr, "media_sender_terminal_boundary: %d failure(s)\n", failures);
         return 1;
