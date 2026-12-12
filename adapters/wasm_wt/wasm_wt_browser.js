@@ -53,15 +53,19 @@ mergeInto(LibraryManager.library, {
 
     // Reads a peer stream, or the peer's half of a bidirectional one, into
     // libmoq. Every stream's reads go through deliver, so a stream we opened
-    // pauses under backpressure exactly like one the peer opened.
+    // pauses under backpressure exactly like one the peer opened. Once the
+    // page stops reading (moq_wasm_wt_js_stop) nothing more is delivered: the
+    // cancelled reader ends as if the peer had sent a FIN, but the peer sent
+    // none.
     async function readLoop(id, readable, kind) {
       var e = c.streams[id];
       var r = readable.getReader();
       e.r = r;
+      if (e.stopped) r.cancel(e.stopped).catch(function () {});
       try {
         for (;;) {
           var res = await r.read();
-          if (c.dead) return;
+          if (c.dead || e.stopped) return;
           if (res.done) { await deliver(id, kind, new Uint8Array(0), true); return; }
           await deliver(id, kind, res.value, false);
         }
@@ -79,17 +83,22 @@ mergeInto(LibraryManager.library, {
     // has ended (a missing half counts as ended). queued and writes count the
     // bytes and the writes handed to w that it has not finished; full says a
     // write was refused at the bound; closing, that our FIN is queued;
-    // aborting, that the page reset our half.
+    // aborting, that the page reset our half; stopped, the reason the page
+    // stopped reading the peer's half with.
     c.record = function (w, readDone, writeDone) {
       return { w: w, r: null, readDone: readDone, writeDone: writeDone, queued: 0, writes: 0,
-               full: false, closing: false, aborting: false };
+               full: false, closing: false, aborting: false, stopped: null };
     };
 
     // A stream's record is dropped once both of its halves have ended, so the
-    // registry holds only live streams.
+    // registry holds only live streams. A stream the page stopped reading is
+    // then reported finished: after the stop the browser shows neither the
+    // peer's FIN nor its reset, so this is the only end libmoq can learn of.
     c.retire = function (id) {
       var e = c.streams[id];
-      if (e && e.readDone && e.writeDone) delete c.streams[id];
+      if (!e || !e.readDone || !e.writeDone) return;
+      delete c.streams[id];
+      if (e.stopped && !c.dead) M._moq_wasm_wt_on_stream_terminal(m, id);
     };
 
     // Each stream holds at most QUEUE_BYTES, or QUEUE_WRITES writes, in its
@@ -277,9 +286,11 @@ mergeInto(LibraryManager.library, {
   moq_wasm_wt_js_stop: function (m, id, code) {
     var c = Module.moqWasmWt.conns[m];
     var e = c && c.streams[id];
-    // As for a reset: the code travels only in a WebTransportError.
-    if (e && e.r)
-      e.r.cancel(new WebTransportError('', { source: 'stream', streamErrorCode: code >>> 0 })).catch(function () {});
+    if (!e || e.readDone || e.stopped) return;
+    // As for a reset: the code travels only in a WebTransportError. A reader
+    // not yet started is cancelled when it starts.
+    e.stopped = new WebTransportError('', { source: 'stream', streamErrorCode: code >>> 0 });
+    if (e.r) e.r.cancel(e.stopped).catch(function () {});
   },
 
   moq_wasm_wt_js_datagram: function (m, p, len) {

@@ -624,6 +624,9 @@ static void test_stale_and_late_results(void)
 
 /* -- Streams, against the peer ------------------------------------------- */
 
+/* Compiled into this test only (MOQ_WASM_WT_TESTING): the facade's bridge. */
+moq_transport_bridge_t *moq_wasm_wt_test_bridge(moq_wasm_wt_managed_t *m);
+
 static const uint8_t k_body[16] = { 0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
                                     0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f };
 
@@ -1074,6 +1077,53 @@ static void test_gone_write_not_taken(void)
     if (failures != f0) fprintf(stderr, "  (gone write)\n");
 }
 
+/* The page stops reading a data stream when it unsubscribes, and cancels its
+ * request stream (STOP_SENDING and a reset, draft-18 section 3.3.2). A
+ * browser then shows neither the peer's FIN nor its reset on either, so the
+ * browser side reports each stream's end (on_stream_terminal) instead of a
+ * FIN once both of its halves have ended: the bridge releases each stopped
+ * stream's mapping on it, once, and nothing reaches the application. */
+static void test_local_stop_terminal(void)
+{
+    int f0 = failures;
+    moq_wasm_wt_managed_t *m = pair_start("moqt-18", MOQ_VERSION_DRAFT_18);
+    if (pair_ok()) {
+        g_app.subscribe = true;
+        moq_wasm_wt_managed_service(m);
+        shuttle(m);
+        MOQ_TEST_CHECK_EQ_INT(g_papp.served, 1);
+        MOQ_TEST_CHECK_EQ_INT(g_app.subscribe_ok, 1);
+        MOQ_TEST_CHECK_EQ_INT(g_app.objects, 1);
+        int data = g_peer.last_open_uni;
+        int req = 0;
+        for (int i = 0; i < g_nev && !req; i++)
+            if (g_ev[i].kind == EV_CREATE && g_ev[i].bidi) req = g_ev[i].id;
+        MOQ_TEST_CHECK(req != 0);
+
+        int mark = g_nev;
+        g_app.unsubscribe = true;
+        moq_wasm_wt_managed_service(m);
+        shuttle(m);
+        MOQ_TEST_CHECK_EQ_INT(count_since(mark, EV_STOP, data), 1);
+        MOQ_TEST_CHECK_EQ_INT(count_since(mark, EV_STOP, req), 1);
+        MOQ_TEST_CHECK_EQ_INT(count_since(mark, EV_RESET, req), 1);
+        moq_transport_bridge_t *b = moq_wasm_wt_test_bridge(m);
+        size_t mapped = moq_transport_bridge_stream_count(b);
+        int objects = g_app.objects;
+        moq_wasm_wt_on_stream_terminal(m, data);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_transport_bridge_stream_count(b), mapped - 1);
+        moq_wasm_wt_on_stream_terminal(m, data);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_transport_bridge_stream_count(b), mapped - 1);
+        moq_wasm_wt_on_stream_terminal(m, req);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_transport_bridge_stream_count(b), mapped - 2);
+        MOQ_TEST_CHECK_EQ_INT(g_app.objects, objects);
+        MOQ_TEST_CHECK(!moq_wasm_wt_managed_is_fatal(m));
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_state(moq_wasm_wt_managed_session(m)), (int)MOQ_SESS_ESTABLISHED);
+    }
+    pair_end(m);
+    if (failures != f0) fprintf(stderr, "  (local stop)\n");
+}
+
 /* -- Configuration size ------------------------------------------------ */
 
 /* A caller object shorter than the first release's layout is refused, and
@@ -1161,6 +1211,7 @@ int main(void)
     test_peer_stop_cancels_subscription();
     test_full_write_kept();
     test_gone_write_not_taken();
+    test_local_stop_terminal();
     test_cfg_size();
     test_close_code_unsigned();
     MOQ_TEST_PASS("wasm_wt_facade");

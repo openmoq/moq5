@@ -60,6 +60,7 @@ int  moq_wasm_wt_on_stream_bytes(moq_wasm_wt_managed_t *m, int id, int kind,
                                  const uint8_t *d, int n, int fin);
 void moq_wasm_wt_on_stream_reset(moq_wasm_wt_managed_t *m, int id, int code);
 void moq_wasm_wt_on_stream_stop(moq_wasm_wt_managed_t *m, int id, int code);
+void moq_wasm_wt_on_stream_terminal(moq_wasm_wt_managed_t *m, int id);
 void moq_wasm_wt_on_writable(moq_wasm_wt_managed_t *m);
 void moq_wasm_wt_on_datagram(moq_wasm_wt_managed_t *m, const uint8_t *d, int n);
 int  moq_wasm_wt_stream_pending(moq_wasm_wt_managed_t *m, int id);

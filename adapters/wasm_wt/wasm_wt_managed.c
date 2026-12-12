@@ -475,6 +475,17 @@ EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_stream_stop(moq_wasm_wt_managed_t *m, i
     moq_wasm_wt_managed_service(m);
 }
 
+/* The browser reports nothing more on stream `id`: the page stopped reading
+ * it (op_stop), after which the browser shows neither the peer's FIN nor its
+ * reset, and both of its halves have ended. Not a FIN: the bridge releases a
+ * stream whose stop it issued on this report. */
+EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_stream_terminal(moq_wasm_wt_managed_t *m, int id)
+{
+    if (!m || m->released || !m->bridge) return;
+    (void)moq_transport_bridge_on_peer_stream_terminal(m->bridge, (uint64_t)id, wwm_now_us());
+    moq_wasm_wt_managed_service(m);
+}
+
 /* A stream that refused a write (MOQ_WASM_WT_JS_WRITE_FULL) has drained below
  * its bound: the service retries the writes the bridge kept. */
 EMSCRIPTEN_KEEPALIVE void moq_wasm_wt_on_writable(moq_wasm_wt_managed_t *m)
@@ -652,6 +663,12 @@ bool moq_wasm_wt_managed_is_fatal(const moq_wasm_wt_managed_t *m) { return m && 
 uint64_t moq_wasm_wt_managed_fatal_code(const moq_wasm_wt_managed_t *m) { return m ? m->fatal_code : 0; }
 bool moq_wasm_wt_managed_is_closed(const moq_wasm_wt_managed_t *m) { return m && m->closed; }
 uint64_t moq_wasm_wt_managed_close_code(const moq_wasm_wt_managed_t *m) { return m ? m->close_code : 0; }
+
+#ifdef MOQ_WASM_WT_TESTING
+/* The facade's bridge, for its host test only (never built into the library). */
+moq_transport_bridge_t *moq_wasm_wt_test_bridge(moq_wasm_wt_managed_t *m);
+moq_transport_bridge_t *moq_wasm_wt_test_bridge(moq_wasm_wt_managed_t *m) { return m->bridge; }
+#endif
 
 moq_result_t moq_wasm_wt_managed_wake(moq_wasm_wt_managed_t *m)
 {
