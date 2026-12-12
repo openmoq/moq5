@@ -2462,6 +2462,16 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                         if (src < 0) { loop_rc = src; goto compact; }
                         goto compact;
                     }
+                    /* A FETCH this side sent and cancelled long enough ago
+                     * that its ID has left the cancel cache: stop the stream
+                     * and keep the session. An ID this side never sent still
+                     * closes it. */
+                    if ((fhdr.request_id & 1) == (s->perspective == MOQ_PERSPECTIVE_CLIENT ? 0 : 1) &&
+                        fhdr.request_id < s->fetch_sent_id_end) {
+                        moq_result_t src = rx_stop_gone(s, slot);
+                        if (src < 0) loop_rc = src;
+                        goto compact;
+                    }
                     return close_with_error(s, 0x3, "FETCH_HEADER unknown request ID");
                 }
 

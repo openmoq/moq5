@@ -2799,6 +2799,94 @@ int main(void)
         MOQ_TEST_CHECK_EQ_INT(alloc_state.balance, 0);
     }
 
+    /* == Late data stream after its cancel left the cache: stopped ==== */
+    {
+        test_alloc_state_t alloc_state = {0};
+        moq_alloc_t alloc = test_allocator(&alloc_state);
+
+        moq_session_cfg_t c_extra = MOQ_SESSION_CFG_INIT;
+        c_extra.max_fetches = 1;   /* the cancel cache remembers one ID */
+
+        moq_session_t *c = NULL, *sv = NULL;
+        establish_pair(&alloc, 10, 10, &c, &sv, &c_extra, NULL);
+
+        moq_bytes_t ns_parts[] = { MOQ_BYTES_LITERAL("ns") };
+        moq_namespace_t ns = { ns_parts, 1 };
+        moq_fetch_cfg_t fcfg;
+        moq_fetch_cfg_init(&fcfg);
+        fcfg.track_namespace = ns;
+        fcfg.track_name = MOQ_BYTES_LITERAL("t1");
+        fcfg.end_group = 1;
+
+        moq_fetch_t h1;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_fetch(c, &fcfg, 1000, &h1),
+            (int)MOQ_OK);
+        pump_actions_to_peer(c, sv, 1000);
+        moq_event_t ev;
+        MOQ_TEST_CHECK_EQ_SIZE(moq_session_poll_events(sv, &ev, 1), 1);
+
+        /* Server accepts (empty: header+FIN); its data stream is held back. */
+        moq_accept_fetch_cfg_t acfg;
+        moq_accept_fetch_cfg_init(&acfg);
+        acfg.empty = true;
+        acfg.end_of_track = true;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_accept_fetch(sv,
+            ev.u.fetch_request.fetch, &acfg, 2000), (int)MOQ_OK);
+        moq_action_t sv_acts[8];
+        size_t sv_na = moq_session_poll_actions(sv, sv_acts, 8);
+
+        /* Cancel it, then cancel two more fetches: more cancels than the
+         * cache holds, so the first fetch's ID leaves it. */
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_fetch_cancel(c, h1, 2000),
+            (int)MOQ_OK);
+        for (int i = 0; i < 2; i++) {
+            moq_fetch_t h;
+            MOQ_TEST_CHECK_EQ_INT((int)moq_session_fetch(c, &fcfg, 3000 + i, &h),
+                (int)MOQ_OK);
+            { moq_action_t a; while (moq_session_poll_actions(c, &a, 1) > 0)
+                  moq_action_cleanup(&a); }
+            MOQ_TEST_CHECK_EQ_INT((int)moq_session_fetch_cancel(c, h, 3000 + i),
+                (int)MOQ_OK);
+        }
+        MOQ_TEST_CHECK_EQ_SIZE(c->fetch_cancel_tomb_count, (size_t)1);
+
+        /* The first fetch's late data stream arrives: stopped, session open. */
+        for (size_t i = 0; i < sv_na; i++) {
+            if (sv_acts[i].kind == MOQ_ACTION_SEND_DATA) {
+                moq_stream_ref_t ref = moq_stream_ref_from_u64(
+                    sv_acts[i].u.send_data.stream_ref._v + 10000);
+                moq_session_on_data_bytes(c, ref,
+                    sv_acts[i].u.send_data.header,
+                    sv_acts[i].u.send_data.header_len,
+                    sv_acts[i].u.send_data.fin, 4000);
+            }
+        }
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_state(c), (int)MOQ_SESS_ESTABLISHED);
+        { moq_action_t acts[8]; size_t na = moq_session_poll_actions(c, acts, 8);
+          bool saw_stop = false;
+          for (size_t i = 0; i < na; i++) {
+              if (acts[i].kind == MOQ_ACTION_STOP_DATA) saw_stop = true;
+              moq_action_cleanup(&acts[i]);
+          }
+          MOQ_TEST_CHECK(saw_stop); }
+
+        /* A request ID of this side's parity that it never sent still
+         * closes the session. */
+        uint8_t hdr_buf[16];
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, hdr_buf, sizeof(hdr_buf));
+        moq_d16_encode_fetch_header(&w, 1000);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_on_data_bytes(c,
+            moq_stream_ref_from_u64(777), hdr_buf, moq_buf_writer_offset(&w),
+            false, 5000), (int)MOQ_OK);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_state(c), (int)MOQ_SESS_CLOSED);
+
+        for (size_t i = 0; i < sv_na; i++) moq_action_cleanup(&sv_acts[i]);
+        moq_session_destroy(c);
+        moq_session_destroy(sv);
+        MOQ_TEST_CHECK_EQ_INT(alloc_state.balance, 0);
+    }
+
     /* == Cancel tombstone consumed on a deferred (retried) STOP ======== */
     {
         test_alloc_state_t alloc_state = {0};
