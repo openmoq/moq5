@@ -2911,6 +2911,23 @@ static bool ts_overrides_ok(const moq_msf_track_t *t, const moq_msf_mpeg2ts_t *m
     return true;
 }
 
+/* MSF-01 authoring: an audio or video track carries its codec (5.2.18) and
+ * maximum bitrate (5.2.22), and an audio track its samplerate (5.2.28) and
+ * channelConfig (5.2.29). Of the reserved roles only "audio" and "video"
+ * (5.2.6, case-sensitive) name the media kind; a track with another role or
+ * none has no requirement here. An mpeg2ts track is a multiplex with no
+ * single inherent codec, so it carries only the bitrate. */
+static bool required_fields_ok_r01(const moq_msf_track_t *t)
+{
+    if (!t->has_role) return true;
+    bool audio = bytes_eq_lit(t->role, "audio");
+    if (!audio && !bytes_eq_lit(t->role, "video")) return true;
+    if (!t->has_bitrate) return false;
+    if (bytes_eq_lit(t->packaging, "mpeg2ts")) return true;
+    if (!t->has_codec) return false;
+    return !audio || (t->has_samplerate && t->has_channel_config);
+}
+
 static moq_result_t validate_track(const moq_msf_track_t *t, bool strict,
                                    moq_msf_revision_t rev)
 {
@@ -2940,6 +2957,8 @@ static moq_result_t validate_track(const moq_msf_track_t *t, bool strict,
      * the fields its (packaging, role) requires are present (5.2.4.1). */
     if (strict && rev == MOQ_MSF_REVISION_02 &&
         (!track_naming_ok_r02(t, true, true) || !moq_msf_required_fields_ok(t)))
+        return MOQ_ERR_INVAL;
+    if (strict && rev == MOQ_MSF_REVISION_01 && !required_fields_ok_r01(t))
         return MOQ_ERR_INVAL;
 
     /* MSF 5.2.35: trackDuration MUST NOT be present on a live track. */
@@ -3005,9 +3024,11 @@ static moq_result_t validate_delta_track(moq_msf_delta_op_kind_t op,
             return MOQ_ERR_INVAL;
         moq_result_t rc = validate_track_optionals(t);
         if (rc < 0) return rc;
-        /* MSF-02 authoring: an added track is a whole track (5.2.4.1). */
+        /* An added track is a whole track (MSF-02 5.2.4.1, MSF-01 5.3). */
         if (strict && rev == MOQ_MSF_REVISION_02 && t->has_packaging &&
             !moq_msf_required_fields_ok(t))
+            return MOQ_ERR_INVAL;
+        if (strict && rev == MOQ_MSF_REVISION_01 && !required_fields_ok_r01(t))
             return MOQ_ERR_INVAL;
         /* Authoring: mpeg2ts fields make a whole mpeg2ts track. */
         if (strict && has_ts &&

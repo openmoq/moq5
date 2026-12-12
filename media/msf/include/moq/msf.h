@@ -1187,7 +1187,11 @@ MOQ_API moq_result_t moq_msf_track_locmaf_check(const moq_msf_track_t *track,
  *   - MSF-01: version "1" or "draft-01" by version_form. The "update" op,
  *     Number "depends" entries and the other MSF-02-only supplement fields
  *     are refused; timelines carry mimeType "application/json", and an event
- *     timeline also carries depends.
+ *     timeline also carries depends. A track, or a delta "add" track, whose
+ *     role is "audio" or "video" carries codec (5.2.18) and bitrate (5.2.22),
+ *     and an "audio" one also samplerate (5.2.28) and channelConfig (5.2.29);
+ *     an "mpeg2ts" track, a multiplex, needs only the bitrate. Other roles,
+ *     and a track without one, have no such requirement.
  *   - MSF-02: version "draft-02". A delta carries generatedAt and no other
  *     root field than deltaUpdate (5.3): nonzero init_data_count or
  *     content_protection_count, or a parsed delta whose JSON held another

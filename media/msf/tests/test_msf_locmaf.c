@@ -155,7 +155,8 @@ static moq_result_t apply_json(const moq_msf_catalog_t *base, const char *delta,
 
 #define LM_TRACK(name, extra) \
     "{\"name\":\"" name "\",\"packaging\":\"locmaf\",\"isLive\":true," \
-    "\"role\":\"video\",\"codec\":\"avc1.64001f\",\"initRef\":\"v\"" extra "}"
+    "\"role\":\"video\",\"codec\":\"avc1.64001f\",\"bitrate\":1000000," \
+    "\"initRef\":\"v\"" extra "}"
 
 #define CP_LIST \
     "\"contentProtections\":[{\"refID\":\"cp1\"," \
@@ -173,7 +174,8 @@ static const char k_r01[] =
     "\"tracks\":["
     LM_TRACK("video", ",\"locmafVersion\":\"0.3\",\"contentProtectionRefIDs\":[\"cp1\"]")
     ",{\"name\":\"audio\",\"packaging\":\"cmaf\",\"isLive\":true,"
-    "\"role\":\"audio\",\"codec\":\"mp4a.40.2\",\"initRef\":\"v\"}]}";
+    "\"role\":\"audio\",\"codec\":\"mp4a.40.2\",\"bitrate\":128000,"
+    "\"samplerate\":48000,\"channelConfig\":\"2\",\"initRef\":\"v\"}]}";
 
 /* The same tracks in an MSF-02 catalog. */
 static const char k_r02[] =
@@ -181,7 +183,8 @@ static const char k_r02[] =
     "\"tracks\":["
     LM_TRACK("video", ",\"locmafVersion\":\"0.3\",\"contentProtectionRefIDs\":[\"cp1\"]")
     ",{\"name\":\"audio\",\"packaging\":\"cmaf\",\"isLive\":true,"
-    "\"role\":\"audio\",\"codec\":\"mp4a.40.2\",\"initRef\":\"v\"}]}";
+    "\"role\":\"audio\",\"codec\":\"mp4a.40.2\",\"bitrate\":128000,"
+    "\"samplerate\":48000,\"channelConfig\":\"2\",\"initRef\":\"v\"}]}";
 
 /* -- The record ------------------------------------------------------------ */
 
@@ -391,6 +394,8 @@ static void authored_init(authored_t *a, moq_msf_revision_t rev,
     a->track.role = lit("video");
     a->track.has_codec = true;
     a->track.codec = lit("avc1.64001f");
+    a->track.has_bitrate = true;
+    a->track.bitrate = 1000000;
     moq_msf_locmaf_init(&a->rec);
     a->rec.has_version = true;
     a->rec.version = lit(MOQ_MSF_LOCMAF_VERSION);

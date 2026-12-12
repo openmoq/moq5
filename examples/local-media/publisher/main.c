@@ -171,6 +171,8 @@ static moq_result_t publish_catalog(pub_ctx_t *ctx, uint64_t now)
     vt.role = MOQ_BYTES_LITERAL("video");
     vt.has_codec = true;
     vt.codec = MOQ_BYTES_LITERAL("avc1.42e01e");
+    vt.has_bitrate = true;
+    vt.bitrate = 64 * 8 * 30;  /* each frame's text is under 64 bytes, 30 fps */
     vt.has_width = true;
     vt.width = VIDEO_WIDTH;
     vt.has_height = true;

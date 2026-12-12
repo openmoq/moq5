@@ -729,8 +729,9 @@ MOQ_API void moq_media_track_cfg_init_sized(moq_media_track_cfg_t *cfg,
  * MSF-01 required catalog fields are enforced so the sender never authors a
  * track that is invalid by construction: an audio or video track MUST carry a
  * non-empty codec (5.2.18) and a non-zero bitrate (5.2.22), and an audio track
- * MUST additionally carry a non-zero samplerate (5.2.28) and a non-empty
- * channel_config (5.2.29). A track missing a required field is MOQ_ERR_INVAL.
+ * (media type audio, or a configured role "audio") MUST additionally carry a
+ * non-zero samplerate (5.2.28) and a non-empty channel_config (5.2.29). A
+ * track missing a required field is MOQ_ERR_INVAL.
  *
  * A sender whose catalog_revision is REVISION_02 authors the track as
  * MSF-02 requires, and refuses with MOQ_ERR_INVAL, before registering

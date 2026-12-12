@@ -226,8 +226,8 @@ static const char k_cmsf[] =
     "\"authURL\":{\"url\":\"https://auth.example/a\"},"
     "\"pssh\":\"AAAB\",\"robustness\":\"SW_SECURE_CRYPTO\"}}],"
     "\"tracks\":[{\"name\":\"v\",\"packaging\":\"cmaf\",\"isLive\":true,"
-    "\"role\":\"video\",\"codec\":\"avc1.640028\",\"width\":1280,"
-    "\"height\":720,\"initRef\":\"i1\",\"renderGroup\":1,\"altGroup\":2,"
+    "\"role\":\"video\",\"codec\":\"avc1.640028\",\"bitrate\":3000000,"
+    "\"width\":1280,\"height\":720,\"initRef\":\"i1\",\"renderGroup\":1,\"altGroup\":2,"
     "\"label\":\"HD\",\"contentProtectionRefIDs\":[\"cp1\"],"
     "\"maxGrpSapStartingType\":1,\"maxObjSapStartingType\":2}],"
     "\"initDataList\":[{\"id\":\"i1\",\"type\":\"inline\",\"data\":\"AAAB\"}]}";
@@ -237,6 +237,7 @@ static const char k_cmsf[] =
 static const char k_mtl[] =
     "{\"version\":\"1\",\"tracks\":["
     "{\"name\":\"video\",\"packaging\":\"loc\",\"isLive\":true,\"role\":\"video\","
+    "\"codec\":\"av01\",\"bitrate\":1500000,"
     "\"template\":[0,2002,[0,0],[1,0],1759924158381,2002]},"
     "{\"name\":\"history\",\"packaging\":\"mediatimeline\",\"isLive\":true,"
     "\"mimeType\":\"application/json\",\"depends\":[\"video\"]}]}";

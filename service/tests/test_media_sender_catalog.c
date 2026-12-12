@@ -1293,6 +1293,45 @@ int main(void)
         MOQ_TEST_PASS("sender_catalog.msf_required_av_fields");
     }
 
+    /* -- The catalog role decides the audio fields too ---------------- *
+     * A track the catalog calls "audio" (MSF-01 5.2.6) needs samplerate and
+     * channelConfig whatever its media_type, as the catalog encoder requires
+     * of every role-"audio" track; refusing it here keeps a later catalog
+     * build from failing. */
+    {
+        moq_media_sender_t *s = moq_media_sender_test_new();
+        moq_media_track_cfg_t tc;
+        moq_media_track_t *t;
+
+        moq_media_track_cfg_init(&tc);
+        tc.name = (moq_bytes_t){ (const uint8_t *)"ra", 2 };
+        tc.media_type = MOQ_MEDIA_TYPE_VIDEO;
+        tc.packaging = MOQ_MEDIA_PACKAGING_RAW;
+        tc.role = (moq_bytes_t){ (const uint8_t *)"audio", 5 };
+        tc.codec = (moq_bytes_t){ (const uint8_t *)"opus", 4 };
+        tc.bitrate = 32000;                    /* no samplerate, no channels */
+        t = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_track(s, &tc, &t),
+                              (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(t == NULL);
+
+        tc.samplerate = 48000;
+        tc.channel_config = (moq_bytes_t){ (const uint8_t *)"2", 1 };
+        t = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_track(s, &tc, &t),
+                              (int)MOQ_OK);
+        MOQ_TEST_CHECK(t != NULL);
+
+        /* Every track the sender takes encodes into its catalog. */
+        moq_rcbuf_t *json = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_test_build_catalog(s, &json),
+                              (int)MOQ_OK);
+        if (json) moq_rcbuf_decref(json);
+
+        moq_media_sender_test_free(s);
+        MOQ_TEST_PASS("sender_catalog.role_audio_fields");
+    }
+
     /* -- lock-order: BLOCK_TIMEOUT closed-check must not take ep->mu ------- *
      * Regression for the AB/BA inversion (network thread: ep->mu -> hook ->
      * s->mu; writer: s->mu -> moq_endpoint_is_closed -> ep->mu). We hold ep->mu

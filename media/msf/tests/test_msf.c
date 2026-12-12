@@ -141,6 +141,152 @@ static void sz_free_fn(void *p, size_t sz, void *ctx)
     free(p);
 }
 
+/* -- MSF-01 audio/video fields on authoring ---------------------------
+ * Strict encode of a one-track MSF-01 catalog. Parse and apply, the receive
+ * path, stay lenient and keep the same track. */
+static void r01_required_case(const moq_alloc_t *alloc, const char *track_json,
+                              moq_result_t strict_want)
+{
+    char json[768];
+    snprintf(json, sizeof(json),
+             "{\"version\":\"1\",\"generatedAt\":1,\"tracks\":[%s]}", track_json);
+    moq_msf_catalog_t cat;
+    moq_result_t rc = moq_msf_catalog_parse(alloc, lit(json), &cat);
+    CHECK(rc == MOQ_OK);
+    if (rc != MOQ_OK) return;
+    moq_rcbuf_t *enc = NULL;
+    rc = moq_msf_catalog_encode(alloc, &cat, &enc);
+    if (rc != strict_want) {
+        fprintf(stderr, "FAIL: strict encode %s: %d, expected %d\n", track_json,
+                rc, strict_want);
+        failures++;
+    }
+    if (enc) moq_rcbuf_decref(enc);
+
+    moq_msf_catalog_t delta, eff;
+    CHECK(moq_msf_catalog_parse(alloc, lit(
+              "{\"generatedAt\":2,\"deltaUpdate\":[{\"op\":\"add\",\"tracks\":"
+              "[{\"name\":\"zz\",\"packaging\":\"moqlog\",\"isLive\":true}]}]}"),
+              &delta) == MOQ_OK);
+    rc = moq_msf_catalog_apply_delta(alloc, &cat, &delta, &eff);
+    CHECK(rc == MOQ_OK);
+    if (rc == MOQ_OK) {
+        CHECK_EQ_SIZE(eff.track_count, 2);
+        moq_msf_catalog_cleanup(alloc, &eff);
+    }
+    moq_msf_catalog_cleanup(alloc, &delta);
+    moq_msf_catalog_cleanup(alloc, &cat);
+}
+
+/* Strict encode of an MSF-01 delta adding one track. */
+static void r01_add_case(const moq_alloc_t *alloc, const char *track_json,
+                         moq_result_t strict_want)
+{
+    char json[768];
+    snprintf(json, sizeof(json),
+             "{\"generatedAt\":2,\"deltaUpdate\":[{\"op\":\"add\",\"tracks\":[%s]}]}",
+             track_json);
+    moq_msf_catalog_t cat;
+    moq_result_t rc = moq_msf_catalog_parse(alloc, lit(json), &cat);
+    CHECK(rc == MOQ_OK);
+    if (rc != MOQ_OK) return;
+    CHECK(cat.revision == MOQ_MSF_REVISION_01);
+    moq_rcbuf_t *enc = NULL;
+    rc = moq_msf_catalog_encode(alloc, &cat, &enc);
+    if (rc != strict_want) {
+        fprintf(stderr, "FAIL: strict encode add %s: %d, expected %d\n",
+                track_json, rc, strict_want);
+        failures++;
+    }
+    if (enc) moq_rcbuf_decref(enc);
+    moq_msf_catalog_cleanup(alloc, &cat);
+}
+
+#define R01(role, f) "{\"name\":\"t\",\"packaging\":\"loc\",\"isLive\":true," \
+                     "\"role\":\"" role "\"" f "}"
+
+static void test_required_fields_r01(const moq_alloc_t *alloc)
+{
+    /* 5.2.18 codec and 5.2.22 bitrate for audio and video tracks; 5.2.28
+     * samplerate and 5.2.29 channelConfig for audio: each missing once. */
+    r01_required_case(alloc, R01("video", ",\"codec\":\"av01\",\"bitrate\":1"),
+                      MOQ_OK);
+    r01_required_case(alloc, R01("video", ",\"bitrate\":1"), MOQ_ERR_INVAL);
+    r01_required_case(alloc, R01("video", ",\"codec\":\"av01\""), MOQ_ERR_INVAL);
+    r01_required_case(alloc, R01("audio", ",\"codec\":\"opus\",\"bitrate\":1,"
+                                 "\"samplerate\":48000,\"channelConfig\":\"2\""),
+                      MOQ_OK);
+    r01_required_case(alloc, R01("audio", ",\"bitrate\":1,\"samplerate\":48000,"
+                                 "\"channelConfig\":\"2\""), MOQ_ERR_INVAL);
+    r01_required_case(alloc, R01("audio", ",\"codec\":\"opus\",\"samplerate\":48000,"
+                                 "\"channelConfig\":\"2\""), MOQ_ERR_INVAL);
+    r01_required_case(alloc, R01("audio", ",\"codec\":\"opus\",\"bitrate\":1,"
+                                 "\"channelConfig\":\"2\""), MOQ_ERR_INVAL);
+    r01_required_case(alloc, R01("audio", ",\"codec\":\"opus\",\"bitrate\":1,"
+                                 "\"samplerate\":48000"), MOQ_ERR_INVAL);
+    /* The rules follow the role, not the packaging (CMSF tracks too). */
+    r01_required_case(alloc, "{\"name\":\"t\",\"packaging\":\"cmaf\",\"isLive\":true,"
+                      "\"role\":\"video\",\"codec\":\"avc1.640028\"}", MOQ_ERR_INVAL);
+    r01_required_case(alloc, "{\"name\":\"t\",\"packaging\":\"cmaf\",\"isLive\":true,"
+                      "\"role\":\"video\",\"codec\":\"avc1.640028\",\"bitrate\":1}",
+                      MOQ_OK);
+    /* Only "audio" and "video" name the media kind; other roles and a track
+     * without a role have none of these requirements. */
+    r01_required_case(alloc, R01("caption", ""), MOQ_OK);
+    r01_required_case(alloc, R01("audiodescription", ""), MOQ_OK);
+    r01_required_case(alloc, R01("Video", ""), MOQ_OK);
+    r01_required_case(alloc, "{\"name\":\"t\",\"packaging\":\"loc\",\"isLive\":true}",
+                      MOQ_OK);
+
+    /* An added track is a whole track (5.3). */
+    r01_add_case(alloc, R01("video", ",\"codec\":\"av01\",\"bitrate\":1"), MOQ_OK);
+    r01_add_case(alloc, R01("video", ",\"codec\":\"av01\""), MOQ_ERR_INVAL);
+    r01_add_case(alloc, "{\"name\":\"slides\",\"isLive\":true,\"role\":\"video\","
+                 "\"codec\":\"av01.0.08M.10.0.110.09\",\"bitrate\":750000}", MOQ_OK);
+    r01_add_case(alloc, R01("audio", ",\"codec\":\"opus\",\"bitrate\":1"),
+                 MOQ_ERR_INVAL);
+
+    /* An mpeg2ts track is a multiplex: no single codec, samplerate or
+     * channelConfig, but its maximum bitrate. */
+    {
+        moq_msf_mpeg2ts_t ts;
+        moq_msf_mpeg2ts_init(&ts);
+        ts.has_mode = true;
+        ts.mode = MOQ_MSF_MPEG2TS_MODE_UNMODIFIED_PROGRAM;
+        ts.has_packet_size = true;
+        ts.packet_size = 188;
+        moq_msf_track_ext_t ext;
+        memset(&ext, 0, sizeof(ext));
+        ext.kind = MOQ_MSF_EXT_MPEG2TS;
+        ext.u.mpeg2ts = &ts;
+        moq_msf_track_t tr;
+        memset(&tr, 0, sizeof(tr));
+        tr.struct_size = sizeof(tr);
+        tr.name = lit("ts");
+        tr.packaging = lit("mpeg2ts");
+        tr.is_live = true;
+        tr.has_role = true;
+        tr.role = lit("audio");
+        tr.has_mime_type = true;
+        tr.mime_type = lit("video/mp2t");
+        tr.extensions = &ext;
+        tr.extension_count = 1;
+        moq_msf_catalog_t cat;
+        memset(&cat, 0, sizeof(cat));
+        cat.struct_size = sizeof(cat);
+        cat.version = MOQ_MSF_VERSION;
+        cat.tracks = &tr;
+        cat.track_count = 1;
+        moq_rcbuf_t *enc = NULL;
+        CHECK(moq_msf_catalog_encode(alloc, &cat, &enc) == MOQ_ERR_INVAL);
+        CHECK(enc == NULL);
+        tr.has_bitrate = true;
+        tr.bitrate = 2000000;
+        CHECK(moq_msf_catalog_encode(alloc, &cat, &enc) == MOQ_OK);
+        if (enc) moq_rcbuf_decref(enc);
+    }
+}
+
 int main(void)
 {
     const moq_alloc_t *alloc = moq_alloc_default();
@@ -660,6 +806,8 @@ int main(void)
         tracks[1].channel_config = lit("2");
         tracks[1].has_lang = true;
         tracks[1].lang = lit("en");
+        tracks[1].has_bitrate = true;      /* MSF-01 5.2.22: audio too */
+        tracks[1].bitrate = 64000;
 
         moq_msf_catalog_t cat;
         memset(&cat, 0, sizeof(cat));
@@ -691,6 +839,7 @@ int main(void)
         CHECK(p.tracks[1].has_samplerate && p.tracks[1].samplerate == 48000);
         CHECK(p.tracks[1].has_channel_config && bv_eq(p.tracks[1].channel_config, "2"));
         CHECK(p.tracks[1].has_lang && bv_eq(p.tracks[1].lang, "en"));
+        CHECK(p.tracks[1].has_bitrate && p.tracks[1].bitrate == 64000);
         moq_msf_catalog_cleanup(alloc, &p);
         moq_rcbuf_decref(out);
     }
@@ -1138,10 +1287,12 @@ int main(void)
             "{\"version\":1,\"tracks\":["
             "{\"name\":\"hd\",\"packaging\":\"cmaf\",\"isLive\":true,"
             "\"role\":\"video\",\"altGroup\":1,\"initRef\":\"init-hd\","
-            "\"codec\":\"avc1.640028\",\"width\":1920,\"height\":1080},"
+            "\"codec\":\"avc1.640028\",\"bitrate\":5000000,"
+            "\"width\":1920,\"height\":1080},"
             "{\"name\":\"sd\",\"packaging\":\"cmaf\",\"isLive\":true,"
             "\"role\":\"video\",\"altGroup\":1,\"initRef\":\"init-sd\","
-            "\"codec\":\"avc1.64000d\",\"width\":192,\"height\":144}"
+            "\"codec\":\"avc1.64000d\",\"bitrate\":300000,"
+            "\"width\":192,\"height\":144}"
             "],\"initDataList\":["
             "{\"id\":\"init-hd\",\"type\":\"inline\",\"data\":\"AAAB\"},"
             "{\"id\":\"init-sd\",\"type\":\"inline\",\"data\":\"AAAC\"}"
@@ -3436,6 +3587,8 @@ int main(void)
             CHECK(moq_msf_catalog_apply_delta(alloc, &base, &d2, &out) == MOQ_ERR_INVAL);
         }
     }
+
+    test_required_fields_r01(alloc);
 
     printf("%s: %d failures\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

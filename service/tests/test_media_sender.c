@@ -4329,9 +4329,13 @@ int main(int argc, char **argv)
         moq_media_track_t *v = NULL;
         MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_track(s, &tc, &v),
                               (int)MOQ_OK);
-        /* Second CMAF track, identical init bytes (distinct role/name). */
+        /* Second CMAF track, identical init bytes (distinct role/name).
+         * Its role makes it an audio track, which carries a samplerate and
+         * channelConfig (MSF-01 5.2.28, 5.2.29). */
         tc.name = MOQ_BYTES_LITERAL("v2");
         tc.role = MOQ_BYTES_LITERAL("audio");
+        tc.samplerate = 48000;
+        tc.channel_config = MOQ_BYTES_LITERAL("2");
         moq_media_track_t *v2 = NULL;
         MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_track(s, &tc, &v2),
                               (int)MOQ_OK);

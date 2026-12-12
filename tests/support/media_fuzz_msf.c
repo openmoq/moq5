@@ -543,6 +543,27 @@ static int msf_one_case(const moq_alloc_t *alloc, moq_fuzz_rng_t *rng,
             t->template_.start_wallclock_ms = moq_fuzz_rng_below(rng, 2000000000000ULL);
             t->template_.delta_wallclock_ms = moq_fuzz_rng_below(rng, 10000);
         }
+        /* MSF-01 5.2.18/22/28/29: an audio or video track carries its codec
+         * and bitrate, an audio track its samplerate and channelConfig. Fixed
+         * values, so the seed's draws are unchanged. */
+        bool audio = t->has_role && t->role.len == 5 &&
+                     memcmp(t->role.data, "audio", 5) == 0;
+        bool video = t->has_role && t->role.len == 5 &&
+                     memcmp(t->role.data, "video", 5) == 0;
+        if (audio || video) {
+            if (!t->has_codec) {
+                t->has_codec = true;
+                t->codec = LITSPAN(audio ? "opus" : "avc1.640028");
+            }
+            if (!t->has_bitrate) { t->has_bitrate = true; t->bitrate = 1000000; }
+        }
+        if (audio) {
+            if (!t->has_samplerate) { t->has_samplerate = true; t->samplerate = 48000; }
+            if (!t->has_channel_config) {
+                t->has_channel_config = true;
+                t->channel_config = LITSPAN("2");
+            }
+        }
     }
 
     /* -- Assemble the catalog ------------------------------------------- */

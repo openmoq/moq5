@@ -673,9 +673,10 @@ static void test_r02_sap_key(void)
 /* -- r02_required_fields ------------------------------------------------ *
  * MSF-02 5.2.4.1 Table 6, keyed on (packaging, role): one row per cell with
  * that field left out, refused by a REVISION_02 sender. REVISION_01 keeps the
- * sender's MSF-01 rules, keyed on media type (codec and bitrate for audio and
- * video, samplerate and channelConfig for audio): a cell those rules already
- * cover is refused there too, every other row is accepted. The eventtimeline
+ * sender's MSF-01 rules (codec and bitrate for audio and video, samplerate and
+ * channelConfig for a track of media type audio or role "audio"): a cell
+ * those rules already cover is refused there too, every other row is
+ * accepted. The eventtimeline
  * row (eventType) has no add_track configuration -- packaging is RAW, CMAF or
  * MPEG2TS -- and the generated SAP timeline always carries it (r02_catalog). */
 enum { B_AUDIO, B_VIDEO, B_AD, B_SL, B_AUDIO_ON_VIDEO, B_AD_ON_VIDEO, B_CMAF };
@@ -706,10 +707,11 @@ static const req_row_t g_req_rows[] = {
     { B_SL,    F_NONE,       OK_, OK_ },
     { B_SL,    F_CODEC,      BAD, BAD },
     { B_SL,    F_FRAMERATE,  OK_, BAD },
-    /* The table is keyed on role, not media type. */
+    /* The table is keyed on role, not media type, and so is MSF-01's
+     * role "audio". */
     { B_AUDIO_ON_VIDEO, F_NONE,       OK_, OK_ },
-    { B_AUDIO_ON_VIDEO, F_SAMPLERATE, OK_, BAD },
-    { B_AUDIO_ON_VIDEO, F_CHANNELS,   OK_, BAD },
+    { B_AUDIO_ON_VIDEO, F_SAMPLERATE, BAD, BAD },
+    { B_AUDIO_ON_VIDEO, F_CHANNELS,   BAD, BAD },
     { B_AD_ON_VIDEO,    F_NONE,       OK_, OK_ },
     { B_AD_ON_VIDEO,    F_SAMPLERATE, OK_, BAD },
     { B_AD_ON_VIDEO,    F_CHANNELS,   OK_, BAD },

@@ -101,6 +101,7 @@ int main()
         t.is_live = true;
         t.has_role = true; t.role = "video";
         t.has_codec = true; t.codec = "avc1.42e01e";
+        t.has_bitrate = true; t.bitrate = 2000000;
         t.has_width = true; t.width = 1920;
         t.has_height = true; t.height = 1080;
 
@@ -996,6 +997,7 @@ int main()
         t.name = "video"; t.packaging = "locmaf"; t.is_live = true;
         t.has_role = true; t.role = "video";
         t.has_codec = true; t.codec = "avc1.64001f";
+        t.has_bitrate = true; t.bitrate = 1000000;
         {
             std::string version = MOQ_MSF_LOCMAF_VERSION;
             t.locmaf_version = version;

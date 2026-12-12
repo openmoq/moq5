@@ -604,11 +604,15 @@ moq_result_t moq_media_sender_add_track(moq_media_sender_t *s,
      * always VIDEO or AUDIO here (checked above). Generated timeline tracks
      * (.sap/.timeline) are synthesized on a separate internal path and never
      * reach this public entry, so they remain exempt. */
+    /* A catalog role of "audio" (5.2.6) makes it an audio track too, the
+     * way the catalog encoder judges it. */
+    bool audio = cfg->media_type == MOQ_MEDIA_TYPE_AUDIO ||
+                 (cfg->role.len == 5 && memcmp(cfg->role.data, "audio", 5) == 0);
     /* An MPEG2TS track is a multiplex: it has no inherent codec, and
      * samplerate / channelConfig describe one elementary stream, not it. */
     if (cfg->codec.len == 0 && !is_ts) return MOQ_ERR_INVAL;   /* 5.2.18 */
     if (cfg->bitrate == 0) return MOQ_ERR_INVAL;         /* 5.2.22 max bitrate */
-    if (cfg->media_type == MOQ_MEDIA_TYPE_AUDIO && !is_ts) {
+    if (audio && !is_ts) {
         if (cfg->samplerate == 0) return MOQ_ERR_INVAL;          /* 5.2.28 */
         if (cfg->channel_config.len == 0) return MOQ_ERR_INVAL;  /* 5.2.29 */
     }
