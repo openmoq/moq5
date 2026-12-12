@@ -771,6 +771,86 @@ int main(void)
         moq_rcbuf_decref(payload);
     }
 
+    /* -- CMAF object with no samples -> PROTO + MALFORMED_CMAF --------
+     * An event-only chunk (trun sample_count 0, an empty mdat) carries no
+     * sample to time or decode; on an audio or video track it is refused. */
+    for (int audio = 0; audio < 2; audio++) {
+        moq_media_track_info_t ti;
+        moq_media_track_info_init(&ti);
+        ti.media_type = audio ? MOQ_MEDIA_TYPE_AUDIO : MOQ_MEDIA_TYPE_VIDEO;
+        ti.packaging = MOQ_MEDIA_PACKAGING_CMAF;
+        ti.timescale = 48000;
+
+        uint8_t buf[128];
+        size_t p = 0;
+        p += box_hdr(buf + p, 8 + 16 + 8 + 16 + 20 + 20, "moof");
+        p += box_hdr(buf + p, 16, "mfhd");
+        wr32(buf + p, 0); p += 4;
+        wr32(buf + p, 0); p += 4;
+        p += box_hdr(buf + p, 8 + 16 + 20 + 20, "traf");
+        p += box_hdr(buf + p, 16, "tfhd");
+        wr32(buf + p, 0x00020000); p += 4;
+        wr32(buf + p, 1); p += 4;
+        p += box_hdr(buf + p, 20, "tfdt");
+        wr32(buf + p, 0x01000000); p += 4;
+        wr32(buf + p, 0); p += 4;
+        wr32(buf + p, 96000); p += 4;
+        p += box_hdr(buf + p, 20, "trun");
+        wr32(buf + p, 0x00000001); p += 4;   /* data-offset-present */
+        wr32(buf + p, 0); p += 4;            /* sample_count 0 */
+        wr32(buf + p, 96); p += 4;           /* moof 88 + mdat header */
+        p += box_hdr(buf + p, 8, "mdat");
+
+        moq_cmaf_sample_t check[1];
+        moq_cmaf_fragment_info_t frag;
+        moq_cmaf_fragment_info_init(&frag, check, 1);
+        CHECK(moq_cmaf_parse_fragment((moq_bytes_t){ buf, p }, &frag) == MOQ_OK);
+        CHECK(frag.sample_count == 0);
+
+        moq_rcbuf_t *payload = NULL;
+        CHECK(moq_rcbuf_create(alloc, buf, p, &payload) == MOQ_OK);
+        moq_media_object_input_t oi;
+        moq_media_object_input_init(&oi);
+        oi.payload = payload;
+        moq_cmaf_sample_t samples[4];
+        moq_media_parsed_object_t po;
+        moq_media_drop_reason_t reason = 0;
+        CHECK(moq_media_object_parse(&ti, &oi, samples, 4, &po, &reason)
+              == MOQ_ERR_PROTO);
+        CHECK(reason == MOQ_MEDIA_DROP_MALFORMED_CMAF);
+        moq_rcbuf_decref(payload);
+    }
+
+    /* -- CMAF: a later chunk without a sample table -> PROTO ----------
+     * Every chunk of the object is checked, not only the one whose samples
+     * are reported. */
+    {
+        moq_media_track_info_t ti;
+        moq_media_track_info_init(&ti);
+        ti.media_type = MOQ_MEDIA_TYPE_VIDEO;
+        ti.packaging = MOQ_MEDIA_PACKAGING_CMAF;
+        ti.timescale = 90000;
+
+        uint8_t m1[] = { 0xA1 };
+        uint8_t buf[256];
+        size_t n = build_fragment(buf, 90000, 3000, 1, 0x00000000, 0, m1, 1);
+        n += box_hdr(buf + n, 8, "moof");
+        n += box_hdr(buf + n, 8, "mdat");
+
+        moq_rcbuf_t *payload = NULL;
+        CHECK(moq_rcbuf_create(alloc, buf, n, &payload) == MOQ_OK);
+        moq_media_object_input_t oi;
+        moq_media_object_input_init(&oi);
+        oi.payload = payload;
+        moq_cmaf_sample_t samples[4];
+        moq_media_parsed_object_t po;
+        moq_media_drop_reason_t reason = 0;
+        CHECK(moq_media_object_parse(&ti, &oi, samples, 4, &po, &reason)
+              == MOQ_ERR_PROTO);
+        CHECK(reason == MOQ_MEDIA_DROP_MALFORMED_CMAF);
+        moq_rcbuf_decref(payload);
+    }
+
     /* -- CMAF timescale zero -> INVAL -------------------------------- */
     {
         moq_media_track_info_t ti;

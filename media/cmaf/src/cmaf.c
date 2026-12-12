@@ -619,8 +619,19 @@ moq_result_t moq_cmaf_parse_init_sized(moq_bytes_t init_segment,
 
 /* -- parse_fragment -------------------------------------------------- */
 
+/* What one chunk's moof says about the sample data its mdat must hold. */
+typedef struct chunk_run {
+    uint32_t count;             /* trun sample_count */
+    bool     need_buffer;       /* count exceeds the caller's table */
+    bool     explicit_base;     /* tfhd base-data-offset-present */
+    bool     has_data_offset;
+    uint32_t data_offset;       /* trun data_offset, the wire word */
+    uint64_t sample_bytes;      /* the run's sample sizes, summed */
+} chunk_run_t;
+
 static moq_result_t parse_tfhd(const uint8_t *box, size_t avail,
-                                moq_cmaf_fragment_info_t *out)
+                                moq_cmaf_fragment_info_t *out,
+                                chunk_run_t *run)
 {
     box_t b;
     if (read_box(&b, box, avail) < 0) return MOQ_ERR_PROTO;
@@ -631,7 +642,11 @@ static moq_result_t parse_tfhd(const uint8_t *box, size_t avail,
     uint32_t fl = (p[1] << 16) | (p[2] << 8) | p[3];
     out->track_id = rd32(p + 4);   /* track_ID is mandatory in tfhd */
     p += 8; r -= 8;
-    if ((fl & 0x01)) { if (r < 8) return MOQ_ERR_PROTO; p += 8; r -= 8; }
+    if ((fl & 0x01)) {
+        if (r < 8) return MOQ_ERR_PROTO;
+        run->explicit_base = true;
+        p += 8; r -= 8;
+    }
     if ((fl & 0x02)) { if (r < 4) return MOQ_ERR_PROTO; p += 4; r -= 4; }
     if ((fl & 0x08)) { if (r < 4) return MOQ_ERR_PROTO; out->default_sample_duration = rd32(p); p += 4; r -= 4; }
     if ((fl & 0x10)) { if (r < 4) return MOQ_ERR_PROTO; out->default_sample_size = rd32(p); p += 4; r -= 4; }
@@ -664,11 +679,8 @@ static moq_result_t parse_tfdt(const uint8_t *box, size_t avail,
 static moq_result_t parse_trun(const uint8_t *box, size_t avail,
                                 size_t fragment_len,
                                 moq_cmaf_fragment_info_t *out,
-                                uint32_t *required_count,
-                                bool *need_buffer)
+                                chunk_run_t *run)
 {
-    *required_count = 0;
-    *need_buffer = false;
     box_t b;
     if (read_box(&b, box, avail) < 0) return MOQ_ERR_PROTO;
     if (b.size < b.hdr + 8) return MOQ_ERR_PROTO;
@@ -679,7 +691,12 @@ static moq_result_t parse_trun(const uint8_t *box, size_t avail,
     uint32_t fl = (p[1] << 16) | (p[2] << 8) | p[3];
     uint32_t count = rd32(p + 4);
     p += 8; r -= 8;
-    if ((fl & 0x01)) { if (r < 4) return MOQ_ERR_PROTO; p += 4; r -= 4; }
+    if ((fl & 0x01)) {
+        if (r < 4) return MOQ_ERR_PROTO;
+        run->has_data_offset = true;
+        run->data_offset = rd32(p);
+        p += 4; r -= 4;
+    }
     /* first-sample-flags-present (0x000004): the value overrides the tfhd
      * default for SAMPLE ZERO ONLY (ISO 14496-12 8.8.8; the FFmpeg CMAF
      * shape marks the group-leading keyframe this way while
@@ -724,42 +741,97 @@ static moq_result_t parse_trun(const uint8_t *box, size_t avail,
         (uint64_t)count * (uint64_t)per_sample > (uint64_t)r)
         return MOQ_ERR_PROTO;
 
-    /* Structurally sound: report the trusted required count to the caller
-     * WITHOUT stamping out->sample_count. parse_fragment() commits it to the
-     * output only after the whole fragment validates, so a fragment that
-     * fails a later check (missing mdat, bad ordering, trailing bytes) returns
-     * PROTO with out->sample_count still 0 -- no allocation-size leak. */
-    *required_count = count;
+    /* The count is reported to the caller only through `run`:
+     * parse_fragment() commits it to out->sample_count after the whole
+     * fragment validates, so a fragment that fails a later check returns
+     * PROTO with out->sample_count still 0 -- no allocation-size leak. A
+     * table too small (or absent) defers the BUFFER signal the same way. */
+    bool store = count > 0 && out->samples && count <= out->sample_cap;
+    run->count = count;
+    run->need_buffer = count > 0 && !store;
 
-    /* Caller buffer too small (or absent): defer the BUFFER signal so
-     * parse_fragment() can still reject a malformed remainder (missing mdat,
-     * bad moof->mdat ordering, trailing bytes) as PROTO. Only a fully valid
-     * fragment whose count exceeds sample_cap returns BUFFER. */
-    if (count > 0 && (!out->samples || count > out->sample_cap)) {
-        *need_buffer = true;
+    /* Every record is read, whether or not the caller's table holds it:
+     * the sizes must fit the mdat and each composition offset must be
+     * representable before the fragment counts as valid, for a BUFFER retry
+     * too. The records fit the trun (count * per_sample <= r above). */
+    if (per_sample == 0 && !store) {
+        run->sample_bytes = (uint64_t)count * out->default_sample_size;
         return MOQ_OK;
     }
-
+    uint64_t bytes = 0;    /* at most 2^32 sizes below 2^32: no wrap */
     for (uint32_t i = 0; i < count; i++) {
-        moq_cmaf_sample_t *s = &out->samples[i];
-        s->duration = out->default_sample_duration;
-        s->size = out->default_sample_size;
-        s->flags = (i == 0 && has_first_flags) ? first_flags
-                                               : out->default_sample_flags;
-        s->composition_offset = 0;
-        if ((fl & 0x100)) { if (r < 4) return MOQ_ERR_PROTO; s->duration = rd32(p); p += 4; r -= 4; }
-        if ((fl & 0x200)) { if (r < 4) return MOQ_ERR_PROTO; s->size = rd32(p); p += 4; r -= 4; }
-        if ((fl & 0x400)) { if (r < 4) return MOQ_ERR_PROTO; s->flags = rd32(p); p += 4; r -= 4; }
+        moq_cmaf_sample_t s;
+        s.duration = out->default_sample_duration;
+        s.size = out->default_sample_size;
+        s.flags = (i == 0 && has_first_flags) ? first_flags
+                                              : out->default_sample_flags;
+        s.composition_offset = 0;
+        if ((fl & 0x100)) { s.duration = rd32(p); p += 4; }
+        if ((fl & 0x200)) { s.size = rd32(p); p += 4; }
+        if ((fl & 0x400)) { s.flags = rd32(p); p += 4; }
         if ((fl & 0x800)) {
-            if (r < 4) return MOQ_ERR_PROTO;
-            if (ver == 0)
-                s->composition_offset = (int32_t)(uint32_t)rd32(p);
+            uint32_t raw = rd32(p);
+            p += 4;
+            /* Version 0 offsets are unsigned, version 1 signed (ISO/IEC
+             * 14496-12 8.8.8). The table holds int32_t, so a version-0
+             * offset above INT32_MAX cannot be reported as itself. */
+            if (raw <= (uint32_t)INT32_MAX)
+                s.composition_offset = (int32_t)raw;
+            else if (ver == 1)
+                s.composition_offset =
+                    (int32_t)(raw - 0x80000000u) - INT32_MAX - 1;
             else
-                s->composition_offset = (int32_t)rd32(p);
-            p += 4; r -= 4;
+                return MOQ_ERR_PROTO;
         }
+        bytes += s.size;
+        if (store) out->samples[i] = s;
     }
+    run->sample_bytes = bytes;
     return MOQ_OK;
+}
+
+/* One chunk's moof: its first traf's tfhd, tfdt and trun, read into `out`
+ * (the caller's record for the first chunk, a scratch record for a later
+ * one) and into `run`. Every chunk needs its trun. */
+static moq_result_t parse_moof(const uint8_t *mb, size_t ml, size_t fragment_len,
+                               moq_cmaf_fragment_info_t *out, chunk_run_t *run)
+{
+    memset(run, 0, sizeof(*run));
+    const uint8_t *traf;
+    if (find_box_rc(mb, ml, FOURCC('t','r','a','f'), &traf) != 0)
+        return MOQ_ERR_PROTO;   /* malformed, or no traf and so no trun */
+    box_t tb;
+    if (read_box(&tb, traf, ml - (size_t)(traf - mb)) < 0)
+        return MOQ_ERR_PROTO;
+    const uint8_t *tb_body = traf + tb.hdr;
+    size_t tb_len = tb.size - tb.hdr;
+
+    const uint8_t *tfhd_p;
+    int tfhd_rc = find_box_rc(tb_body, tb_len, FOURCC('t','f','h','d'), &tfhd_p);
+    if (tfhd_rc < 0) return MOQ_ERR_PROTO;
+    if (tfhd_rc == 0) {
+        moq_result_t rc = parse_tfhd(tfhd_p,
+            tb_len - (size_t)(tfhd_p - tb_body), out, run);
+        if (rc < 0) return rc;
+    }
+    /* An explicit base_data_offset is a position in an enclosing file; an
+     * object payload has none, so its samples could not be placed. */
+    if (run->explicit_base) return MOQ_ERR_PROTO;
+
+    const uint8_t *tfdt_p;
+    int tfdt_rc = find_box_rc(tb_body, tb_len, FOURCC('t','f','d','t'), &tfdt_p);
+    if (tfdt_rc < 0) return MOQ_ERR_PROTO;
+    if (tfdt_rc == 0) {
+        moq_result_t rc = parse_tfdt(tfdt_p,
+            tb_len - (size_t)(tfdt_p - tb_body), out);
+        if (rc < 0) return rc;
+    }
+
+    const uint8_t *trun_p;
+    if (find_box_rc(tb_body, tb_len, FOURCC('t','r','u','n'), &trun_p) != 0)
+        return MOQ_ERR_PROTO;
+    return parse_trun(trun_p, tb_len - (size_t)(trun_p - tb_body),
+                      fragment_len, out, run);
 }
 
 moq_result_t moq_cmaf_parse_fragment(moq_bytes_t fragment,
@@ -777,13 +849,13 @@ moq_result_t moq_cmaf_parse_fragment(moq_bytes_t fragment,
     out->track_id = 0;
     out->chunk_count = 0;
 
-    bool got_trun = false;
-    bool got_mdat = false;
-    bool need_sample_buffer = false;   /* trun deferred the BUFFER signal */
-    uint32_t required_count = 0;       /* trun's count, committed only on success */
-    bool parsed_first = false;   /* sample table / mdat taken from the first chunk */
+    bool need_sample_buffer = false;   /* the first chunk deferred BUFFER */
+    uint32_t required_count = 0;       /* its count, committed only on success */
     bool expect_moof = true;     /* enforce successive moof -> mdat chunk ordering */
     uint32_t chunks = 0;
+    size_t moof_pos = 0;         /* the current chunk's moof */
+    chunk_run_t run;
+    memset(&run, 0, sizeof(run));
     size_t pos = 0;
 
     while (pos + 8 <= fragment.len) {
@@ -812,65 +884,46 @@ moq_result_t moq_cmaf_parse_fragment(moq_bytes_t fragment,
             if (type != FOURCC('m','o','o','f'))
                 return MOQ_ERR_PROTO;
 
-            if (!parsed_first) {   /* normalize sample table / mdat from chunk 1 */
-                parsed_first = true;
-                const uint8_t *mb = fragment.data + pos + b.hdr;
-                size_t ml = b.size - b.hdr;
-
-                const uint8_t *traf;
-                int traf_rc = find_box_rc(mb, ml, FOURCC('t','r','a','f'), &traf);
-                if (traf_rc < 0) return MOQ_ERR_PROTO;
-                if (traf_rc == 0) {
-                    box_t tb;
-                    if (read_box(&tb, traf, ml - (size_t)(traf - mb)) < 0)
-                        return MOQ_ERR_PROTO;
-
-                    const uint8_t *tb_body = traf + tb.hdr;
-                    size_t tb_len = tb.size - tb.hdr;
-
-                    const uint8_t *tfhd_p;
-                    int tfhd_rc = find_box_rc(tb_body, tb_len,
-                        FOURCC('t','f','h','d'), &tfhd_p);
-                    if (tfhd_rc < 0) return MOQ_ERR_PROTO;
-                    if (tfhd_rc == 0) {
-                        moq_result_t rc = parse_tfhd(tfhd_p,
-                            tb_len - (size_t)(tfhd_p - tb_body), out);
-                        if (rc < 0) return rc;
-                    }
-
-                    const uint8_t *tfdt_p;
-                    int tfdt_rc = find_box_rc(tb_body, tb_len,
-                        FOURCC('t','f','d','t'), &tfdt_p);
-                    if (tfdt_rc < 0) return MOQ_ERR_PROTO;
-                    if (tfdt_rc == 0) {
-                        moq_result_t rc = parse_tfdt(tfdt_p,
-                            tb_len - (size_t)(tfdt_p - tb_body), out);
-                        if (rc < 0) return rc;
-                    }
-
-                    const uint8_t *trun_p;
-                    int trun_rc = find_box_rc(tb_body, tb_len,
-                        FOURCC('t','r','u','n'), &trun_p);
-                    if (trun_rc < 0) return MOQ_ERR_PROTO;
-                    if (trun_rc == 0) {
-                        moq_result_t rc = parse_trun(trun_p,
-                            tb_len - (size_t)(trun_p - tb_body),
-                            fragment.len, out, &required_count,
-                            &need_sample_buffer);
-                        if (rc < 0) return rc;
-                        got_trun = true;
-                    }
-                }
+            /* The first chunk fills the caller's record. A later one is
+             * checked the same way into a scratch record and reports
+             * nothing, so BUFFER and the count below speak for a fragment
+             * whose every chunk is valid. */
+            moq_cmaf_fragment_info_t later;
+            moq_cmaf_fragment_info_t *rec = out;
+            if (chunks > 0) {
+                moq_cmaf_fragment_info_init(&later, NULL, 0);
+                rec = &later;
             }
+            moq_result_t rc = parse_moof(fragment.data + pos + b.hdr,
+                                         b.size - b.hdr, fragment.len, rec, &run);
+            if (rc < 0) return rc;
+            if (chunks == 0) {
+                required_count = run.count;
+                need_sample_buffer = run.need_buffer;
+            }
+            moof_pos = pos;
             expect_moof = false;
 
         } else {
             if (type != FOURCC('m','d','a','t'))
                 return MOQ_ERR_PROTO;   /* moof not followed by mdat */
-            if (!got_mdat) {            /* first chunk's mdat */
-                out->mdat.data = fragment.data + pos + b.hdr;
-                out->mdat.len = b.size - b.hdr;
-                got_mdat = true;
+            /* The run's samples lie back to back from the payload's first
+             * byte, the layout `mdat` and the sample table describe: a
+             * data_offset (signed, counted from the moof under
+             * default-base-is-moof or no base at all, ISO/IEC 14496-12
+             * 8.8.7) must address that byte, and the payload must hold
+             * every sample. */
+            size_t payload = pos + b.hdr;
+            size_t payload_len = b.size - b.hdr;
+            if (run.has_data_offset &&
+                (run.data_offset > (uint32_t)INT32_MAX ||
+                 (size_t)run.data_offset != payload - moof_pos))
+                return MOQ_ERR_PROTO;
+            if (run.sample_bytes > (uint64_t)payload_len)
+                return MOQ_ERR_PROTO;
+            if (chunks == 0) {          /* first chunk's mdat */
+                out->mdat.data = fragment.data + payload;
+                out->mdat.len = payload_len;
             }
             chunks++;
             expect_moof = true;
@@ -884,10 +937,8 @@ moq_result_t moq_cmaf_parse_fragment(moq_bytes_t fragment,
     if (!expect_moof)
         return MOQ_ERR_PROTO;   /* trailing moof with no mdat */
     out->chunk_count = chunks;
-    if (!got_trun)
-        return MOQ_ERR_PROTO;
-    if (!got_mdat)
-        return MOQ_ERR_PROTO;
+    if (chunks == 0)
+        return MOQ_ERR_PROTO;   /* no moof+mdat chunk */
     /* Fragment is fully structurally valid: commit the required count now (it
      * stays 0 on every PROTO exit above). Then surface a sample-buffer resize
      * request -- a valid fragment whose sample count exceeds sample_cap returns
@@ -969,6 +1020,13 @@ moq_result_t moq_cmaf_validate_object(const moq_cmaf_init_info_t *init,
             int mr = find_box_rc(mb, ml, FOURCC('m','f','h','d'), &mfhd);
             if (mr < 0) { reason = MOQ_CMAF_ERR_MALFORMED; break; }
             if (mr > 0) { reason = MOQ_CMAF_ERR_MISSING_MFHD; break; }
+            /* The mfhd is a version-0 FullBox holding the 32-bit
+             * sequence_number (ISO/IEC 14496-12 8.8.5): 8 body bytes. */
+            box_t hb;
+            if (read_box(&hb, mfhd, ml - (size_t)(mfhd - mb)) < 0 ||
+                hb.size - hb.hdr != 8 || mfhd[hb.hdr] != 0) {
+                reason = MOQ_CMAF_ERR_MALFORMED; break;
+            }
 
             const uint8_t *traf;
             int tr = find_box_rc(mb, ml, FOURCC('t','r','a','f'), &traf);
@@ -1009,15 +1067,15 @@ moq_result_t moq_cmaf_validate_object(const moq_cmaf_init_info_t *init,
             }
 
             /* Every completed chunk must FULLY parse to a non-empty sample
-             * table -- not just carry a trun box. Parse this chunk's
-             * [moof..mdat] slice; the first chunk also yields the object's SAP.
+             * table whose bytes its mdat holds -- not just carry a trun box.
+             * Parse this chunk's [moof..mdat] slice; the first chunk also
+             * yields the object's SAP.
              *
              * A MOQ_ERR_BUFFER means the trun declared more samples than this
-             * validator's local buffer holds, so parse_trun returns before
-             * reading any per-sample field -- sizes, flags, composition offsets,
-             * and the first-sample SAP all go unvalidated. An unparsed sample
-             * table is NOT a validated one, so fail closed rather than treat the
-             * incomplete parse as success (the bypass this guards against). */
+             * validator's local buffer holds: they were checked but not
+             * stored, so the first sample's flags (the object's SAP) are not
+             * at hand. The validator's cap is part of its contract, so such a
+             * trun is refused rather than accepted on an incomplete table. */
             moq_bytes_t chunk = { object.data + chunk_start,
                                   (pos + b.size) - chunk_start };
             moq_cmaf_fragment_info_t frag;

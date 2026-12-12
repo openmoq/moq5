@@ -328,7 +328,12 @@ MOQ_API void moq_media_parsed_object_init_sized(moq_media_parsed_object_t *out,
  *   invalid packaging/media_type, terminal with payload, normal
  *   without payload, or CMAF with zero timescale.
  * Returns MOQ_ERR_PROTO on media-level parse failure; if drop_reason
- *   is non-NULL, it is set to the specific reason.
+ *   is non-NULL, it is set to the specific reason. A CMAF object whose first
+ *   chunk has no samples (trun sample_count 0, the event-only chunk of
+ *   LOCMAF-01 section 14) is such a failure, MOQ_MEDIA_DROP_MALFORMED_CMAF:
+ *   the object's timing, keyframe and SAP type come from its first sample,
+ *   and an audio or video track's groups are sequences of media samples
+ *   (CMSF-01 section 3.4).
  * Returns MOQ_ERR_BUFFER if the CMAF fragment has more samples than
  *   sample_cap; out->sample_count is set to the required count.
  *

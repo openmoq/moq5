@@ -223,23 +223,37 @@ MOQ_API void moq_cmaf_fragment_info_init(moq_cmaf_fragment_info_t *info,
  * CMSF §3.3), the sample table, base decode time, track_id, and mdat are taken
  * from the FIRST chunk; out->chunk_count reports how many chunks the object
  * contains so callers can fall back to the full object bytes when they need the
- * later chunks (a per-chunk mdat-range table is future API).
+ * later chunks (a per-chunk mdat-range table is future API). Every chunk is
+ * checked as the first one is; the later ones report nothing.
+ *
+ * A chunk's samples lie back to back from the first byte of its mdat
+ * payload, the layout `mdat` and the sample table describe: a trun
+ * data_offset, when present, must address that byte (it counts from the
+ * moof, ISO/IEC 14496-12 8.8.7), and the payload must hold the sum of the
+ * sample sizes. A size comes from the trun or the tfhd default; this parser
+ * has no CMAF header, so a size left to the trex default reads as 0.
  *
  * Returns MOQ_OK on success.
  * Returns MOQ_ERR_INVAL if fragment.data or out is NULL.
  * A trun whose sample_count is 0 (an event-only chunk) is valid: MOQ_OK with
- *   sample_count 0; the mdat is still required and may be empty.
- * Returns MOQ_ERR_PROTO on malformed boxes, missing trun, or a structurally
- *   invalid sample table -- including a trun that declares more samples than
- *   its per-sample records (or the fragment) can hold. A
+ *   sample_count 0; the mdat is still required and may be empty. Object
+ *   validation below still requires samples.
+ * Returns MOQ_ERR_PROTO on malformed boxes, a chunk without a trun, or a
+ *   structurally invalid sample table -- including a trun that declares more
+ *   samples than its per-sample records (or the fragment) can hold, samples
+ *   their chunk's mdat does not hold as above, a tfhd base_data_offset (a
+ *   position in an enclosing file, which an object payload does not have),
+ *   and a version-0 composition offset above INT32_MAX (unsigned on the wire,
+ *   ISO/IEC 14496-12 8.8.8, which moq_cmaf_sample_t cannot hold). A
  *   malformed fragment NEVER surfaces a required count: out->sample_count
  *   stays 0 on PROTO, so an attacker cannot drive an oversized allocation via
  *   the resize-and-retry contract below.
  * Returns MOQ_ERR_BUFFER ONLY for a structurally valid fragment whose sample
  *   count exceeds sample_cap; out->sample_count is then the (trusted, fragment-
  *   bounded) required count. The BUFFER signal is withheld until the whole
- *   fragment has been validated (moof->mdat ordering, mdat presence, no
- *   trailing bytes), so it always means "valid fragment, grow the buffer".
+ *   fragment has been validated (every chunk's boxes and sample table,
+ *   moof->mdat ordering, mdat presence, no trailing bytes), so it always means
+ *   "valid fragment, grow the buffer".
  */
 MOQ_API moq_result_t moq_cmaf_parse_fragment(moq_bytes_t fragment,
                                               moq_cmaf_fragment_info_t *out);
@@ -256,7 +270,8 @@ typedef enum moq_cmaf_validity {
     MOQ_CMAF_ERR_NO_SAMPLES     = 6, /* a moof lacks trun, or its sample table did
                                       * not fully parse/validate (incl. a trun
                                       * declaring more samples than the validator
-                                      * can hold) */
+                                      * can hold, or samples its mdat does not
+                                      * hold) */
 } moq_cmaf_validity_t;
 
 typedef struct moq_cmaf_object_report {
@@ -276,10 +291,12 @@ MOQ_API void moq_cmaf_object_report_init(moq_cmaf_object_report_t *r);
  *   - the object is one or more successive, ordered CMAF chunks, each a moof
  *     immediately followed by an mdat (no other or out-of-order top-level
  *     boxes -- e.g. moof/moof/mdat or mdat/moof are rejected);
- *   - each moof has the mandatory mfhd;
+ *   - each moof has the mandatory mfhd, a version-0 FullBox carrying its
+ *     sequence_number (a bare or short one is MOQ_CMAF_ERR_MALFORMED);
  *   - a single track (one traf per moof, consistent tfhd.track_ID);
  *   - each moof carries a trun, and EVERY completed chunk's sample table fully
- *     parses to >= 1 sample. A trun declaring more samples than the validator's
+ *     parses (as moq_cmaf_parse_fragment() reads one chunk) to >= 1 sample
+ *     its mdat holds. A trun declaring more samples than the validator's
  *     internal cap (512) cannot be fully parsed/validated and is rejected
  *     (MOQ_CMAF_ERR_NO_SAMPLES), not accepted on an incomplete parse;
  *   - when init is non-NULL with a known track_id, the object's track_ID

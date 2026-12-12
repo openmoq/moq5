@@ -339,7 +339,7 @@ int main()
 
     // Parse fragment with 1 sample
     {
-        moq::cmaf::sample in[] = {{1000, 500, 0, 0}};
+        moq::cmaf::sample in[] = {{1000, 2, 0, 0}};
         uint8_t payload[] = {0xCA, 0xFE};
         uint8_t buf[256];
         size_t len = build_fragment(buf, sizeof(buf), 90000, 0x300, in, 1,
@@ -353,7 +353,7 @@ int main()
         MOQ_CHECK(*r->base_decode_time == 90000);
         MOQ_CHECK(r->samples.size() == 1);
         MOQ_CHECK(r->samples[0].duration == 1000);
-        MOQ_CHECK(r->samples[0].size == 500);
+        MOQ_CHECK(r->samples[0].size == 2);
         MOQ_CHECK(r->mdat.size() == sizeof(payload));
         MOQ_CHECK(std::memcmp(r->mdat.data(), payload, sizeof(payload)) == 0);
         // mdat borrowed from input
@@ -371,8 +371,8 @@ int main()
         uint8_t payload[450];
         std::memset(payload, 0xAB, sizeof(payload));
         uint8_t buf[640];   /* moof(116) + mdat(8) + payload(450) = 574 */
-        size_t len = build_fragment(buf, sizeof(buf), 0, 0xF00, in, 3,
-                                     payload, sizeof(payload));
+        size_t len = build_fragment(buf, sizeof(buf), 0, 0x01000F00, in, 3,
+                                     payload, sizeof(payload)); /* v1: signed */
 
         moq::cmaf::sample out[8];
         auto r = moq::cmaf::parse_fragment(
@@ -387,7 +387,7 @@ int main()
     // ERR_BUFFER when span too small, with required_count
     {
         moq::cmaf::sample in[] = {{100, 10, 0, 0}, {100, 10, 0, 0}, {100, 10, 0, 0}};
-        uint8_t payload[] = {0x00};
+        uint8_t payload[30] = {0};
         uint8_t buf[256];
         size_t len = build_fragment(buf, sizeof(buf), 0, 0x300, in, 3,
                                      payload, sizeof(payload));
@@ -404,7 +404,7 @@ int main()
     // ERR_BUFFER without required_count pointer
     {
         moq::cmaf::sample in[] = {{100, 10, 0, 0}, {100, 10, 0, 0}};
-        uint8_t payload[] = {0x00};
+        uint8_t payload[20] = {0};
         uint8_t buf[256];
         size_t len = build_fragment(buf, sizeof(buf), 0, 0x300, in, 2,
                                      payload, sizeof(payload));

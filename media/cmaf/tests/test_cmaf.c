@@ -1052,6 +1052,337 @@ static void test_zero_sample_trun(void)
     }
 }
 
+/* ============ sample data, every chunk, mfhd, composition offsets === */
+
+/* One single-sample chunk in the shape a CMAF packager writes:
+ * moof(mfhd traf(tfhd[default-base-is-moof] tfdt trun[data-offset, sample
+ * size, composition offset])) + mdat. Each field below bends one thing; the
+ * defaults from sized_chunk() describe a valid chunk. */
+typedef struct sized_chunk {
+    uint32_t sample_size;
+    uint32_t mdat_len;            /* mdat payload bytes */
+    uint8_t  trun_version;
+    uint32_t composition_offset;  /* the wire word */
+    int64_t  data_offset_delta;   /* added to moof size + 8 (the payload) */
+    uint32_t mfhd_size;           /* 16; 8 is a bare header */
+    uint8_t  mfhd_version;
+    uint32_t tfhd_flags;
+} sized_chunk_t;
+
+static sized_chunk_t sized_chunk(uint32_t sample_size, uint32_t mdat_len)
+{
+    sized_chunk_t c = { sample_size, mdat_len, 0, 0, 0, 16, 0, 0x00020000 };
+    return c;
+}
+
+static size_t build_sized_chunk(uint8_t *out, size_t cap, const sized_chunk_t *c)
+{
+    size_t tfhd = 16 + ((c->tfhd_flags & 0x01) ? 8u : 0u);
+    size_t traf = 8 + tfhd + 16 + 28;
+    size_t moof = 8 + c->mfhd_size + traf;
+    fixture_capacity(cap, moof, c->mdat_len, "sized chunk");
+    size_t p = 0;
+    p += box_hdr(out + p, (uint32_t)moof, "moof");
+    p += box_hdr(out + p, c->mfhd_size, "mfhd");
+    if (c->mfhd_size >= 12) { wr32(out + p, (uint32_t)c->mfhd_version << 24); p += 4; }
+    for (size_t k = 12; k + 4 <= c->mfhd_size; k += 4) { wr32(out + p, 1); p += 4; }
+    p += box_hdr(out + p, (uint32_t)traf, "traf");
+    p += box_hdr(out + p, (uint32_t)tfhd, "tfhd");
+    wr32(out + p, c->tfhd_flags); p += 4;
+    wr32(out + p, 1); p += 4;                       /* track_ID */
+    if (c->tfhd_flags & 0x01) { wr32(out + p, 0); wr32(out + p + 4, 0); p += 8; }
+    p += box_hdr(out + p, 16, "tfdt");
+    wr32(out + p, 0); p += 4;
+    wr32(out + p, 3000); p += 4;
+    p += box_hdr(out + p, 28, "trun");
+    wr32(out + p, ((uint32_t)c->trun_version << 24) | 0x000a01); p += 4;
+    wr32(out + p, 1); p += 4;                       /* sample_count */
+    wr32(out + p, (uint32_t)((int64_t)moof + 8 + c->data_offset_delta)); p += 4;
+    wr32(out + p, c->sample_size); p += 4;
+    wr32(out + p, c->composition_offset); p += 4;
+    p += box_hdr(out + p, 8 + c->mdat_len, "mdat");
+    memset(out + p, 0xAB, c->mdat_len);
+    return p + c->mdat_len;
+}
+
+/* `count` samples sized by the tfhd default (tfhd 0x020010, trun carrying
+ * only its data offset), and `mdat_len` payload bytes. */
+static size_t build_default_size_chunk(uint8_t *out, size_t cap, uint32_t count,
+                                       uint32_t default_size, uint32_t mdat_len)
+{
+    size_t moof = 8 + 16 + 8 + 20 + 16 + 20;
+    fixture_capacity(cap, moof, mdat_len, "default-size chunk");
+    size_t p = 0;
+    p += box_hdr(out + p, (uint32_t)moof, "moof");
+    p += box_hdr(out + p, 16, "mfhd");
+    wr32(out + p, 0); p += 4;
+    wr32(out + p, 1); p += 4;
+    p += box_hdr(out + p, 8 + 20 + 16 + 20, "traf");
+    p += box_hdr(out + p, 20, "tfhd");
+    wr32(out + p, 0x00020010); p += 4;
+    wr32(out + p, 1); p += 4;
+    wr32(out + p, default_size); p += 4;
+    p += box_hdr(out + p, 16, "tfdt");
+    wr32(out + p, 0); p += 4;
+    wr32(out + p, 0); p += 4;
+    p += box_hdr(out + p, 20, "trun");
+    wr32(out + p, 0x00000001); p += 4;
+    wr32(out + p, count); p += 4;
+    wr32(out + p, (uint32_t)moof + 8); p += 4;
+    p += box_hdr(out + p, 8 + mdat_len, "mdat");
+    memset(out + p, 0xCD, mdat_len);
+    return p + mdat_len;
+}
+
+/* parse_fragment refuses the bytes the same way with room for every sample
+ * and with no table at all: PROTO with no count, never a BUFFER retry. */
+static void expect_fragment_proto(const uint8_t *buf, size_t n, const char *what)
+{
+    moq_cmaf_sample_t s[4];
+    moq_cmaf_fragment_info_t room, none;
+    moq_cmaf_fragment_info_init(&room, s, 4);
+    moq_cmaf_fragment_info_init(&none, NULL, 0);
+    moq_result_t a = moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &room);
+    moq_result_t b = moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &none);
+    if (a != MOQ_ERR_PROTO || room.sample_count != 0 ||
+        b != MOQ_ERR_PROTO || none.sample_count != 0) {
+        fprintf(stderr, "FAIL: %s: parse %d count %zu; no table %d count %zu\n",
+                what, a, room.sample_count, b, none.sample_count);
+        failures++;
+    }
+}
+
+static void expect_validator(const uint8_t *buf, size_t n, moq_result_t want,
+                             moq_cmaf_validity_t reason, const char *what)
+{
+    moq_cmaf_object_report_t rep;
+    moq_result_t rc = moq_cmaf_validate_object(NULL, (moq_bytes_t){ buf, n }, &rep);
+    if (rc != want || rep.reason != reason || rep.valid != (want == MOQ_OK)) {
+        fprintf(stderr, "FAIL: %s: validator %d reason %d valid %d\n", what, rc,
+                (int)rep.reason, (int)rep.valid);
+        failures++;
+    }
+}
+
+static void test_sample_data_in_mdat(void)
+{
+    uint8_t buf[256];
+    size_t n;
+
+    /* The control: four bytes of sample, four in the mdat. */
+    sized_chunk_t c = sized_chunk(4, 4);
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    {
+        moq_cmaf_sample_t s[4];
+        moq_cmaf_fragment_info_t f;
+        moq_cmaf_fragment_info_init(&f, s, 4);
+        CHECK(moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &f) == MOQ_OK);
+        CHECK(f.sample_count == 1 && s[0].size == 4 && f.mdat.len == 4);
+    }
+    expect_validator(buf, n, MOQ_OK, MOQ_CMAF_OK, "sized control");
+    /* Unused bytes after the samples are allowed. */
+    c = sized_chunk(4, 6);
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    expect_validator(buf, n, MOQ_OK, MOQ_CMAF_OK, "trailing mdat bytes");
+
+    /* A sample larger than the mdat holds (ISO/IEC 14496-12 8.8.8: the run's
+     * samples are the bytes its data_offset and sizes address). */
+    c = sized_chunk(5, 4);
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    expect_fragment_proto(buf, n, "sample past the mdat");
+    expect_validator(buf, n, MOQ_ERR_PROTO, MOQ_CMAF_ERR_NO_SAMPLES,
+                     "sample past the mdat");
+
+    /* data_offset must address the mdat payload's first byte, the layout
+     * the parser reports (samples back to back from the start of `mdat`). */
+    static const int64_t bad_offsets[] = { -8, -1, 1, -100000 };
+    for (size_t i = 0; i < sizeof(bad_offsets) / sizeof(bad_offsets[0]); i++) {
+        c = sized_chunk(4, 8);
+        c.data_offset_delta = bad_offsets[i];
+        n = build_sized_chunk(buf, sizeof(buf), &c);
+        char what[64];
+        snprintf(what, sizeof(what), "data_offset %+lld", (long long)bad_offsets[i]);
+        expect_fragment_proto(buf, n, what);
+        expect_validator(buf, n, MOQ_ERR_PROTO, MOQ_CMAF_ERR_NO_SAMPLES, what);
+    }
+    /* A negative data_offset (it is signed): before the moof. */
+    c = sized_chunk(4, 4);
+    c.data_offset_delta = -(int64_t)(8 + 16 + 8 + 16 + 16 + 28) - 8 - 1;
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    expect_fragment_proto(buf, n, "negative data_offset");
+
+    /* An explicit base_data_offset is a position in an enclosing file, which
+     * an object payload does not have. */
+    c = sized_chunk(4, 4);
+    c.tfhd_flags = 0x00000001;
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    expect_fragment_proto(buf, n, "base-data-offset-present");
+
+    /* Sizes from the tfhd default count too: three samples of four bytes. */
+    n = build_default_size_chunk(buf, sizeof(buf), 3, 4, 12);
+    {
+        moq_cmaf_sample_t s[4];
+        moq_cmaf_fragment_info_t f;
+        moq_cmaf_fragment_info_init(&f, s, 4);
+        CHECK(moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &f) == MOQ_OK);
+        CHECK(f.sample_count == 3 && s[2].size == 4);
+        moq_cmaf_fragment_info_t small;
+        moq_cmaf_fragment_info_init(&small, s, 2);
+        CHECK(moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &small)
+              == MOQ_ERR_BUFFER);
+        CHECK(small.sample_count == 3);
+    }
+    n = build_default_size_chunk(buf, sizeof(buf), 3, 4, 11);
+    expect_fragment_proto(buf, n, "default sizes past the mdat");
+    expect_validator(buf, n, MOQ_ERR_PROTO, MOQ_CMAF_ERR_NO_SAMPLES,
+                     "default sizes past the mdat");
+}
+
+static void test_every_chunk_parsed(void)
+{
+    uint8_t buf[512];
+    size_t n;
+    sized_chunk_t ok = sized_chunk(4, 4);
+
+    /* Two valid chunks: chunk one's table, both counted; the BUFFER retry
+     * asks for chunk one's samples only. */
+    n = build_sized_chunk(buf, sizeof(buf), &ok);
+    size_t first = n;
+    sized_chunk_t two = sized_chunk(3, 3);
+    n += build_sized_chunk(buf + n, sizeof(buf) - n, &two);
+    {
+        moq_cmaf_sample_t s[4];
+        moq_cmaf_fragment_info_t f;
+        moq_cmaf_fragment_info_init(&f, s, 4);
+        CHECK(moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &f) == MOQ_OK);
+        CHECK(f.chunk_count == 2 && f.sample_count == 1 && s[0].size == 4);
+        CHECK(f.mdat.len == 4 && f.mdat.data == buf + first - 4);
+        moq_cmaf_fragment_info_t none;
+        moq_cmaf_fragment_info_init(&none, NULL, 0);
+        CHECK(moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &none)
+              == MOQ_ERR_BUFFER);
+        CHECK(none.sample_count == 1);
+    }
+    expect_validator(buf, n, MOQ_OK, MOQ_CMAF_OK, "two chunks");
+
+    /* A second moof with nothing in it, and an empty mdat: no trun. */
+    n = build_sized_chunk(buf, sizeof(buf), &ok);
+    n += box_hdr(buf + n, 8, "moof");
+    n += box_hdr(buf + n, 8, "mdat");
+    expect_fragment_proto(buf, n, "empty second chunk");
+
+    /* A second chunk whose traf has no trun. */
+    n = build_sized_chunk(buf, sizeof(buf), &ok);
+    n += box_hdr(buf + n, 8 + 16 + 8 + 16 + 16, "moof");
+    n += box_hdr(buf + n, 16, "mfhd");
+    wr32(buf + n, 0); wr32(buf + n + 4, 2); n += 8;
+    n += box_hdr(buf + n, 8 + 16 + 16, "traf");
+    n += box_hdr(buf + n, 16, "tfhd");
+    wr32(buf + n, 0x00020000); wr32(buf + n + 4, 1); n += 8;
+    n += box_hdr(buf + n, 16, "tfdt");
+    wr32(buf + n, 0); wr32(buf + n + 4, 6000); n += 8;
+    n += box_hdr(buf + n, 9, "mdat");
+    buf[n++] = 0;
+    expect_fragment_proto(buf, n, "second chunk without trun");
+
+    /* A second chunk whose sample its mdat does not hold. */
+    n = build_sized_chunk(buf, sizeof(buf), &ok);
+    sized_chunk_t short_mdat = sized_chunk(5, 4);
+    n += build_sized_chunk(buf + n, sizeof(buf) - n, &short_mdat);
+    expect_fragment_proto(buf, n, "second chunk sample past its mdat");
+
+    /* A second chunk whose data_offset does not address its mdat. */
+    n = build_sized_chunk(buf, sizeof(buf), &ok);
+    sized_chunk_t moved = sized_chunk(4, 8);
+    moved.data_offset_delta = 2;
+    n += build_sized_chunk(buf + n, sizeof(buf) - n, &moved);
+    expect_fragment_proto(buf, n, "second chunk data_offset");
+
+    /* A second chunk whose trun declares more samples than it carries. */
+    n = build_sized_chunk(buf, sizeof(buf), &ok);
+    size_t second = n;
+    n += build_sized_chunk(buf + n, sizeof(buf) - n, &ok);
+    /* sample_count lives 12 bytes into the trun, the trun 28 bytes before
+     * the second chunk's 12-byte mdat. */
+    wr32(buf + n - 12 - 28 + 12, 2);
+    CHECK(memcmp(buf + second + 4, "moof", 4) == 0);
+    expect_fragment_proto(buf, n, "second chunk truncated trun");
+}
+
+static void test_mfhd_shape(void)
+{
+    /* CMSF-01 3.3: every moof carries an mfhd, a FullBox (version 0) with a
+     * 32-bit sequence_number (ISO/IEC 14496-12 8.8.5). */
+    uint8_t buf[512];
+    size_t n;
+    sized_chunk_t c = sized_chunk(4, 4);
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    expect_validator(buf, n, MOQ_OK, MOQ_CMAF_OK, "mfhd control");
+
+    static const uint32_t bad_sizes[] = { 8, 12, 20 };
+    for (size_t i = 0; i < sizeof(bad_sizes) / sizeof(bad_sizes[0]); i++) {
+        c = sized_chunk(4, 4);
+        c.mfhd_size = bad_sizes[i];
+        n = build_sized_chunk(buf, sizeof(buf), &c);
+        char what[32];
+        snprintf(what, sizeof(what), "mfhd size %u", (unsigned)bad_sizes[i]);
+        expect_validator(buf, n, MOQ_ERR_PROTO, MOQ_CMAF_ERR_MALFORMED, what);
+    }
+    c = sized_chunk(4, 4);
+    c.mfhd_version = 1;
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    expect_validator(buf, n, MOQ_ERR_PROTO, MOQ_CMAF_ERR_MALFORMED, "mfhd version 1");
+
+    /* Every chunk's mfhd, not just the first. */
+    c = sized_chunk(4, 4);
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    sized_chunk_t bare = sized_chunk(4, 4);
+    bare.mfhd_size = 8;
+    n += build_sized_chunk(buf + n, sizeof(buf) - n, &bare);
+    expect_validator(buf, n, MOQ_ERR_PROTO, MOQ_CMAF_ERR_MALFORMED,
+                     "second chunk bare mfhd");
+}
+
+static void test_composition_offset_versions(void)
+{
+    /* A version-0 trun's composition offsets are unsigned, version 1's
+     * signed (ISO/IEC 14496-12 8.8.8; LOCMAF-01 15.6). moq_cmaf_sample_t
+     * holds int32_t, so a version-0 offset above INT32_MAX is refused rather
+     * than read as a negative one. */
+    uint8_t buf[256];
+    size_t n;
+    sized_chunk_t c = sized_chunk(4, 4);
+    c.composition_offset = 0x7FFFFFFFu;
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    {
+        moq_cmaf_sample_t s[4];
+        moq_cmaf_fragment_info_t f;
+        moq_cmaf_fragment_info_init(&f, s, 4);
+        CHECK(moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &f) == MOQ_OK);
+        CHECK(s[0].composition_offset == INT32_MAX);
+    }
+    static const uint32_t too_big[] = { 0x80000000u, 0xFFFFFFFFu };
+    for (size_t i = 0; i < 2; i++) {
+        c = sized_chunk(4, 4);
+        c.composition_offset = too_big[i];
+        n = build_sized_chunk(buf, sizeof(buf), &c);
+        expect_fragment_proto(buf, n, "v0 offset above INT32_MAX");
+        expect_validator(buf, n, MOQ_ERR_PROTO, MOQ_CMAF_ERR_NO_SAMPLES,
+                         "v0 offset above INT32_MAX");
+    }
+    c = sized_chunk(4, 4);
+    c.trun_version = 1;
+    c.composition_offset = 0xFFFFFFFFu;
+    n = build_sized_chunk(buf, sizeof(buf), &c);
+    {
+        moq_cmaf_sample_t s[4];
+        moq_cmaf_fragment_info_t f;
+        moq_cmaf_fragment_info_init(&f, s, 4);
+        CHECK(moq_cmaf_parse_fragment((moq_bytes_t){ buf, n }, &f) == MOQ_OK);
+        CHECK(s[0].composition_offset == -1);
+    }
+}
+
 /* ================================================================== */
 
 int main(void)
@@ -1131,7 +1462,7 @@ int main(void)
 
     /* -- 5. parse fragment with one sample ---------------------------- */
     {
-        moq_cmaf_sample_t in_samples[] = {{ 1000, 500, 0, 0 }};
+        moq_cmaf_sample_t in_samples[] = {{ 1000, 2, 0, 0 }};
         uint8_t payload[] = { 0xCA, 0xFE };
         uint8_t buf[256];
         size_t len = build_fragment(buf, sizeof(buf), 90000,
@@ -1148,7 +1479,7 @@ int main(void)
         CHECK(frag.base_decode_time == 90000);
         CHECK(frag.sample_count == 1);
         CHECK(frag.samples[0].duration == 1000);
-        CHECK(frag.samples[0].size == 500);
+        CHECK(frag.samples[0].size == 2);
         CHECK(frag.mdat.len == sizeof(payload));
         CHECK(memcmp(frag.mdat.data, payload, sizeof(payload)) == 0);
     }
@@ -1164,7 +1495,7 @@ int main(void)
         memset(payload, 0xAB, sizeof(payload));
         uint8_t buf[1024];  /* 450B payload + ~124B boxes > 512 */
         size_t len = build_fragment(buf, sizeof(buf), 0,
-            0xF00, in, 3, payload, sizeof(payload));
+            0x01000F00, in, 3, payload, sizeof(payload)); /* v1: signed */
 
         moq_cmaf_sample_t out[8];
         moq_cmaf_fragment_info_t frag;
@@ -1193,6 +1524,7 @@ int main(void)
         size_t trun_sz = 8 + 8; /* no per-sample data */
         size_t traf_sz = 8 + tfhd_sz + tfdt_sz + trun_sz;
         size_t moof_sz = 8 + traf_sz;
+        fixture_capacity(sizeof(buf), moof_sz, 64, "tfhd defaults");
 
         p += box_hdr(buf + p, (uint32_t)moof_sz, "moof");
         p += box_hdr(buf + p, (uint32_t)traf_sz, "traf");
@@ -1214,9 +1546,9 @@ int main(void)
         wr32(buf + p, 0); p += 4;
         wr32(buf + p, 1); p += 4;
 
-        /* mdat */
-        p += box_hdr(buf + p, 8 + 1, "mdat");
-        buf[p++] = 0x01;
+        /* mdat: the one 64-byte sample */
+        p += box_hdr(buf + p, 8 + 64, "mdat");
+        memset(buf + p, 0x01, 64); p += 64;
 
         moq_cmaf_sample_t out[4];
         moq_cmaf_fragment_info_t frag;
@@ -1236,7 +1568,7 @@ int main(void)
         moq_cmaf_sample_t in[] = {
             { 100, 10, 0, 0 }, { 100, 10, 0, 0 }, { 100, 10, 0, 0 },
         };
-        uint8_t payload[] = { 0x00 };
+        uint8_t payload[30] = { 0 };
         uint8_t buf[256];
         size_t len = build_fragment(buf, sizeof(buf), 0,
             0x300, in, 3, payload, sizeof(payload));
@@ -1362,7 +1694,7 @@ int main(void)
     /* -- 16. no sample buffer with samples -> ERR_BUFFER ------------- */
     {
         moq_cmaf_sample_t in[] = {{ 100, 10, 0, 0 }};
-        uint8_t payload[] = { 0x00 };
+        uint8_t payload[10] = { 0 };
         uint8_t buf[256];
         size_t len = build_fragment(buf, sizeof(buf), 0,
             0x300, in, 1, payload, sizeof(payload));
@@ -1522,8 +1854,8 @@ int main(void)
         pA += box_hdr(bufA + pA, (uint32_t)trun_szA, "trun");
         wr32(bufA + pA, 0); pA += 4;
         wr32(bufA + pA, 1); pA += 4;
-        pA += box_hdr(bufA + pA, 9, "mdat");
-        bufA[pA++] = 0x01;
+        pA += box_hdr(bufA + pA, 8 + 64, "mdat");   /* the 64-byte sample */
+        memset(bufA + pA, 0x01, 64); pA += 64;
 
         moq_cmaf_sample_t out[4];
         moq_cmaf_fragment_info_t frag;
@@ -1538,8 +1870,9 @@ int main(void)
         /* Fragment B: tfhd with no defaults, trun with per-sample. */
         moq_cmaf_sample_t inB[] = {{ 100, 10, 0, 0 }};
         uint8_t bufB[256];
+        uint8_t payloadB[10] = { 0x02 };
         size_t lenB = build_fragment(bufB, sizeof(bufB), 0,
-            0x300, inB, 1, (uint8_t[]){0x02}, 1);
+            0x300, inB, 1, payloadB, sizeof(payloadB));
 
         /* Re-parse using the SAME frag struct without reinit.
          * parse_fragment must reset defaults internally. */
@@ -2460,6 +2793,10 @@ int main(void)
     test_header_facts();
     test_init_extents();
     test_zero_sample_trun();
+    test_sample_data_in_mdat();
+    test_every_chunk_parsed();
+    test_mfhd_shape();
+    test_composition_offset_versions();
 
     printf("%s: %d failures\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
