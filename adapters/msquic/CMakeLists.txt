@@ -876,6 +876,32 @@ if(MOQ_BUILD_TESTS)
             LABELS "msquic;sansio"
             TIMEOUT 30)
 
+        # Network-free wait()/stop() with more than one caller: one activity
+        # bump releases every blocked wait, a concurrent stop waits for the
+        # teardown instead of running it again, and stop releases a blocked
+        # wait. Lanes-only facade with doorbells suppressed; the stop-latched
+        # hook and counted condition waits order every row. The test compiles
+        # the managed source itself, so it is not listed here.
+        add_executable(test_msquic_stop_wait
+            tests/test_msquic_stop_wait.c
+            msquic_adapter.c)
+        target_include_directories(test_msquic_stop_wait PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_definitions(test_msquic_stop_wait PRIVATE
+            MOQ_MSQUIC_TESTING MOQ_BUILDING)
+        target_link_libraries(test_msquic_stop_wait PRIVATE
+            moq::core msquic::msquic Threads::Threads)
+        if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(test_msquic_stop_wait PRIVATE
+                -Wall -Wextra -Wpedantic
+                $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+        endif()
+        add_test(NAME msquic_stop_wait COMMAND test_msquic_stop_wait)
+        set_tests_properties(msquic_stop_wait PROPERTIES
+            LABELS "msquic;sansio"
+            TIMEOUT 60)
+
         # Reaper scheduling pin: a child is not reclaimed while a pump is owed
         # (a pump OPPORTUNITY precedes further batch reclamation — not proof the
         # application consumed the terminal, which is separate later work). Uses

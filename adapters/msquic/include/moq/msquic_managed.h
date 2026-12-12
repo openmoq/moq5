@@ -342,7 +342,9 @@ MOQ_API void moq_msquic_managed_cfg_init_sized(
 MOQ_API moq_result_t moq_msquic_managed_create(
     const moq_msquic_managed_cfg_t *cfg, moq_msquic_managed_t **out);
 
-/* Quiesce the transport and stop every lane doorbell. Idempotent. A client's
+/* Quiesce the transport and stop every lane doorbell. Idempotent, also across
+ * threads: a call that finds another stop in progress waits for it to finish.
+ * A blocked wait() returns MOQ_ERR_CLOSED once stop begins. A client's
  * MoQ session remains valid until destroy(), although its pump-scoped accessor
  * is no longer available after the connection child is reclaimed.
  * Refused with MOQ_ERR_WRONG_STATE from inside on_lane_pump/on_activity. */
@@ -579,7 +581,8 @@ MOQ_API uint16_t moq_msquic_managed_port(const moq_msquic_managed_t *m);
 /* Coalesced cross-thread signaling: wake() schedules a pump on EVERY
  * lane (use moq_msquic_lane_wake to target one lane); wait() blocks
  * until activity (MOQ_OK), timeout (MOQ_DONE; 0 = poll, UINT64_MAX =
- * indefinite) or a terminal state (MOQ_ERR_CLOSED). */
+ * indefinite) or a terminal state (MOQ_ERR_CLOSED). Activity returns every
+ * wait blocked at the time. */
 MOQ_API moq_result_t moq_msquic_managed_wake(moq_msquic_managed_t *m);
 MOQ_API moq_result_t moq_msquic_managed_wait(moq_msquic_managed_t *m,
                                              uint64_t timeout_us);

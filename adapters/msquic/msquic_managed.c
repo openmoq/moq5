@@ -268,8 +268,12 @@ struct moq_msquic_managed {
      * release stores (writers, under m->mu) and acquire loads (readers)
      * to stay data-race-free. */
     atomic_bool stop_requested;
-    bool stopped;
+    bool stopped;           /* stop()'s teardown finished (under m->mu) */
     bool activity_pending;  /* coalesced for wait() */
+    /* Advanced with every activity bump (under m->mu): a wait that is
+     * blocked returns once it moves, so one bump releases every waiter,
+     * while activity_pending keeps a bump no wait was blocked for. */
+    uint64_t activity_gen;
     bool pump_exit;         /* any lane's on_lane_pump returned nonzero */
     uint16_t bound_port;
 };
@@ -378,6 +382,7 @@ static void mgd_bump_activity(moq_msquic_managed_t *m)
 {
     pthread_mutex_lock(&m->mu);
     m->activity_pending = true;
+    m->activity_gen++;
     pthread_cond_broadcast(&m->cv);
     pthread_mutex_unlock(&m->mu);
     if (m->cfg.on_activity != NULL) {
@@ -2568,12 +2573,17 @@ moq_result_t moq_msquic_managed_stop(moq_msquic_managed_t *m)
         return MOQ_ERR_WRONG_STATE;
 
     pthread_mutex_lock(&m->mu);
-    if (m->stopped) {
+    if (atomic_load_explicit(&m->stop_requested, memory_order_acquire)) {
+        /* Another stop owns the teardown (the joins and frees below): return
+         * once it has finished. */
+        while (!m->stopped)
+            pthread_cond_wait(&m->cv, &m->mu);
         pthread_mutex_unlock(&m->mu);
         return MOQ_OK;
     }
     atomic_store_explicit(&m->stop_requested, true, memory_order_release);
     m->draining = true;
+    pthread_cond_broadcast(&m->cv);   /* a blocked wait() now sees terminal */
     pthread_mutex_unlock(&m->mu);
 #ifdef MOQ_MSQUIC_TESTING
     if (moq_msq_test_stop_latched != NULL)
@@ -2624,9 +2634,10 @@ moq_result_t moq_msquic_managed_stop(moq_msquic_managed_t *m)
         m->lanes[i].m_pending_sends = 0;
         m->lanes[i].m_pending_dgrams = 0;
     }
-    /* under m->mu: m->stopped's reader (stop's idempotency check) holds
-     * m->mu, so its writer must too. */
+    /* under m->mu: m->stopped's reader (a concurrent stop) holds m->mu,
+     * so its writer must too. */
     m->stopped = true;
+    pthread_cond_broadcast(&m->cv);
     pthread_mutex_unlock(&m->mu);
     return MOQ_OK;
 }
@@ -3008,8 +3019,11 @@ moq_result_t moq_msquic_managed_wait(moq_msquic_managed_t *m,
         }
     }
     pthread_mutex_lock(&m->mu);
+    /* Another waiter may consume activity_pending first: the generation
+     * still shows activity that happened while this wait was blocked. */
+    const uint64_t gen = m->activity_gen;
     for (;;) {
-        if (m->activity_pending) {
+        if (m->activity_pending || m->activity_gen != gen) {
             m->activity_pending = false;
             pthread_mutex_unlock(&m->mu);
             return MOQ_OK;
@@ -3020,7 +3034,7 @@ moq_result_t moq_msquic_managed_wait(moq_msquic_managed_t *m,
         }
         if (bounded) {
             if (pthread_cond_timedwait(&m->cv, &m->mu, &abs) != 0) {
-                bool activity = m->activity_pending;
+                bool activity = m->activity_pending || m->activity_gen != gen;
 
                 if (activity)
                     m->activity_pending = false;
