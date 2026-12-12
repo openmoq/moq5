@@ -2426,12 +2426,16 @@ moq_result_t moq_d16_decode_object_datagram(
     }
 
     if (out->is_status) {
-        if (out->has_extensions) return MOQ_ERR_PROTO;
         rc = moq_buf_read_varint(&r, &out->object_status);
         if (rc < 0) return MOQ_ERR_PROTO;
         if (out->object_status != MOQ_OBJECT_STATUS_NORMAL &&
             out->object_status != MOQ_OBJECT_STATUS_END_OF_GROUP &&
             out->object_status != MOQ_OBJECT_STATUS_END_OF_TRACK)
+            return MOQ_ERR_PROTO;
+        /* §10.2.1.2: an Object with status Normal can have extension
+         * headers; on any other status they are a PROTOCOL_VIOLATION. */
+        if (out->has_extensions &&
+            out->object_status != MOQ_OBJECT_STATUS_NORMAL)
             return MOQ_ERR_PROTO;
         if (moq_buf_reader_remaining(&r) != 0) return MOQ_ERR_PROTO;
         out->payload = NULL;
@@ -2452,11 +2456,14 @@ moq_result_t moq_d16_encode_object_datagram(
     if (!w || !dg) return MOQ_ERR_INVAL;
 
     if (dg->is_status && dg->end_of_group) return MOQ_ERR_INVAL;
-    if (dg->is_status && dg->has_extensions) return MOQ_ERR_INVAL;
     if (dg->is_status &&
         dg->object_status != MOQ_OBJECT_STATUS_NORMAL &&
         dg->object_status != MOQ_OBJECT_STATUS_END_OF_GROUP &&
         dg->object_status != MOQ_OBJECT_STATUS_END_OF_TRACK)
+        return MOQ_ERR_INVAL;
+    /* §10.2.1.2: extension headers only on an Object with status Normal. */
+    if (dg->is_status && dg->has_extensions &&
+        dg->object_status != MOQ_OBJECT_STATUS_NORMAL)
         return MOQ_ERR_INVAL;
     if (!dg->is_status && dg->payload_len == 0) return MOQ_ERR_INVAL;
 

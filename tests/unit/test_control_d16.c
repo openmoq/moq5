@@ -4067,6 +4067,67 @@ int main(void)
         MOQ_TEST_CHECK(m.publisher_priority == 9);
     }
 
+    /* == Status datagram extensions (§10.2.1.2) ======================== */
+
+    /* -- Status Normal with extensions is accepted --------------------- */
+    {
+        /* Type 0x21 (STATUS | EXTENSIONS), alias 1, group 1, object 1,
+         * priority 128, extensions length 2, extension bytes, status 0. */
+        const uint8_t in[] = { 0x21, 0x01, 0x01, 0x01, 128, 0x02, 0x04, 0x05,
+                               0x00 };
+        moq_d16_object_datagram_t out;
+        MOQ_TEST_CHECK_EQ_INT(
+            (int)moq_d16_decode_object_datagram(in, sizeof(in), &out),
+            (int)MOQ_OK);
+        MOQ_TEST_CHECK(out.is_status);
+        MOQ_TEST_CHECK_EQ_U64(out.object_status, MOQ_OBJECT_STATUS_NORMAL);
+        MOQ_TEST_CHECK(out.has_extensions);
+        MOQ_TEST_CHECK_EQ_SIZE(out.extensions_len, 2);
+        MOQ_TEST_CHECK(out.extensions[0] == 0x04 && out.extensions[1] == 0x05);
+        MOQ_TEST_CHECK(out.payload == NULL && out.payload_len == 0);
+    }
+
+    /* -- End of Track with extensions is still rejected ---------------- */
+    {
+        const uint8_t in[] = { 0x21, 0x01, 0x01, 0x01, 128, 0x02, 0x04, 0x05,
+                               0x04 };
+        moq_d16_object_datagram_t out;
+        MOQ_TEST_CHECK_EQ_INT(
+            (int)moq_d16_decode_object_datagram(in, sizeof(in), &out),
+            (int)MOQ_ERR_PROTO);
+    }
+
+    /* -- Encode: status Normal with extensions ------------------------- */
+    {
+        moq_d16_object_datagram_t dg;
+        memset(&dg, 0, sizeof(dg));
+        dg.track_alias = 1;
+        dg.group_id = 1;
+        dg.object_id = 1;
+        dg.publisher_priority = 128;
+        dg.is_status = true;
+        dg.object_status = MOQ_OBJECT_STATUS_NORMAL;
+        dg.has_extensions = true;
+        dg.extensions = (const uint8_t *)"\x04\x05";
+        dg.extensions_len = 2;
+        uint8_t buf[32];
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, buf, sizeof(buf));
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d16_encode_object_datagram(&w, &dg),
+                              (int)MOQ_OK);
+        const uint8_t want[] = { 0x21, 0x01, 0x01, 0x01, 128, 0x02, 0x04, 0x05,
+                                 0x00 };
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_writer_offset(&w), sizeof(want));
+        MOQ_TEST_CHECK(memcmp(buf, want, sizeof(want)) == 0);
+
+        /* End of Track with extensions stays refused, writing nothing. */
+        dg.object_status = MOQ_OBJECT_STATUS_END_OF_TRACK;
+        moq_buf_writer_init(&w, buf, sizeof(buf));
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d16_encode_object_datagram(&w, &dg),
+                              (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_writer_offset(&w), 0);
+    }
+
     MOQ_TEST_PASS("test_control_d16");
     return failures;
 }

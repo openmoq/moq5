@@ -445,6 +445,82 @@ int main(void)
     }
 
     /* ============================================================== */
+    /* 3b. Status datagram extensions (draft-16 §10.2.1.2)            */
+    /* ============================================================== */
+
+    /* "Any Object with status Normal can have extension headers"; on any
+     * other status they close the session with PROTOCOL_VIOLATION. Both
+     * rows run on an established subscription, so the datagram reaches
+     * the status check rather than an unknown-alias drop. */
+    for (int row = 0; row < 2; row++) {
+        bool normal = row == 0;
+        test_alloc_state_t as = {0};
+        moq_alloc_t alloc = test_allocator(&as);
+        moq_session_t *c = NULL, *sv = NULL;
+        establish_pair(&alloc, 10, 10, &c, &sv, NULL, NULL);
+
+        moq_subscribe_cfg_t scfg; moq_subscribe_cfg_init(&scfg);
+        moq_bytes_t ns_parts[] = { MOQ_BYTES_LITERAL("ns") };
+        scfg.track_namespace = (moq_namespace_t){ ns_parts, 1 };
+        scfg.track_name = MOQ_BYTES_LITERAL("t");
+        scfg.filter = MOQ_SUBSCRIBE_FILTER_NEXT_GROUP;
+        moq_subscription_t sub;
+        MOQ_TEST_CHECK(moq_session_subscribe(c, &scfg, 1000, &sub) == MOQ_OK);
+        pump_actions_to_peer(c, sv, 1000);
+        moq_event_t ev;
+        MOQ_TEST_CHECK(moq_session_poll_events(sv, &ev, 1) == 1);
+        MOQ_TEST_CHECK(ev.kind == MOQ_EVENT_SUBSCRIBE_REQUEST);
+        moq_subscription_t sv_sub = ev.u.subscribe_request.sub;
+        moq_event_cleanup(&ev);
+        moq_accept_subscribe_cfg_t asub; moq_accept_subscribe_cfg_init(&asub);
+        MOQ_TEST_CHECK(moq_session_accept_subscribe(sv, sv_sub, &asub, 1000)
+            == MOQ_OK);
+        pump_actions_to_peer(sv, c, 1000);
+        MOQ_TEST_CHECK(moq_session_poll_events(c, &ev, 1) == 1);
+        MOQ_TEST_CHECK(ev.kind == MOQ_EVENT_SUBSCRIBE_OK);
+        uint64_t alias = ev.u.subscribe_ok.track_alias;
+        moq_event_cleanup(&ev);
+        MOQ_TEST_CHECK(alias < 64);   /* one-byte varint below */
+
+        /* Type 0x21 (STATUS | EXTENSIONS), group 2, object 1, priority 7,
+         * one extension (even Type 0x04 = 5), then the Object Status. */
+        uint8_t dg[] = { 0x21, (uint8_t)alias, 0x02, 0x01, 0x07,
+                         0x02, 0x04, 0x05,
+                         (uint8_t)(normal ? MOQ_OBJECT_STATUS_NORMAL
+                                          : MOQ_OBJECT_STATUS_END_OF_GROUP) };
+        moq_result_t rc = moq_session_on_datagram(c, dg, sizeof(dg), 2000);
+
+        MOQ_TEST_CHECK(moq_session_poll_events(c, &ev, 1) == 1);
+        if (normal) {
+            MOQ_TEST_CHECK_EQ_INT((int)rc, (int)MOQ_OK);
+            MOQ_TEST_CHECK_EQ_INT((int)moq_session_state(c),
+                                  (int)MOQ_SESS_ESTABLISHED);
+            MOQ_TEST_CHECK_EQ_INT((int)ev.kind, (int)MOQ_EVENT_OBJECT_RECEIVED);
+            moq_object_received_event_t *o = &ev.u.object_received;
+            MOQ_TEST_CHECK(moq_subscription_eq(o->sub, sub));
+            MOQ_TEST_CHECK(o->datagram);
+            MOQ_TEST_CHECK_EQ_INT((int)o->status, (int)MOQ_OBJECT_NORMAL);
+            MOQ_TEST_CHECK_EQ_U64(o->group_id, 2);
+            MOQ_TEST_CHECK_EQ_U64(o->object_id, 1);
+            MOQ_TEST_CHECK(o->publisher_priority == 7);
+            MOQ_TEST_CHECK(o->payload == NULL);
+            MOQ_TEST_CHECK(o->properties != NULL &&
+                           moq_rcbuf_len(o->properties) == 2 &&
+                           memcmp(moq_rcbuf_data(o->properties), "\x04\x05", 2) == 0);
+        } else {
+            MOQ_TEST_CHECK_EQ_INT((int)moq_session_state(c),
+                                  (int)MOQ_SESS_CLOSED);
+            MOQ_TEST_CHECK_EQ_INT((int)ev.kind, (int)MOQ_EVENT_SESSION_CLOSED);
+            MOQ_TEST_CHECK_EQ_U64(ev.u.closed.code, 0x3);
+        }
+        moq_event_cleanup(&ev);
+
+        moq_session_destroy(c);
+        moq_session_destroy(sv);
+        MOQ_TEST_CHECK(as.balance == 0);
+    }
+
+    /* ============================================================== */
     /* 4. Large datagram encode (exceeds old 2048 stack cap)          */
     /* ============================================================== */
     {
