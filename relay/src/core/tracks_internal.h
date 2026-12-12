@@ -76,7 +76,8 @@ bool
 track_gen_current(const moqr_core_t *c, const r_track_t *t, uint64_t gen);
 
 uint32_t
-track_fanout_nodes(const moqr_core_t *c, moqr_ns_t ns, uint32_t *nodes);
+track_fanout_nodes(const moqr_core_t *c, moqr_ns_t ns, uint32_t excl_bslot,
+                   uint32_t excl_bgen, uint32_t *nodes);
 
 const r_src_t *
 track_open_pull_set(moqr_core_t *c, uint32_t tslot, const uint32_t *nodes,

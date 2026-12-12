@@ -1281,15 +1281,19 @@ moqr_core_limits_resolve(const moqr_core_relay_cfg_t *cfg,
     /* Atomicity invariant: every single *atomic* reservation must fit an
      * empty intent ring, so a binding that fully drains can always retry to
      * success. The reservations, by call:
-     *   subscribe               2 (ACCEPT + UPSTREAM_SUBSCRIBE on a WARM
-     *                           rejoin); a new track's SUBSCRIBEs: one per
-     *                           matching announce node, <= max_ns_nodes
+     *   subscribe               2; a new track's SUBSCRIBEs: one per
+     *                           matching announce node, <= max_ns_nodes; a
+     *                           WARM rejoin's ACCEPT and SUBSCRIBEs, capped
+     *                           at the whole ring
      *   upstream_ok / _error    <= max_subs    (parked-sub fan-out)
      *   announce / unannounce   <= max_ns_subs (one namespace's watchers)
      *   ns_subscribe            <= max_ns_nodes (matching announce nodes)
      *   binding_close           chunked: 1 per reject, <= max_ns_subs per
-     *                           announce (resumable). The ring need only
-     *                           hold the largest single unit. */
+     *                           announce, and a failover's SUBSCRIBEs
+     *                           (<= max_ns_nodes) or its terminals
+     *                           (<= max_subs), per track (resumable). The
+     *                           ring need only hold the largest single
+     *                           unit. */
     {
         uint64_t need = 2;
         if (out->max_subs > need) {

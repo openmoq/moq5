@@ -279,10 +279,10 @@ typedef struct moqr_core_relay_cfg {
      * one per source of its last set, kept until a new set opens or the
      * track is freed. Every track keeps one record available, so a track
      * always gets its first source; further sources -- the other matching
-     * publishers a SUBSCRIBE goes to, when the track opens or when they
-     * announce later -- take the rest while they last, and a publisher
-     * left out for want of one is counted as
-     * MOQR_REFUSE_SOURCES. 0 = default (4 x max_tracks); floored to
+     * publishers a SUBSCRIBE goes to, when the track opens, re-opens on a
+     * rejoin or a failover, or when they announce later -- take the rest
+     * while they last, and a publisher left out for want of one is counted
+     * as MOQR_REFUSE_SOURCES. 0 = default (4 x max_tracks); floored to
      * max_tracks. */
     uint32_t max_sources;               /* def 4 x max_tracks               */
 
@@ -362,8 +362,11 @@ MOQR_CORE_API moqr_result_t moqr_core_binding_open_with_options(
  * announcements (with NS_GONE fan-out), namespace subscriptions, pending
  * publishes, and every track source it gives. A track another live source
  * still feeds goes on with it. A track left with no live source fails its
- * accepted subscribers over to the longest other announce (one fresh
- * UPSTREAM_SUBSCRIBE) or, with none, ends them (SUB_DONE), never leaving
+ * accepted subscribers over to every other matching publisher (one fresh
+ * UPSTREAM_SUBSCRIBE each, the longest leading, while the source records
+ * last; one in cluster mode, along the selected route, and in a core of
+ * several shards or with a mirrored announce, to the longest) or, with
+ * none, ends them (SUB_DONE), never leaving
  * them without a source; otherwise it becomes WARM and keeps serving
  * retained content. Queues no intents targeting the closed binding. */
 MOQR_CORE_API moqr_result_t moqr_core_binding_close(moqr_core_t *core, moqr_binding_t b,
@@ -1016,8 +1019,12 @@ MOQR_CORE_API void moqr_subscribe_req_init_sized(moqr_subscribe_req_t *req,
  * Get-or-create + coalescing (REGISTRY semantics):
  *  - Track ACTIVE/WARM: ACCEPT_SUB intent immediately (largest from track
  *    state); retained content serves at once; WARM re-issues
- *    UPSTREAM_SUBSCRIBE to the longest-prefix announced publisher (in
- *    cluster mode, along the selected route).
+ *    UPSTREAM_SUBSCRIBE to every matching publisher, as for a new track
+ *    below (one, along the selected route, in cluster mode), reserved with
+ *    the ACCEPT_SUB: a publisher past what one ring holds beside it is
+ *    counted as MOQR_REFUSE_SOURCES. MOQR_ERR_WOULD_BLOCK with no change
+ *    while the ring cannot take the ACCEPT_SUB and the SUBSCRIBEs (an empty
+ *    ring can).
  *  - No track: every session whose announced namespace is a prefix of the
  *    track's is a matching publisher (draft-16 §8.5, draft-18 §9.5: relays
  *    send SUBSCRIBE to all of them) → track PENDING_UPSTREAM, one
@@ -1926,9 +1933,10 @@ typedef uint32_t moqr_refuse_reason_t;
 #define MOQR_REFUSE_NAME_BYTES 5u
 #define MOQR_REFUSE_FETCHES    6u
 /* A matching publisher a SUBSCRIBE was not sent to: the source records
- * (max_sources) could take no further source for the track, or, for a late
- * announce, the track already holds max_ns_nodes live sources. The
- * subscription itself goes ahead with the sources it has. */
+ * (max_sources) could take no further source for the track; for a late
+ * announce, the track already holds max_ns_nodes live sources; or, on a
+ * WARM rejoin, the publisher is past what one intent ring holds beside its
+ * ACCEPT_SUB. The subscription itself goes ahead with the sources it has. */
 #define MOQR_REFUSE_SOURCES    7u
 #define MOQR_REFUSE__COUNT     8u
 

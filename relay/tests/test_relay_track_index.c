@@ -430,12 +430,11 @@ test_index_lifecycle(void)
     CHECK_INDEX(c, seen);   /* k2 range-retired; k1 still indexed */
     (void)moqr_core_poll_intents(c, its, 16);
 
-    /* Straggler setup: retire k1 (arms the linger), tick the track WARM,
+    /* Rejoin setup: retire k1 (arms the linger), tick the track WARM,
      * then warm-rejoin k4 — an ACTIVE subscriber on a PENDING track (the
      * rejoin re-enters PENDING; no ingest follows, so it stays there).
-     * force_withdraw terminals only PARKED subs on PENDING tracks, so k4
-     * is the straggler the pool-gen bump orphans — track_free_slot's
-     * clearing walk is what must sever its links. */
+     * force_withdraw ends it with TRACK_ENDED as it frees the track, so no
+     * subscriber is left linked to the freed slot. */
     MOQ_TEST_CHECK(moqr_core_unsubscribe(c, k1, 25) == MOQR_OK);
     CHECK_INDEX(c, seen);
     MOQ_TEST_CHECK(moqr_core_tick(c, 2025) == MOQR_OK);   /* past linger */
@@ -455,10 +454,14 @@ test_index_lifecycle(void)
     CHECK_INDEX(c, seen);
     MOQ_TEST_CHECK((c->tracks[dead_tslot].gen & 1u) == 0);
     MOQ_TEST_CHECK(c->tracks[dead_tslot].subs_head == R_SUB_NIL);
-    MOQ_TEST_CHECK((c->subs[orphan_slot].gen & 1u) != 0);   /* orphaned, live */
-    MOQ_TEST_CHECK(c->subs[orphan_slot].track_next == R_SUB_NIL &&
-                   c->subs[orphan_slot].track_prev == R_SUB_NIL);
-    (void)moqr_core_poll_intents(c, its, 16);
+    MOQ_TEST_CHECK((c->subs[orphan_slot].gen & 1u) == 0);   /* retired */
+    n = moqr_core_poll_intents(c, its, 16);
+    bool k4_done = false;
+    for (size_t i = 0; i < n; i++) {
+        k4_done = k4_done || (its[i].kind == MOQR_INTENT_SUB_DONE &&
+                              its[i].cookie == 7);
+    }
+    MOQ_TEST_CHECK(k4_done);
     {
         moqr_revoked_grant_t rg[8];
         size_t g = moqr_core_peek_revoked_grants(c, rg, 8);
@@ -485,13 +488,13 @@ test_index_lifecycle(void)
     MOQ_TEST_CHECK(moqr_sub_is_valid(k3));
     CHECK_INDEX(c, seen);
 
-    /* The replacement track reuses the dead slot; retiring the orphan now
-     * must not touch the replacement's list (its generation differs). */
+    /* The replacement track reuses the dead slot; the retired k4's stale
+     * handle touches nothing of it. */
     uint32_t t2slot = 0;
     MOQ_TEST_CHECK(track_resolve(c, t2, &t2slot) != NULL);
     MOQ_TEST_CHECK_EQ_U64(t2slot, dead_tslot);
     uint32_t t2_members = track_sub_count(c, t2slot);
-    MOQ_TEST_CHECK(moqr_core_unsubscribe(c, k4, 2040) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_unsubscribe(c, k4, 2040) == MOQR_ERR_STALE_HANDLE);
     CHECK_INDEX(c, seen);
     MOQ_TEST_CHECK_EQ_U64(track_sub_count(c, t2slot), t2_members);
 

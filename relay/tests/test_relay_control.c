@@ -5696,8 +5696,9 @@ test_source_failover(void)
                                             CTRL_NOW) == MOQR_OK);
     MOQ_TEST_CHECK_EQ_SIZE(drain(c, its, 16), (size_t)0);
 
-    /* A's binding dies: exactly one fresh upstream SUBSCRIBE to B, no
-     * downstream terminal, no duplicate acceptance. */
+    /* A's binding dies: one fresh upstream SUBSCRIBE per remaining
+     * matching publisher -- here B alone -- no downstream terminal, no
+     * duplicate acceptance. */
     MOQ_TEST_CHECK(moqr_core_binding_close(c, pubA, CTRL_NOW) == MOQR_OK);
     n = drain(c, its, 16);
     MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)1);
@@ -5758,12 +5759,19 @@ test_source_failover_backpressure(void)
     cfg.log_budget.max_groups = 4;
     cfg.log_budget.max_bytes = 1 << 20;
     cfg.linger_us = 1000;
-    cfg.max_intents = 4; /* post atomicity clamp floor: keep tiny */
+    cfg.max_subs = 2;
+    cfg.max_tracks = 2;
+    cfg.max_ns_subs = 1;
+    cfg.max_ns_nodes = 4;
+    cfg.max_intents = 2; /* the clamp raises it to max_ns_nodes == 4 */
     moqr_core_t *c = NULL;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
     if (c == NULL) {
         return failures + 1;
     }
+    moqr_core_limits_t lim;
+    moqr_core_get_limits(c, &lim);
+    MOQ_TEST_CHECK_EQ_U64(lim.max_intents, 4);
 
     moqr_binding_t pubA, pubB, s1;
     MOQ_TEST_CHECK(moqr_core_binding_open(c, 100, &pubA) == MOQR_OK);
@@ -5784,7 +5792,8 @@ test_source_failover_backpressure(void)
     size_t n = drain(c, its, 8);
     MOQ_TEST_CHECK_EQ_SIZE(n, (size_t)1);
     moqr_track_t track = its[0].track;
-    MOQ_TEST_CHECK(moqr_core_upstream_ok(c, track, its[0].track_gen, 7,
+    uint64_t gen_a = its[0].track_gen;
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(c, track, gen_a, 7,
                                          false, 0, 0) == MOQR_OK);
     (void)drain(c, its, 8);
     MOQ_TEST_CHECK(moqr_core_unannounce(c, pubA, NS2(nsb, "demo", "cam")) ==
@@ -5801,39 +5810,34 @@ test_source_failover_backpressure(void)
                                             CTRL_NOW) == MOQR_OK);
     (void)drain(c, its, 8);
 
-    /* FILL the intent ring so the failover's reservation must fail */
-    moq_bytes_t nsb2[2];
-    for (int i = 0; i < 4; i++) {
-        moq_bytes_t part = { (const uint8_t *)"x", 1 };
-        moqr_ns_t xns = { .parts = &part, .count = 1 };
-        (void)xns; (void)nsb2;
-        /* one announce+unannounce pair produces no intents without
-         * watchers; fill with subscribes instead: each new-track subscribe
-         * pushes one UPSTREAM_SUBSCRIBE */
-        char nm[8];
-        snprintf(nm, sizeof(nm), "f%d", i);
+    /* FILL the intent ring so the failover's reservation must fail: three
+     * subscribes refused at once, then a watcher's NS_FOUND for B's
+     * announce. */
+    moq_bytes_t q[1] = { { (const uint8_t *)"q", 1 } };
+    for (int i = 0; i < 3; i++) {
         moqr_subscribe_req_t rq2;
         moqr_subscribe_req_init(&rq2);
-        rq2.ns = NS2(nsb2, "demo", "cam");
-        rq2.name = (moq_bytes_t){ (const uint8_t *)nm, strlen(nm) };
-        rq2.filter.type = MOQR_FILTER_ABSOLUTE_START;
+        rq2.ns = (moqr_ns_t){ .parts = q, .count = 1 };
+        rq2.name = (moq_bytes_t){ (const uint8_t *)"none", 4 };
         rq2.cookie = 100 + (uint64_t)i;
         moqr_sub_t sx;
-        if (moqr_core_subscribe(c, s1, &rq2, &sx) != MOQR_OK) {
-            break;
-        }
+        MOQ_TEST_CHECK(moqr_core_subscribe(c, s1, &rq2, &sx) == MOQR_OK);
     }
+    moq_bytes_t demo[1] = { { (const uint8_t *)"demo", 4 } };
+    MOQ_TEST_CHECK(moqr_core_ns_subscribe(c, s1, (moqr_ns_t){ .parts = demo,
+                                                              .count = 1 },
+                                          900) == MOQR_OK);
     /* the close must make NO track mutation and report WOULD_BLOCK */
     moqr_result_t rc = moqr_core_binding_close(c, pubA, CTRL_NOW);
-    if (rc == MOQR_ERR_WOULD_BLOCK) {
-        /* zero-mutation until retry: drain, then the retry completes with
-         * the identical retarget outcome — no idle nudge involved */
+    MOQ_TEST_CHECK(rc == MOQR_ERR_WOULD_BLOCK);
+    MOQ_TEST_CHECK(moqr_core_internal_source_live(c, track, gen_a));
+    /* zero-mutation until retry: drain, then the retry completes with the
+     * identical retarget outcome — no idle nudge involved */
+    (void)drain(c, its, 8);
+    rc = moqr_core_binding_close(c, pubA, CTRL_NOW);
+    while (rc == MOQR_ERR_WOULD_BLOCK) {
         (void)drain(c, its, 8);
         rc = moqr_core_binding_close(c, pubA, CTRL_NOW);
-        while (rc == MOQR_ERR_WOULD_BLOCK) {
-            (void)drain(c, its, 8);
-            rc = moqr_core_binding_close(c, pubA, CTRL_NOW);
-        }
     }
     MOQ_TEST_CHECK(rc == MOQR_OK);
     bool retarget_seen = false;

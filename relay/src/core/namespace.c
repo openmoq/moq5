@@ -229,7 +229,7 @@ track_pull_nodes(moqr_core_t *c, moqr_ns_t ns, uint32_t requester,
         nodes[0] = cluster_select_node(c, ns, requester, requester_gen);
         return nodes[0] != UINT32_MAX ? 1u : 0u;
     }
-    return track_fanout_nodes(c, ns, nodes);
+    return track_fanout_nodes(c, ns, UINT32_MAX, UINT32_MAX, nodes);
 }
 
 
@@ -1401,16 +1401,11 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
             (void)track_src_drop(c, t, mine);
             continue;
         }
+        /* One terminal per subscriber: a parked one is refused, an accepted
+         * one -- on an ACTIVE track, or on a PENDING one after a WARM rejoin
+         * or a failover -- ends with TRACK_ENDED. */
         uint32_t unit = 0;
-        if (t->state == R_TRACK_PENDING) {
-            for (uint32_t si = 0; si < c->max_subs; si++) {
-                r_sub_t *s = &c->subs[si];
-                if ((s->gen & 1u) != 0 && s->track == ti &&
-                    s->track_gen_slot == t->gen && s->state == R_SUB_PARKED) {
-                    unit++;
-                }
-            }
-        } else if (t->state == R_TRACK_ACTIVE) {
+        if (t->state == R_TRACK_PENDING || t->state == R_TRACK_ACTIVE) {
             unit += track_sub_count(c, ti);
         }
         uint32_t releases = 0;
@@ -1431,32 +1426,26 @@ moqr_core_force_withdraw(moqr_core_t *c, moqr_ns_t ns, uint64_t request_error,
             return MOQR_ERR_WOULD_BLOCK;   /* partial; drain and retry */
         }
         uint32_t tgen = t->gen;
-        if (t->state == R_TRACK_PENDING) {
+        if (t->state == R_TRACK_PENDING || t->state == R_TRACK_ACTIVE) {
             for (uint32_t si = 0; si < c->max_subs; si++) {
                 r_sub_t *s = &c->subs[si];
                 if ((s->gen & 1u) == 0 || s->track != ti ||
-                    s->track_gen_slot != tgen || s->state != R_SUB_PARKED) {
+                    s->track_gen_slot != tgen) {
                     continue;
                 }
-                moqr_intent_t *it = intent_push(c, MOQR_INTENT_REJECT_SUB);
-                it->binding_cookie = c->bindings[s->binding].cookie;
-                it->cookie = s->cookie;
-                it->error_code = request_error;
-                sub_retire(c, si, now_us);
-            }
-        } else if (t->state == R_TRACK_ACTIVE) {
-            for (uint32_t si = 0; si < c->max_subs; si++) {
-                r_sub_t *s = &c->subs[si];
-                if ((s->gen & 1u) == 0 || s->track != ti ||
-                    s->track_gen_slot != tgen || s->state != R_SUB_ACTIVE) {
-                    continue;
+                if (s->state == R_SUB_PARKED) {
+                    moqr_intent_t *it = intent_push(c, MOQR_INTENT_REJECT_SUB);
+                    it->binding_cookie = c->bindings[s->binding].cookie;
+                    it->cookie = s->cookie;
+                    it->error_code = request_error;
+                } else {
+                    moqr_intent_t *it = intent_push(c, MOQR_INTENT_SUB_DONE);
+                    it->binding_cookie = c->bindings[s->binding].cookie;
+                    it->cookie = s->cookie;
+                    it->sub = sub_handle(c, si);
+                    it->error_code = R_DONE_TRACK_ENDED;
+                    it->pd = core_local_done(MOQR_PD_TRACK_ENDED);
                 }
-                moqr_intent_t *it = intent_push(c, MOQR_INTENT_SUB_DONE);
-                it->binding_cookie = c->bindings[s->binding].cookie;
-                it->cookie = s->cookie;
-                it->sub = sub_handle(c, si);
-                it->error_code = R_DONE_TRACK_ENDED;
-                it->pd = core_local_done(MOQR_PD_TRACK_ENDED);
                 sub_retire(c, si, now_us);
             }
         }

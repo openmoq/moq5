@@ -393,6 +393,21 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
         it->error_code = R_ERR_DOES_NOT_EXIST;
         return MOQR_OK;
     }
+    /* A WARM rejoin re-opens the track's sources at every matching
+     * publisher, reserved with its ACCEPT_SUB (a whole ring at most). */
+    uint32_t warm_nodes[R_SRC_TRACK_MAX];
+    uint32_t warm_n = 0;
+    uint32_t warm_declined = 0;
+    if (t->state == R_TRACK_WARM) {
+        warm_n = track_pull_nodes(c, req->ns, bslot, b->gen, warm_nodes);
+        if (warm_n + 1u > c->max_intents) {
+            warm_declined = warm_n + 1u - c->max_intents;
+            warm_n = c->max_intents - 1u;
+        }
+        if (!intent_space(c, 1u + warm_n)) {
+            return MOQR_ERR_WOULD_BLOCK;
+        }
+    }
     uint32_t sslot = sub_slot_find(c);
     if (sslot == UINT32_MAX) {
         return r_refuse(c, MOQR_REFUSE_SUBS);
@@ -457,28 +472,17 @@ core_subscribe(moqr_core_t *c, moqr_binding_t bh,
     it->largest_group = t->largest_group;
     it->largest_object = t->largest_object;
 
-    if (t->state == R_TRACK_WARM) {
-        /* Re-establish upstream if a publisher is announced. */
-        uint32_t pub_node = (c->cluster_enabled ? cluster_select_node(c, req->ns, bslot, b->gen) : trie_longest_announce(c, req->ns));
-        if (pub_node != UINT32_MAX) {
-            t->state = R_TRACK_PENDING;
-            const r_src_t *src = track_src_open(
-                c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
-                c->nodes[pub_node].ann_binding_gen, pub_node);
+    if (t->state == R_TRACK_WARM && warm_n != 0) {
+        /* Re-establish upstream at every matching publisher. */
+        t->state = R_TRACK_PENDING;
+        c->refusals[MOQR_REFUSE_SOURCES] += warm_declined;
+        const r_src_t *src = track_open_pull_set(c, tslot, warm_nodes, warm_n,
+                                                 1 /* warm rejoin */, bslot);
         cluster_pin_track(c, t);
         t->cluster_requester_hop = b->peer_hop_id;
         t->cluster_requester_correlation = b->correlation_id;
-            t->metadata_managed = t->metadata_managed ||
-                c->bindings[src->binding].metadata_managed;
-            moqr_intent_t *up = intent_push(c,
-                                            MOQR_INTENT_UPSTREAM_SUBSCRIBE);
-            up->binding_cookie = c->bindings[src->binding].cookie;
-            up->track = track_handle(c, tslot);
-            up->track_gen = t->track_gen;
-            intent_set_ns_from_key(up, &t->key);
-            r_trace(c, MOQR_TRACE_UPSTREAM_SUBSCRIBE, 1 /* warm rejoin */,
-                    tslot, t->track_gen, bslot, 0);
-        }
+        t->metadata_managed = t->metadata_managed ||
+            c->bindings[src->binding].metadata_managed;
     }
     *out = sub_handle(c, sslot);
     return MOQR_OK;

@@ -322,38 +322,11 @@ sub_retire(moqr_core_t *c, uint32_t slot, uint64_t now_us)
 
 
 
-/* Longest live announce for `ns` NOT owned by the excluded binding
- * generation (the one whose loss is being handled); UINT32_MAX if none. */
-static uint32_t
-trie_longest_announce_excluding(const moqr_core_t *c, moqr_ns_t ns,
-                                uint32_t excl_bslot, uint32_t excl_bgen)
-{
-    uint32_t best = UINT32_MAX;
-    uint32_t node = 0;
-    if (c->nodes[0].has_announce &&
-        !(c->nodes[0].ann_binding == excl_bslot &&
-          c->nodes[0].ann_binding_gen == excl_bgen)) {
-        best = 0;
-    }
-    for (size_t i = 0; i < ns.count; i++) {
-        node = trie_find_child(c, node, ns.parts[i]);
-        if (node == UINT32_MAX) {
-            break;
-        }
-        if (c->nodes[node].has_announce &&
-            !(c->nodes[node].ann_binding == excl_bslot &&
-              c->nodes[node].ann_binding_gen == excl_bgen)) {
-            best = node;
-        }
-    }
-    return best;
-}
-
-
 /* The SOURCE of an ACTIVE track with live downstream subscribers just died
  * by transport terminal. Handle the standing demand VISIBLY and
- * deterministically: retarget the track to the longest live alternate
- * announce (one fresh upstream SUBSCRIBE; established subscribers stay
+ * deterministically: retarget the track to every remaining matching
+ * publisher (one fresh upstream SUBSCRIBE each, the longest leading; in
+ * cluster mode the one selected route; established subscribers stay
  * active and resolve silently — upstream acceptance touches only PARKED
  * subs — with retained delivery state untouched, and the generation bump
  * refusing any stale resolution from the dead source), or — with no
@@ -361,8 +334,9 @@ trie_longest_announce_excluding(const moqr_core_t *c, moqr_ns_t ns,
  * source end would. Silently leaving an established subscription alive
  * with no source is forbidden.
  *
- * Reserve-before-mutate: one intent for the retarget, or one per live sub
- * for the terminal fan-out; MOQR_ERR_WOULD_BLOCK leaves the track
+ * Reserve-before-mutate: one intent per remaining publisher for the
+ * retarget, or one per live sub for the terminal fan-out;
+ * MOQR_ERR_WOULD_BLOCK leaves the track
  * untouched (the resumable binding-close re-finds it by its unchanged
  * upstream identity). *retargeted reports which arm ran. */
 moqr_result_t
@@ -381,12 +355,20 @@ track_source_failover(moqr_core_t *c, uint32_t tslot, uint32_t excl_bslot,
     }
     ns.count = count < 32 ? count : 32;
 
-    uint32_t pub_node = c->cluster_enabled
-        ? cluster_failover_node(c, ns, t, excl_bslot, excl_bgen, excluded_lifetime)
-        : trie_longest_announce_excluding(c, ns, excl_bslot, excl_bgen);
+    /* Every remaining matching publisher (one, along the cluster's route,
+     * in cluster mode), the closing session left out. */
+    uint32_t nodes[R_SRC_TRACK_MAX];
+    uint32_t n_nodes = 0;
+    if (c->cluster_enabled) {
+        nodes[0] = cluster_failover_node(c, ns, t, excl_bslot, excl_bgen,
+                                         excluded_lifetime);
+        n_nodes = nodes[0] != UINT32_MAX ? 1u : 0u;
+    } else {
+        n_nodes = track_fanout_nodes(c, ns, excl_bslot, excl_bgen, nodes);
+    }
 
-    if (pub_node != UINT32_MAX) {
-        if (!intent_space(c, 1)) {
+    if (n_nodes != 0) {
+        if (!intent_space(c, n_nodes)) {
             return MOQR_ERR_WOULD_BLOCK;
         }
         if (c->cluster_enabled) {
@@ -418,19 +400,11 @@ track_source_failover(moqr_core_t *c, uint32_t tslot, uint32_t excl_bslot,
             }
         }
         t->state = R_TRACK_PENDING;
-        const r_src_t *src = track_src_open(
-            c, t, R_TRACK_SOURCE_PULL, c->nodes[pub_node].ann_binding,
-            c->nodes[pub_node].ann_binding_gen, pub_node);
+        const r_src_t *src = track_open_pull_set(c, tslot, nodes, n_nodes,
+                                                 2 /* failover */, UINT32_MAX);
         cluster_pin_track(c, t);
-        moqr_intent_t *up = intent_push(c, MOQR_INTENT_UPSTREAM_SUBSCRIBE);
         t->metadata_managed = t->metadata_managed ||
             c->bindings[src->binding].metadata_managed;
-        up->binding_cookie = c->bindings[src->binding].cookie;
-        up->track = track_handle(c, tslot);
-        up->track_gen = t->track_gen;
-        intent_set_ns_from_key(up, &t->key);
-        r_trace(c, MOQR_TRACE_UPSTREAM_SUBSCRIBE, 2 /* failover */, tslot,
-                t->track_gen, src->binding, 0);
         *retargeted = true;
         return MOQR_OK;
     }
@@ -494,7 +468,9 @@ moqr_core_binding_close(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us)
      * can exceed the intent ring, so close makes bounded progress each call
      * and returns WOULD_BLOCK with a partial result; the caller drains and
      * retries. Each unit reserved here fits an empty ring under the create
-     * clamp (rejects: 1 each; one announce's fan-out: <= max_ns_subs).
+     * clamp (rejects: 1 each; one announce's fan-out: <= max_ns_subs; one
+     * track's failover: <= max_ns_nodes SUBSCRIBEs or <= max_subs
+     * terminals).
      * Retries re-scan and skip already-processed items (retired subs,
      * cleared announces), so no per-binding cursor state is needed. */
 

@@ -554,10 +554,12 @@ track_gen_current(const moqr_core_t *c, const r_track_t *t, uint64_t gen)
  * draft-22 §7.6: "Relays MUST send SUBSCRIBE messages to all matching
  * publishers"). A sharded core, or a namespace a mirrored announce of
  * another shard matches, keeps the single longest choice: a remote feed
- * shares no record opener with local sources. Writes at most
- * R_SRC_TRACK_MAX and returns the count. */
+ * shares no record opener with local sources. The session `excl_bslot`
+ * (generation `excl_bgen`; UINT32_MAX for none) is left out, as for a
+ * failover from it. Writes at most R_SRC_TRACK_MAX and returns the count. */
 uint32_t
-track_fanout_nodes(const moqr_core_t *c, moqr_ns_t ns, uint32_t *nodes)
+track_fanout_nodes(const moqr_core_t *c, moqr_ns_t ns, uint32_t excl_bslot,
+                   uint32_t excl_bgen, uint32_t *nodes)
 {
     uint32_t path[R_SRC_TRACK_MAX];
     uint32_t n = 0;
@@ -565,7 +567,9 @@ track_fanout_nodes(const moqr_core_t *c, moqr_ns_t ns, uint32_t *nodes)
     uint32_t node = 0;
     for (size_t i = 0; ; i++) {
         const r_trie_node_t *nd = &c->nodes[node];
-        if (nd->has_announce && n < R_SRC_TRACK_MAX) {
+        if (nd->has_announce && n < R_SRC_TRACK_MAX &&
+            !(nd->ann_binding == excl_bslot &&
+              nd->ann_binding_gen == excl_bgen)) {
             path[n++] = node;
             single = single ||
                      c->bindings[nd->ann_binding].cookie >= MOQR_SHARD_COOKIE_BASE;
