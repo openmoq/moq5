@@ -11,6 +11,7 @@
 #include <moq/sim.h>
 #include "test_support.h"
 #include "../../core/src/session/session_internal.h"
+#include "../../core/src/session/request_stream_internal.h"
 
 /* -- Codec round-trips and malformed rejection --------------------- */
 
@@ -807,6 +808,84 @@ int main(void)
             MOQ_TEST_CHECK_EQ_INT(
                 (int)moq_session_cancel_namespace(s, handles[i], &cc, 1),
                 (int)MOQ_OK);
+        moq_session_destroy(s);
+    }
+
+    /* == A Track Namespace above 4,096 bytes closes the session ======== *
+     * §2.4.1: "If an endpoint receives a Track Namespace or a Full Track
+     * Name exceeding 4,096 bytes, it MUST close the session with a
+     * PROTOCOL_VIOLATION." The session's request decode refuses one (two
+     * fields of 2048 + 2049 bytes) and accepts the bound (2048 + 2048); the
+     * request engine closes with 0x3 on any refused request body. */
+    {
+        moq_session_t *s = make_session(MOQ_PERSPECTIVE_SERVER);
+        MOQ_TEST_CHECK(s != NULL);
+        static uint8_t field[2049];
+        memset(field, 'n', sizeof(field));
+        static uint8_t msg[4200];
+        size_t msg_len[2] = { 0, 0 };
+        const moq_request_codec_t *c = s->profile->request_codec;
+        for (int row = 0; row < 2; row++) {
+            bool over = row == 1;
+            const size_t lens[2] = { 2048, over ? 2049u : 2048u };
+            moq_buf_writer_t w;
+            moq_buf_writer_init(&w, msg, sizeof(msg));
+            size_t len_off;
+            moq_buf_write_vi64(&w, MOQ_D18_PUBLISH_NAMESPACE);
+            moq_buf_reserve_uint16(&w, &len_off);
+            size_t start = moq_buf_writer_offset(&w);
+            moq_buf_write_vi64(&w, 0);                   /* request id */
+            moq_buf_write_vi64(&w, 2);                   /* two fields */
+            for (size_t i = 0; i < 2; i++) {
+                moq_buf_write_vi64(&w, lens[i]);
+                moq_buf_write_raw(&w, field, lens[i]);
+            }
+            moq_buf_write_vi64(&w, 0);                   /* no parameters */
+            moq_buf_patch_uint16(&w, len_off,
+                (uint16_t)(moq_buf_writer_offset(&w) - start));
+            msg_len[row] = moq_buf_writer_offset(&w);
+
+            moq_request_envelope_t env;
+            size_t consumed = 0;
+            MOQ_TEST_CHECK_EQ_INT((int)c->decode_envelope(msg, msg_len[row],
+                &env, &consumed), (int)MOQ_OK);
+            MOQ_TEST_CHECK_EQ_U64(env.msg_type, MOQ_D18_PUBLISH_NAMESPACE);
+            static moq_decoded_publish_namespace_t d;
+            moq_request_tokens_t tk;
+            uint64_t request_id = 0;
+            moq_result_t rc = c->decode_publish_namespace(env.payload,
+                env.payload_len, &d, &request_id, &tk);
+            if (over) {
+                MOQ_TEST_CHECK_EQ_INT((int)rc, (int)MOQ_ERR_PROTO);
+            } else {
+                MOQ_TEST_CHECK_EQ_INT((int)rc, (int)MOQ_OK);
+                MOQ_TEST_CHECK(d.track_namespace.count == 2 &&
+                               d.track_namespace.parts[0].len == 2048 &&
+                               d.track_namespace.parts[1].len == 2048);
+            }
+        }
+
+        /* On the wire: the over-bound request closes the session with
+         * PROTOCOL_VIOLATION and never surfaces. (A request stream buffers
+         * at most 4,096 bytes, so this message is refused for its size before
+         * its body is decoded; the outcome is the same 0x3.) */
+        (void)moq_session_on_bidi_stream_bytes(s, moq_stream_ref_from_u64(1),
+            msg, msg_len[1], false, 1);
+        bool published = false, closed = false;
+        uint64_t code = 0;
+        moq_event_t ev;
+        for (int i = 0; i < 16 && moq_session_poll_events(s, &ev, 1) > 0; i++) {
+            if (ev.kind == MOQ_EVENT_NAMESPACE_PUBLISHED) published = true;
+            if (ev.kind == MOQ_EVENT_SESSION_CLOSED) {
+                closed = true;
+                code = ev.u.closed.code;
+            }
+            moq_event_cleanup(&ev);
+        }
+        MOQ_TEST_CHECK(!published);
+        MOQ_TEST_CHECK(closed);
+        MOQ_TEST_CHECK_EQ_U64(code, 0x3);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_session_state(s), (int)MOQ_SESS_CLOSED);
         moq_session_destroy(s);
     }
 

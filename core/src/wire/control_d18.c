@@ -78,21 +78,39 @@ static moq_result_t d18_read_span(moq_buf_reader_t *r, moq_bytes_t *out)
     return moq_buf_read_raw(r, (size_t)len, out);
 }
 
+/* Account one Track Namespace Field Length against its namespace (§2.4.1):
+ * every field is non-empty, and the fields together are at most 4,096 bytes
+ * (MOQ_D18_MAX_FULL_TRACK) -- a Track Namespace above that closes the session
+ * with a PROTOCOL_VIOLATION even before a Track Name is added. *total is the
+ * sum so far and never exceeds the bound. */
+static bool d18_namespace_field_ok(uint64_t len, uint64_t *total)
+{
+    if (len == 0 || len > MOQ_D18_MAX_FULL_TRACK - *total) return false;
+    *total += len;
+    return true;
+}
+
 static moq_result_t d18_write_namespace(moq_buf_writer_t *w,
                                         const moq_namespace_t *ns)
 {
     if (ns->count > 32) return MOQ_ERR_INVAL;   /* draft-18: 0..32 fields */
+    uint64_t total = 0;
+    for (size_t i = 0; i < ns->count; i++) {
+        if (!d18_namespace_field_ok(ns->parts[i].len, &total))
+            return MOQ_ERR_INVAL;
+    }
     moq_result_t rc = moq_buf_write_vi64(w, ns->count);
     if (rc < 0) return rc;
     for (size_t i = 0; i < ns->count; i++) {
-        if (ns->parts[i].len == 0)              /* fields must be non-empty */
-            return MOQ_ERR_INVAL;
         rc = d18_write_span(w, ns->parts[i]);
         if (rc < 0) return rc;
     }
     return MOQ_OK;
 }
 
+/* Read a Track Namespace. Each field's declared length is checked before its
+ * bytes are read, so an oversized namespace is a violation however much of
+ * it the payload holds. */
 static moq_result_t d18_read_namespace(moq_buf_reader_t *r, moq_bytes_t *parts,
                                        size_t max_parts, moq_namespace_t *out)
 {
@@ -101,10 +119,14 @@ static moq_result_t d18_read_namespace(moq_buf_reader_t *r, moq_bytes_t *parts,
     if (rc < 0) return rc;
     if (count > 32) return MOQ_ERR_PROTO;        /* draft-18: 0..32 fields */
     if (count > max_parts) return MOQ_ERR_BUFFER;
+    uint64_t total = 0;
     for (uint64_t i = 0; i < count; i++) {
-        rc = d18_read_span(r, &parts[i]);
+        uint64_t len = 0;
+        rc = moq_buf_read_vi64(r, &len);
         if (rc < 0) return rc;
-        if (parts[i].len == 0) return MOQ_ERR_PROTO;  /* fields non-empty */
+        if (!d18_namespace_field_ok(len, &total)) return MOQ_ERR_PROTO;
+        rc = moq_buf_read_raw(r, (size_t)len, &parts[i]);
+        if (rc < 0) return rc;
     }
     out->parts = parts;
     out->count = (size_t)count;
@@ -1342,7 +1364,12 @@ static moq_result_t d18_read_redirect(moq_buf_reader_t *r,
     if (rc < 0) return rc;
     rc = d18_read_namespace(r, parts, max_parts, &out->track_namespace);
     if (rc < 0) return rc;
-    return d18_read_span(r, &out->track_name);
+    rc = d18_read_span(r, &out->track_name);
+    if (rc < 0) return rc;
+    if (d18_full_track_len(&out->track_namespace, out->track_name) >
+        MOQ_D18_MAX_FULL_TRACK)
+        return MOQ_ERR_PROTO;
+    return MOQ_OK;
 }
 
 static moq_result_t d18_write_redirect(moq_buf_writer_t *w,
@@ -1352,6 +1379,9 @@ static moq_result_t d18_write_redirect(moq_buf_writer_t *w,
     if (rc < 0) return rc;
     rc = d18_write_namespace(w, &redirect->track_namespace);
     if (rc < 0) return rc;
+    if (d18_full_track_len(&redirect->track_namespace, redirect->track_name) >
+        MOQ_D18_MAX_FULL_TRACK)
+        return MOQ_ERR_INVAL;
     return d18_write_span(w, redirect->track_name);
 }
 
@@ -2008,10 +2038,11 @@ moq_result_t moq_d18_decode_msg_params(moq_buf_reader_t *r, uint64_t count,
             uint64_t nparts;
             if (moq_buf_read_vi64(r, &nparts) < 0) return MOQ_ERR_BUFFER;
             if (nparts > 32) return MOQ_ERR_PROTO;
+            uint64_t ns_total = 0;
             for (uint64_t pi = 0; pi < nparts; pi++) {
                 uint64_t plen;
                 if (moq_buf_read_vi64(r, &plen) < 0) return MOQ_ERR_BUFFER;
-                if (plen == 0) return MOQ_ERR_PROTO;
+                if (!d18_namespace_field_ok(plen, &ns_total)) return MOQ_ERR_PROTO;
                 if (plen > moq_buf_reader_remaining(r)) return MOQ_ERR_BUFFER;
                 r->pos += (size_t)plen;
             }

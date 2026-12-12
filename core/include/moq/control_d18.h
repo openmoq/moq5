@@ -53,7 +53,8 @@ MOQ_API moq_result_t moq_d18_encode_setup(moq_buf_writer_t *w);
 #define MOQ_D18_MAX_REASON 1024u
 
 /* Maximum Full Track Name length: sum of Track Namespace Field lengths plus
- * the Track Name length (draft-18 §2.4.1). */
+ * the Track Name length (draft-18 §2.4.1). A Track Namespace alone has the
+ * same bound; the decoders reject either above it with MOQ_ERR_PROTO. */
 #define MOQ_D18_MAX_FULL_TRACK 4096u
 
 /* Control-message type codes (draft-18 §10). */

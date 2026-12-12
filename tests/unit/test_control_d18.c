@@ -13,6 +13,57 @@
 #include "test_support.h"
 #include <string.h>
 
+/* Write a Track Namespace whose fields have the given lengths. */
+static void put_namespace(moq_buf_writer_t *w, const size_t *lens, size_t n)
+{
+    static uint8_t fill[MOQ_D18_MAX_FULL_TRACK + 1];
+    memset(fill, 'n', sizeof(fill));
+    moq_buf_write_vi64(w, n);
+    for (size_t i = 0; i < n; i++) {
+        moq_buf_write_vi64(w, lens[i]);
+        moq_buf_write_raw(w, fill, lens[i]);
+    }
+}
+
+/* A namespace-request payload: Request ID 1, the Track Namespace (Prefix),
+ * no parameters -- the body of PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE and
+ * SUBSCRIBE_TRACKS alike. */
+static size_t namespace_request(uint8_t *buf, size_t cap,
+                                const size_t *lens, size_t n)
+{
+    moq_buf_writer_t w;
+    moq_buf_writer_init(&w, buf, cap);
+    moq_buf_write_vi64(&w, 1);
+    put_namespace(&w, lens, n);
+    moq_buf_write_vi64(&w, 0);
+    return moq_buf_writer_offset(&w);
+}
+
+/* Decode a namespace-request payload as `type`; MOQ_OK also checks that
+ * every field came back. */
+static moq_result_t decode_namespace_request(uint64_t type, const uint8_t *pl,
+                                             size_t len, size_t n)
+{
+    moq_bytes_t parts[32];
+    moq_result_t rc;
+    const moq_namespace_t *ns;
+    moq_d18_publish_namespace_t pn;
+    moq_d18_subscribe_namespace_t sn;
+    moq_d18_subscribe_tracks_t st;
+    if (type == MOQ_D18_PUBLISH_NAMESPACE) {
+        rc = moq_d18_decode_publish_namespace(pl, len, parts, 32, &pn);
+        ns = &pn.track_namespace;
+    } else if (type == MOQ_D18_SUBSCRIBE_NAMESPACE) {
+        rc = moq_d18_decode_subscribe_namespace(pl, len, parts, 32, &sn);
+        ns = &sn.track_namespace_prefix;
+    } else {
+        rc = moq_d18_decode_subscribe_tracks(pl, len, parts, 32, &st);
+        ns = &st.track_namespace_prefix;
+    }
+    if (rc == MOQ_OK && ns->count != n) return MOQ_ERR_INTERNAL;
+    return rc;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -916,6 +967,131 @@ int main(void)
 
             #undef CHECK_HDR_ROLLBACK
         }
+    }
+
+    /* == Track Namespace above 4,096 bytes (§2.4.1) ==================== */
+    /* "If an endpoint receives a Track Namespace or a Full Track Name
+     * exceeding 4,096 bytes, it MUST close the session with a
+     * PROTOCOL_VIOLATION." The namespace is bounded on its own, in every
+     * message that carries one. */
+    {
+        static uint8_t pl[MOQ_D18_MAX_FULL_TRACK + 64];
+        const uint64_t types[] = { MOQ_D18_PUBLISH_NAMESPACE,
+                                   MOQ_D18_SUBSCRIBE_NAMESPACE,
+                                   MOQ_D18_SUBSCRIBE_TRACKS };
+        const size_t at_limit[] = { 2048, 2048 };
+        const size_t over_split[] = { 2048, 2049 };
+        const size_t over_one[] = { MOQ_D18_MAX_FULL_TRACK + 1 };
+        for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+            size_t n = namespace_request(pl, sizeof(pl), at_limit, 2);
+            MOQ_TEST_CHECK_EQ_INT((int)decode_namespace_request(types[t], pl, n, 2),
+                                  (int)MOQ_OK);
+            n = namespace_request(pl, sizeof(pl), over_split, 2);
+            MOQ_TEST_CHECK_EQ_INT((int)decode_namespace_request(types[t], pl, n, 2),
+                                  (int)MOQ_ERR_PROTO);
+            n = namespace_request(pl, sizeof(pl), over_one, 1);
+            MOQ_TEST_CHECK_EQ_INT((int)decode_namespace_request(types[t], pl, n, 1),
+                                  (int)MOQ_ERR_PROTO);
+            /* The declared length decides, not the bytes present: a field
+             * claiming more than the bound is a violation even truncated. */
+            n = namespace_request(pl, sizeof(pl), over_one, 1);
+            MOQ_TEST_CHECK_EQ_INT((int)decode_namespace_request(types[t], pl, 8, 1),
+                                  (int)MOQ_ERR_PROTO);
+        }
+
+        /* NAMESPACE carries a suffix, bounded the same way. */
+        moq_bytes_t parts[32];
+        moq_namespace_t suffix;
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, pl, sizeof(pl));
+        put_namespace(&w, over_split, 2);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d18_decode_namespace_msg(pl,
+            moq_buf_writer_offset(&w), parts, 32, &suffix), (int)MOQ_ERR_PROTO);
+        moq_buf_writer_init(&w, pl, sizeof(pl));
+        put_namespace(&w, at_limit, 2);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d18_decode_namespace_msg(pl,
+            moq_buf_writer_offset(&w), parts, 32, &suffix), (int)MOQ_OK);
+    }
+
+    /* -- REDIRECT: the namespace and the Full Track Name are bounded --- */
+    {
+        static uint8_t pl[MOQ_D18_MAX_FULL_TRACK + 64];
+        static uint8_t name[128];
+        memset(name, 't', sizeof(name));
+        const size_t ns4000[] = { 4000 };
+        const size_t over_split[] = { 2048, 2049 };
+        struct { const size_t *lens; size_t n; size_t name_len; moq_result_t rc; }
+        rows[] = {
+            { ns4000, 1, 96, MOQ_OK },            /* Full Track Name 4096 */
+            { ns4000, 1, 97, MOQ_ERR_PROTO },     /* Full Track Name 4097 */
+            { over_split, 2, 0, MOQ_ERR_PROTO },  /* namespace 4097 */
+        };
+        for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+            moq_buf_writer_t w;
+            moq_buf_writer_init(&w, pl, sizeof(pl));
+            moq_buf_write_vi64(&w, 0);                  /* empty Connect URI */
+            put_namespace(&w, rows[i].lens, rows[i].n);
+            moq_buf_write_vi64(&w, rows[i].name_len);
+            moq_buf_write_raw(&w, name, rows[i].name_len);
+            moq_bytes_t parts[32];
+            moq_d18_redirect_t rd;
+            MOQ_TEST_CHECK_EQ_INT((int)moq_d18_decode_redirect(pl,
+                moq_buf_writer_offset(&w), parts, 32, &rd), (int)rows[i].rc);
+        }
+
+        /* The encoder refuses what the decoder rejects, writing nothing. */
+        static uint8_t field[4000];
+        memset(field, 'n', sizeof(field));
+        moq_bytes_t one[] = { { field, sizeof(field) } };
+        moq_d18_redirect_t rd = { .track_namespace = { one, 1 },
+                                  .track_name = { name, 97 } };
+        uint8_t out[MOQ_D18_MAX_FULL_TRACK + 64];
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, out, sizeof(out));
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d18_encode_redirect(&w, &rd),
+                              (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_writer_offset(&w), 0);
+        rd.track_name.len = 96;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d18_encode_redirect(&w, &rd), (int)MOQ_OK);
+    }
+
+    /* -- TRACK_NAMESPACE_PREFIX in REQUEST_UPDATE (§10.2.14) ----------- */
+    {
+        static uint8_t pl[MOQ_D18_MAX_FULL_TRACK + 64];
+        const size_t at_limit[] = { 2048, 2048 };
+        const size_t over_split[] = { 2048, 2049 };
+        const size_t *cases[] = { at_limit, over_split };
+        const moq_result_t want[] = { MOQ_OK, MOQ_ERR_PROTO };
+        for (size_t i = 0; i < 2; i++) {
+            moq_buf_writer_t w;
+            moq_buf_writer_init(&w, pl, sizeof(pl));
+            moq_buf_write_vi64(&w, 2);                        /* request id */
+            moq_buf_write_vi64(&w, 1);                        /* 1 parameter */
+            moq_buf_write_vi64(&w, MOQ_D18_PARAM_TRACK_NAMESPACE_PREFIX);
+            put_namespace(&w, cases[i], 2);
+            moq_d18_request_update_t ru;
+            MOQ_TEST_CHECK_EQ_INT((int)moq_d18_decode_request_update(pl,
+                moq_buf_writer_offset(&w), &ru), (int)want[i]);
+        }
+    }
+
+    /* -- The namespace encoder refuses a namespace above the bound ----- */
+    {
+        static uint8_t a[2048], b[2049];
+        memset(a, 'a', sizeof(a));
+        memset(b, 'b', sizeof(b));
+        moq_bytes_t over[] = { { a, sizeof(a) }, { b, sizeof(b) } };
+        moq_bytes_t at[] = { { a, sizeof(a) }, { a, sizeof(a) } };
+        static uint8_t out[MOQ_D18_MAX_FULL_TRACK + 64];
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, out, sizeof(out));
+        moq_namespace_t ns = { over, 2 };
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d18_encode_publish_namespace(&w, 1, &ns,
+            &(moq_d18_msg_params_t){0}), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_SIZE(moq_buf_writer_offset(&w), 0);
+        ns.parts = at;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_d18_encode_publish_namespace(&w, 1, &ns,
+            &(moq_d18_msg_params_t){0}), (int)MOQ_OK);
     }
 
     MOQ_TEST_PASS("control_d18");
