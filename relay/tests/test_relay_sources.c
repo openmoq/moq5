@@ -13,7 +13,8 @@
  * own generation; a refusal, a loss or an end acts on that source alone
  * while another keeps the track, and the last one's reaches the
  * subscribers; a release, a force-withdraw and a malformed track end every
- * source. Every core destroys leak-free.
+ * source. An upstream answered after its subscribers left lingers out.
+ * Every core destroys leak-free.
  */
 
 #include "relay_internal.h"
@@ -1121,6 +1122,50 @@ test_warm_rejoin_unanswered(void)
 }
 
 
+/* An upstream that answers OK after its last subscriber left is released by
+ * the linger once the track is ACTIVE, not held with nobody reading it. */
+static int
+test_late_ok_lingers(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_core_t *c = mkcore(&a, 4, 16);
+    MOQ_TEST_CHECK(c != NULL);
+    moqr_binding_t pb, sb;
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &pb) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_binding_open(c, 9, &sb) == MOQR_OK);
+    moq_bytes_t nsb[3];
+    moqr_intent_t its[8];
+    MOQ_TEST_CHECK(moqr_core_announce(c, pb, NS(nsb, "l", NULL, NULL)) ==
+                   MOQR_OK);
+    moqr_subscribe_req_t rq;
+    moqr_subscribe_req_init(&rq);
+    rq.ns = NS(nsb, "l", NULL, NULL);
+    rq.name = B("t");
+    rq.cookie = 61;
+    moqr_sub_t sub;
+    MOQ_TEST_CHECK(moqr_core_subscribe(c, sb, &rq, &sub) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 1);
+    moqr_track_t th = its[0].track;
+    uint64_t g = its[0].track_gen;
+    MOQ_TEST_CHECK(moqr_core_unsubscribe(c, sub, 10) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(c, th, g, 5, false, 0, 0) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_tick(c, 10 + 999) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 0);
+    MOQ_TEST_CHECK(moqr_core_tick(c, 10 + 1000) == MOQR_OK);
+    memset(its, 0, sizeof(its));
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 8), 1);
+    MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_UPSTREAM_UNSUBSCRIBE &&
+                   its[0].binding_cookie == 1 && its[0].track_gen == g &&
+                   its[0].cookie == 5);
+    moqr_core_destroy(c);
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    MOQ_TEST_PASS("late_ok_lingers");
+    return failures;
+}
+
+
 int
 main(void)
 {
@@ -1141,6 +1186,7 @@ main(void)
     failures += test_binding_close_takes_all_its_sources();
     failures += test_loss_then_refusal_ends_subscriber();
     failures += test_warm_rejoin_unanswered();
+    failures += test_late_ok_lingers();
     if (failures != 0) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

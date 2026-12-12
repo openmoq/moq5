@@ -287,9 +287,12 @@ sub_retire(moqr_core_t *c, uint32_t slot, uint64_t now_us)
     uint32_t track_slot = s->track;
     if ((c->tracks[track_slot].gen & 1u) != 0 &&
         c->tracks[track_slot].gen == s->track_gen_slot) {
-        /* Last subscriber arms the linger deadline. */
+        /* Last subscriber arms the linger deadline -- on a PENDING track
+         * too, so an upstream that answers OK after everyone left is
+         * released by the tick once the track is ACTIVE. */
         if (track_sub_count(c, track_slot) == 1 /* this one */ &&
-            c->tracks[track_slot].state == R_TRACK_ACTIVE &&
+            (c->tracks[track_slot].state == R_TRACK_ACTIVE ||
+             c->tracks[track_slot].state == R_TRACK_PENDING) &&
             track_src_kind(c, &c->tracks[track_slot]) ==
                 R_TRACK_SOURCE_PULL) {
             c->tracks[track_slot].linger_deadline_us =
