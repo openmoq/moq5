@@ -1653,6 +1653,20 @@ if(MOQ_BUILD_TESTS)
         add_test(NAME media_sender_construct_arith
             COMMAND test_media_sender_construct_arith)
         set_tests_properties(media_sender_construct_arith PROPERTIES TIMEOUT 30)
+        # CMSF §3.4 group-start rule on every Object that opens a group,
+        # explicit or implicit: pre-ready writes on a sender without an
+        # endpoint; no network.
+        add_executable(test_media_sender_group_start
+            tests/test_media_sender_group_start.c
+            ${PROJECT_SOURCE_DIR}/tests/support/media_builders.c)
+        target_link_libraries(test_media_sender_group_start PRIVATE
+            moq-service-sender-test-internals)
+        target_include_directories(test_media_sender_group_start PRIVATE
+            ${PROJECT_SOURCE_DIR}/tests/unit ${PROJECT_SOURCE_DIR}/tests/support)
+        target_compile_options(test_media_sender_group_start PRIVATE
+            -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+        add_test(NAME media_sender_group_start COMMAND test_media_sender_group_start)
+        set_tests_properties(media_sender_group_start PROPERTIES TIMEOUT 30)
         # Terminal-endpoint mutator refusals and BLOCK_TIMEOUT deadline
         # boundaries on a bare endpoint; no network.
         add_executable(test_media_sender_terminal_boundary

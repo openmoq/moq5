@@ -1271,8 +1271,29 @@ static moq_rcbuf_t *mkbuf_bytes(const uint8_t *d, size_t n)
     return b;
 }
 
+/* Open a group on CMAF track `v` with a valid sync object (declared TYPE_1
+ * when `declare`), so the next object continues that open group. An object
+ * written while the track has no open group opens one itself, and is held to
+ * the group-start rules. */
+static bool open_cmaf_group(moq_media_sender_t *s, moq_media_track_t *v,
+                            uint32_t track_id, bool declare)
+{
+    uint8_t objbuf[256];
+    size_t objlen = build_cmaf_obj(objbuf, track_id, 0x02000000);
+    moq_rcbuf_t *b = mkbuf_bytes(objbuf, objlen);
+    moq_media_send_object_t o = mkobj(b, true, true, false);
+    o.has_sap_type = declare;
+    o.sap_type = MOQ_SAP_TYPE_1;
+    moq_result_t rc = moq_media_sender_write(s, v, &o);
+    MOQ_TEST_CHECK_EQ_INT((int)rc, (int)MOQ_OK);
+    if (rc != MOQ_OK) moq_rcbuf_decref(b);
+    return rc == MOQ_OK;
+}
+
 /* Create a pre-ready CMAF sender with a required header. A targeted init_tid
- * tests ID matching; otherwise use the object ID. Return the write result. */
+ * tests ID matching; otherwise use the object ID. Return the write result.
+ * With starts_group false the object continues a group a valid sync object
+ * opened first. */
 static moq_result_t try_cmaf_write(bool validate, bool targeted_init_id,
                                    uint32_t init_tid, uint32_t obj_tid,
                                    uint32_t obj_sflags, bool starts_group,
@@ -1308,6 +1329,10 @@ static moq_result_t try_cmaf_write(bool validate, bool targeted_init_id,
         return MOQ_ERR_INTERNAL;
     }
 
+    if (!starts_group && !open_cmaf_group(s, v, obj_tid, false)) {
+        moq_media_sender_destroy(s);
+        return MOQ_ERR_INTERNAL;
+    }
     moq_rcbuf_t *b;
     if (malformed) {
         b = mkbuf(16, 0xEE);   /* not a moof+mdat object */
@@ -1374,7 +1399,8 @@ static moq_result_t cmaf_write_default_cfg(bool set_passthrough, bool malformed)
 }
 
 /* Write one structurally-valid CMAF object with an app-declared SAP type
- * (CMSF §3.6.1) and return the write result. */
+ * (CMSF §3.6.1) and return the write result. With starts_group false the
+ * object continues a group a declared TYPE_1 sync object opened first. */
 static moq_result_t try_cmaf_write_sap(bool validate, bool starts_group,
                                        bool has_sap, moq_sap_type_t sap)
 {
@@ -1407,6 +1433,10 @@ static moq_result_t try_cmaf_write_sap(bool validate, bool starts_group,
         return MOQ_ERR_INTERNAL;
     }
 
+    if (!starts_group && !open_cmaf_group(s, v, 1, true)) {
+        moq_media_sender_destroy(s);
+        return MOQ_ERR_INTERNAL;
+    }
     uint8_t objbuf[256];
     size_t objlen = build_cmaf_obj(objbuf, 1, 0x02000000);  /* valid sync object */
     moq_rcbuf_t *b = mkbuf_bytes(objbuf, objlen);

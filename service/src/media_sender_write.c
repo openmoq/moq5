@@ -1273,6 +1273,14 @@ moq_result_t moq_media_sender_write(moq_media_sender_t *s,
         }
     }
 
+    /* Would this object open a new group? (Pure.) An object written while the
+     * track has no open group -- its first, the first after ends_group, or the
+     * first after a drop closed the group -- opens one just as an explicit
+     * starts_group does, so every group-start rule below applies to this
+     * decision, never to starts_group alone. The admission repeats it after a
+     * blocking wait and refuses the object if the answer changed meanwhile. */
+    bool opened = obj->starts_group || !track->group_open;
+
     /* CMAF validation (CMSF §3.3/§3.4), STRICT BY DEFAULT (cfg_init sets
      * validate_cmaf = true; set it false for explicit passthrough). When
      * the track has a parsed CMAF init, the object track_ID is matched against
@@ -1295,7 +1303,7 @@ moq_result_t moq_media_sender_write(moq_media_sender_t *s,
         }
         moq_cmaf_object_report_t rep;
         bool ok = (moq_cmaf_validate_object(initp, obj_bytes, &rep) == MOQ_OK);
-        if (ok && obj->starts_group) {
+        if (ok && opened) {
             if (obj->has_sap_type) {
                 /* §3.4: with a declared SAP type, a group MUST start with type
                  * 1 or 2 (the app declares the exact type; we never infer it). */
@@ -1342,8 +1350,7 @@ moq_result_t moq_media_sender_write(moq_media_sender_t *s,
         moq_mpeg2ts_object_report_t rep;
         moq_mpeg2ts_object_report_init(&rep);
         ok = moq_mpeg2ts_validate_object(&rules, pl, &rep, sizeof(rep)) == MOQ_OK;
-        if (ok && track->ts_random_access &&
-            (obj->starts_group || !track->group_open)) {
+        if (ok && track->ts_random_access && opened) {
             moq_mpeg2ts_inspect_cfg_t ip;
             moq_mpeg2ts_inspect_cfg_init(&ip);
             ip.packet_size = rec->packet_size;
@@ -1378,9 +1385,6 @@ moq_result_t moq_media_sender_write(moq_media_sender_t *s,
         pthread_mutex_unlock(&s->mu);
         return MOQ_ERR_INVAL;   /* no ownership taken */
     }
-
-    /* Would this object open a new group? (Pure.) */
-    bool opened = obj->starts_group || !track->group_open;
 
     /* CMSF §3.6.1 / §3.4: when this track generates a SAP timeline, every
      * group-start Object MUST declare a concrete SAP type of 1 or 2 (the value

@@ -1076,7 +1076,7 @@ pub struct moq_media_send_object {
     pub has_capture_time: bool,
     #[doc = " legacy wall-clock us since epoch"]
     pub capture_time_us: u64,
-    #[doc = " OPTIONAL app-declared CMAF SAP type for this object (CMSF §3.6.1). The\n exact SAP type 1/2/3 cannot be derived from CMAF sample flags alone\n (it needs codec-bitstream knowledge), so the encoder declares it here.\n When has_sap_type is true, sap_type MUST be a concrete value:\n MOQ_SAP_NONE (0, not a SAP) or MOQ_SAP_TYPE_1/2/3 -- MOQ_SAP_UNKNOWN is\n an internal sentinel and is rejected (MOQ_ERR_INVAL). With a declaration\n and validate_cmaf (strict by default), a group-start object is required to\n be SAP type 1 or 2 (§3.4). With no declaration, behavior is unchanged."]
+    #[doc = " OPTIONAL app-declared CMAF SAP type for this object (CMSF §3.6.1). The\n exact SAP type 1/2/3 cannot be derived from CMAF sample flags alone\n (it needs codec-bitstream knowledge), so the encoder declares it here.\n When has_sap_type is true, sap_type MUST be a concrete value:\n MOQ_SAP_NONE (0, not a SAP) or MOQ_SAP_TYPE_1/2/3 -- MOQ_SAP_UNKNOWN is\n an internal sentinel and is rejected (MOQ_ERR_INVAL). With a declaration\n and validate_cmaf (strict by default), a group-start object is required to\n be SAP type 1 or 2 (§3.4). With no declaration, behavior is unchanged.\n A group-start object is any object that opens a group: one with\n starts_group, and also one written while its track has no open group\n (the track's first object, the first after an ends_group, or the first\n after a drop policy closed the group)."]
     pub has_sap_type: bool,
     pub sap_type: moq_sap_type_t,
     pub metadata: *const moq_media_metadata_t,

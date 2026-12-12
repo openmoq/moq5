@@ -858,7 +858,11 @@ typedef struct moq_media_send_object {
      * MOQ_SAP_NONE (0, not a SAP) or MOQ_SAP_TYPE_1/2/3 -- MOQ_SAP_UNKNOWN is
      * an internal sentinel and is rejected (MOQ_ERR_INVAL). With a declaration
      * and validate_cmaf (strict by default), a group-start object is required to
-     * be SAP type 1 or 2 (§3.4). With no declaration, behavior is unchanged. */
+     * be SAP type 1 or 2 (§3.4). With no declaration, behavior is unchanged.
+     * A group-start object is any object that opens a group: one with
+     * starts_group, and also one written while its track has no open group
+     * (the track's first object, the first after an ends_group, or the first
+     * after a drop policy closed the group). */
     bool has_sap_type;
     moq_sap_type_t sap_type;
     /* Beyond the COMPLETE old extent, including short-enum/ARM padding.
