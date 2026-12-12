@@ -140,6 +140,9 @@ bool moqr_bind_debug_conn_bind_sg_track(const moqr_bind_t *b, uint32_t slot,
                                         uint64_t *track_gen, bool *ambiguous);
 uint32_t moqr_bind_debug_sg_park_count(const moqr_bind_t *b);
 
+/* Streamed copies being compared now: comparison owners in use. */
+uint32_t moqr_bind_debug_dup_owners_used(const moqr_bind_t *b);
+
 /* Owning-lane blocked-reason aggregate over LIVE (used && !closed) conns
  * only — a detached slot keeps its counters until reuse, so external
  * per-slot scanning could count a dead connection; this accessor excludes

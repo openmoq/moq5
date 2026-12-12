@@ -26,8 +26,9 @@
  * publisher's code; a force-withdraw or a malformed track whose unit
  * outgrows the ring ends its subscribers first and keeps an ordinary
  * sourced track until the retry; the leading source is the one no
- * established source precedes; and every source of a released set is idle
- * except one refused as the last. Every core destroys leak-free.
+ * established source precedes; every source of a released set is idle
+ * except one refused as the last; and the immediate end of a malformed
+ * track ends every source. Every core destroys leak-free.
  */
 
 #include "relay_internal.h"
@@ -2125,6 +2126,37 @@ test_refused_last_not_idle(void)
     return failures;
 }
 
+/* The immediate end of a malformed track for a full ring ends every source:
+ * the named one and the other live one alike, kept as the released set's
+ * provenance, with no intent queued -- the caller cancels the others -- and
+ * every subscriber marked for its terminal. */
+static int
+test_abort_ends_all_sources(void)
+{
+    int failures = 0;
+    two_t w;
+    failures += two_open(&w);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 70, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gs, 80, false, 0, 0) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_OK);   /* kept WARM */
+    drain_all(w.c);
+    MOQ_TEST_CHECK(moqr_core_internal_source_abort(
+        w.c, w.th, w.gs, pd_local(MOQR_PD_MALFORMED_TRACK)) == MOQR_OK);
+    moqr_intent_t its[8];
+    MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(w.c, its, 8), 0);
+    MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gl));
+    MOQ_TEST_CHECK(!moqr_core_internal_source_live(w.c, w.th, w.gs));
+    MOQ_TEST_CHECK(w.t->state == R_TRACK_WARM);
+    uint32_t d[4];
+    MOQ_TEST_CHECK_EQ_SIZE(list_depths(w.c, w.t, d, 4), 2);   /* provenance */
+    MOQ_TEST_CHECK(w.c->subs[w.sslot].src_done && w.c->subs[w.sslot].src_abort);
+    failures += two_close(&w);
+    MOQ_TEST_PASS("abort_ends_all_sources");
+    return failures;
+}
+
 int
 main(void)
 {
@@ -2162,6 +2194,7 @@ main(void)
     failures += test_source_idle_any_released();
     failures += test_close_after_refusal();
     failures += test_refused_last_not_idle();
+    failures += test_abort_ends_all_sources();
     if (failures != 0) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

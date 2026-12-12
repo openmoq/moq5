@@ -305,6 +305,17 @@ moqr_bind_debug_conn_bind_sg_track(const moqr_bind_t *b, uint32_t slot,
 
 
 uint32_t
+moqr_bind_debug_dup_owners_used(const moqr_bind_t *b)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; b != NULL && i < BIND_DUP_OWNERS; i++) {
+        n += b->dup_owners[i].used ? 1u : 0u;
+    }
+    return n;
+}
+
+
+uint32_t
 moqr_bind_debug_sg_park_count(const moqr_bind_t *b)
 {
     uint32_t n = 0;

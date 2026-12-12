@@ -266,6 +266,39 @@ bind_track_gen_current(moqr_bind_t *b, moqr_track_t track, uint64_t track_gen)
 }
 
 
+/* Cancel every upstream subscription the binding holds for `track` whose
+ * source the core no longer counts as live -- the sources a malformed
+ * track's abort ended without an UPSTREAM_UNSUBSCRIBE. A cancellation the
+ * session refuses for now stays owed and is retried every pump. */
+void
+bind_cancel_track_sources(moqr_bind_t *b, moqr_track_t track, uint64_t now_us)
+{
+    for (uint32_t c = 0; c < b->max_conns; c++) {
+        b_conn_t *cn = &b->conns[c];
+        if (!cn->used || cn->closed) {
+            continue;
+        }
+        for (uint32_t i = 0; i < b->n_usubs; i++) {
+            b_usub_t *us = &cn->usubs[i];
+            if (!us->used || us->cancel_owed ||
+                !moqr_track_eq(us->track, track) ||
+                moqr_core_internal_source_live(b->core, track, us->track_gen)) {
+                continue;
+            }
+            if (bind_cancel_settled(b, cn,
+                                    bind_cancel_upstream_sub(cn, us->ssub, now_us),
+                                    "malformed Track cancellation failed",
+                                    now_us)) {
+                usub_release(b, us);
+            } else {
+                us->cancel_owed = true;
+                cn->retry_pending |= B_RETRY_CANCEL;
+            }
+        }
+    }
+}
+
+
 /* A request terminal can arrive after a source was replaced while its
  * cancellation waited for output credit. The retained track handle alone
  * does not authorize effects on its new source. An intentionally idled
@@ -320,9 +353,10 @@ bind_ingest_refused(moqr_bind_t *b, b_conn_t *cn, moqr_track_t track,
     case MOQR_LOG_DUP_IDENTICAL:
     case MOQR_LOG_DUP_UNVERIFIED:
     case MOQR_LOG_DUP_UPDATE:
-        /* A copy the relay drops (§7.3: "SHOULD attempt to deduplicate"), or
-         * the permitted existing-to-missing update (§7.1 item 1), which the
-         * relay MAY ignore: it keeps what it retains. */
+        /* A copy the relay drops (§7.3: "SHOULD attempt to deduplicate"), the
+         * permitted existing-to-missing update (§7.1 item 1), which the relay
+         * MAY ignore, or an Object after its non-existence was recorded,
+         * which it SHOULD NOT cache or forward: it keeps what it retains. */
         b->ingest_duplicates++;
         return dup;
     case MOQR_LOG_DUP_PENDING:
@@ -400,6 +434,41 @@ bind_dup_owner_chunk(moqr_bind_t *b, b_conn_t *cn, b_dup_owner_t *o,
 }
 
 
+/* An owner whose copy's source can no longer deliver -- its subscription or
+ * publication released, its cancellation owed, or no longer a live source
+ * of the track -- is freed, so a source that stops part way through a copy
+ * never keeps one. Each pump. */
+void
+bind_dup_owners_sweep(moqr_bind_t *b)
+{
+    for (uint32_t i = 0; i < BIND_DUP_OWNERS; i++) {
+        b_dup_owner_t *o = &b->dup_owners[i];
+        if (!o->used) continue;
+        const b_conn_t *cn = &b->conns[o->conn];
+        bool live = false;
+        for (uint32_t k = 0; cn->used && !cn->closed && k < b->n_usubs; k++) {
+            const b_usub_t *us = &cn->usubs[k];
+            if (us->used && us->ssub._opaque == o->src) {
+                live = !us->cancel_owed &&
+                       moqr_core_internal_source_live(b->core, us->track,
+                                                      us->track_gen);
+            }
+        }
+        for (uint32_t k = 0; cn->used && !cn->closed && k < b->n_pubs; k++) {
+            const b_pub_t *bp = &cn->pubs[k];
+            if (bp->used && bp->pub_raw == o->src) {
+                live = !bp->cancel_owed &&
+                       moqr_core_internal_source_live(b->core, bp->track,
+                                                      bp->track_gen);
+            }
+        }
+        if (!live) {
+            o->used = false;
+        }
+    }
+}
+
+
 /* A connection or Track goes away: its copies' owners with it. */
 void
 bind_dup_owners_release(moqr_bind_t *b, const b_conn_t *cn)
@@ -467,6 +536,7 @@ usub_release(moqr_bind_t *b, b_usub_t *us)
     if (us->key != NULL) {
         b->alloc.free(us->key, us->key_len, b->alloc.ctx);
     }
+    moqr_bind_meta_release(b, &us->props);
     memset(us, 0, sizeof(*us));
 }
 

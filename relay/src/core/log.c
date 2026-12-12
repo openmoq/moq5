@@ -919,10 +919,16 @@ moqr_log_duplicate(const moqr_log_t *log, const moqr_log_append_desc_t *desc)
     /* §7.1 item 1: an object may go from existing to not existing. A status
      * at the object's own Location saying no object from it on exists (End
      * of Group, End of Track) is that update; the relay keeps what it has.
-     * Nothing goes the other way. */
-    if (rec->status == MOQR_OBJ_NORMAL &&
-        (desc->status == MOQR_OBJ_END_OF_GROUP ||
-         desc->status == MOQR_OBJ_END_OF_TRACK)) {
+     * The other way -- an Object arriving after its non-existence was
+     * recorded, as from another source -- is no protocol error and does not
+     * make the Track malformed; a caching relay SHOULD NOT cache or forward
+     * it (draft-16 §8.1, draft-18 §9.1, draft-22 §2.1 and §7.1). */
+    bool rec_gone = rec->status == MOQR_OBJ_END_OF_GROUP ||
+                    rec->status == MOQR_OBJ_END_OF_TRACK;
+    bool desc_gone = desc->status == MOQR_OBJ_END_OF_GROUP ||
+                     desc->status == MOQR_OBJ_END_OF_TRACK;
+    if ((rec->status == MOQR_OBJ_NORMAL && desc_gone) ||
+        (rec_gone && desc->status == MOQR_OBJ_NORMAL)) {
         return MOQR_LOG_DUP_UPDATE;
     }
     if (rec->status != desc->status) {

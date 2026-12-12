@@ -404,6 +404,9 @@ relay_dup_owner_policy(moq_version_t v, int mode)
     mrig_settle(&w);
     R_CHECK(&w.rig, w.s_ps.done_count == 0 && w.pub_ps.unsubscribed == 0);
     R_CHECK(&w.rig, w.s_ps.objects == 10);
+    moqr_bind_stats_t bs;
+    moqr_bind_get_stats(w.rig.bind, &bs);
+    R_CHECK(&w.rig, bs.ingest_uncompared == 1);   /* the ninth, counted */
     /* The eight end identical; their owners are free again. */
     for (int k = 0; k < 8; k++) {
         mrig_end_copy(&w, hs[k], body + 1);
@@ -411,6 +414,8 @@ relay_dup_owner_policy(moq_version_t v, int mode)
     }
     R_CHECK(&w.rig, w.s_ps.done_count == 0 && w.pub_ps.unsubscribed == 0);
     R_CHECK(&w.rig, w.s_ps.objects == 10);
+    moqr_bind_get_stats(w.rig.bind, &bs);
+    R_CHECK(&w.rig, bs.ingest_duplicates == 8 && bs.ingest_uncompared == 1);
     /* The retained Object the ignored copy targeted is intact: a new
      * subscriber's FETCH reads the original bytes. */
     moq_bytes_t nsp[2] = { B("live"), B("cam") };

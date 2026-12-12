@@ -1548,8 +1548,8 @@ moqr_core_internal_source_malformed(moqr_core_t *c, moqr_track_t th,
  * produced by that scan, so finishing queues no intent and cannot be refused
  * for intent room: the caller never has to keep a finished source alive to
  * retry. The source is released as by moqr_core_source_done (in either
- * ending); the immediate ending marks every subscriber whatever other source
- * remains. */
+ * ending); the immediate ending marks every subscriber and releases every
+ * other live source too. */
 static moqr_result_t
 source_end_by_scan(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
                    moqr_pd_desc_t status, bool abort)
@@ -1570,6 +1570,16 @@ source_end_by_scan(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
     if (!abort && track_src_other(c, t, src, true)) {
         (void)track_src_drop(c, t, src);
         return MOQR_OK;
+    }
+    if (abort) {
+        /* Every other live source ends with it, kept as the released set's
+         * provenance; with no intent queued here, the caller cancels their
+         * upstreams. */
+        for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+            if (&c->srcs[i] != src) {
+                c->srcs[i].state = R_SRC_RELEASED;
+            }
+        }
     }
     uint32_t tgen = c->tracks[tslot].gen;
     for (uint32_t i = 0; i < c->max_subs; i++) {
@@ -1602,12 +1612,6 @@ moqr_core_source_finish(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
 }
 
 
-/* The immediate end of a failed source when moqr_core_source_done cannot
- * queue its terminals: the subscriptions are marked so that each binding's
- * next delivery scan retires them before delivering anything else (or keeps
- * the binding marked until the ring has room), and the source is released
- * now, so no ACTIVE source is left without an owner to retry it. Queues no
- * intent; never WOULD_BLOCK. */
 /* One subscription cannot be served on its binding's draft (Object
  * Properties its destination cannot represent): it alone ends, with
  * `status`, by its binding's next delivery scan before anything else is
@@ -1639,6 +1643,12 @@ moqr_core_internal_sub_fail(moqr_core_t *c, moqr_sub_t sh, moqr_pd_desc_t status
 }
 
 
+/* The immediate end of a malformed track when its terminals cannot be
+ * queued: the subscriptions are marked so that each binding's next delivery
+ * scan retires them before delivering anything else (or keeps the binding
+ * marked until the ring has room), and the source is released now, with
+ * every other live source, so no ACTIVE source is left without an owner to
+ * retry it. Queues no intent; never WOULD_BLOCK. */
 moqr_result_t
 moqr_core_internal_source_abort(moqr_core_t *c, moqr_track_t th,
                                 uint64_t track_gen, moqr_pd_desc_t status)

@@ -1179,6 +1179,8 @@ moqr_bind_pump(moqr_bind_t *b, uint64_t now_us)
     }
     (void)moqr_core_tick(b->core, now_us);
     bind_meta_sweep(b);
+    bind_meta_follow_leaders(b);
+    bind_dup_owners_sweep(b);
     /* Announce grants the tick revoked on revalidation: the core already
      * cleared its routing state and fanned NS_GONE to watchers, but the
      * publisher-side namespace withdrawal is a session write only the binding

@@ -397,11 +397,21 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                  * source behind an established longer one is accepted
                  * without replacing them. */
                 moqr_result_t mrc = MOQR_OK;
+                moqr_bind_meta_ref_t input = bind_meta_input(
+                    cn, raw, gen, ev->u.subscribe_ok.track_properties);
+                moqr_bind_meta_ref_t kept;
+                memset(&kept, 0, sizeof(kept));
                 if (moqr_core_internal_source_leads(b->core, track, gen)) {
-                    moqr_bind_meta_ref_t input = bind_meta_input(
-                        cn, raw, gen, ev->u.subscribe_ok.track_properties);
                     mrc = moqr_bind_meta_replace(b, track, gen, &input, now_us,
                                                  NULL);
+                    if (mrc == MOQR_OK || mrc == MOQR_ERR_CAPACITY ||
+                        mrc == MOQR_ERR_NOMEM) {
+                        (void)moqr_bind_meta_latest(b, track, &kept);
+                    }
+                } else {
+                    /* Kept for when this source leads (UNAVAILABLE when the
+                     * copy cannot be made). */
+                    (void)bind_meta_copy(b, &input, &kept);
                 }
                 /* replace seals older intents and can detach a source. Byte
                  * exhaustion published UNAVAILABLE; this ACK may still make
@@ -412,8 +422,12 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                     !cn->usubs[i].used || cn->usubs[i].ssub._opaque != raw ||
                     !moqr_track_eq(cn->usubs[i].track, track) ||
                     cn->usubs[i].track_gen != gen) {
+                    moqr_bind_meta_release(b, &kept);
                     break;
                 }
+                moqr_bind_meta_release(b, &cn->usubs[i].props);
+                cn->usubs[i].props = kept;
+                cn->usubs[i].has_props = true;
                 moqr_result_t urc;
                 BIND_CALL_RETRY(urc, moqr_core_upstream_ok(
                     b->core, track, gen,
@@ -686,9 +700,12 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                                                    oc->pub, now_us);
                 if (dup == MOQR_LOG_DUP_PENDING) {
                     /* The copy is compared chunk by chunk from here on. */
-                    for (uint32_t i = 0; i < BIND_DUP_OWNERS; i++) {
+                    uint32_t i = 0;
+                    while (i < BIND_DUP_OWNERS && b->dup_owners[i].used) {
+                        i++;
+                    }
+                    if (i < BIND_DUP_OWNERS) {
                         b_dup_owner_t *o = &b->dup_owners[i];
-                        if (o->used) continue;
                         *o = (b_dup_owner_t){ .used = true,
                                               .conn = bind_conn_slot(b, cn),
                                               .src = src, .track = track,
@@ -696,7 +713,8 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                                               .subgroup = oc->subgroup_id,
                                               .object = oc->object_id };
                         bind_dup_owner_chunk(b, cn, o, oc, now_us);
-                        break;
+                    } else {
+                        b->ingest_uncompared++;   /* ignored, below */
                     }
                 }
                 break;   /* open failed: no record to abandon */
@@ -710,7 +728,6 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
             moqr_core_internal_open_by_other(b->core, track, oc->group_id,
                                              oc->subgroup_id, oc->object_id,
                                              bind_conn_slot(b, cn), src)) {
-            if (oc->end) b->ingest_duplicates++;
             break;
         }
         /* Payload slice (begin/continuation/end may each carry one). The log
@@ -898,6 +915,11 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                     lrc = moqr_core_internal_source_abort(
                         b->core, cn->pubs[i].track, cn->pubs[i].track_gen,
                         bind_local_pd(MOQR_PD_MALFORMED_TRACK));
+                    if (lrc == MOQR_OK) {
+                        /* The abort ended the track's other sources too
+                         * but could queue no cancel: cancel them here. */
+                        bind_cancel_track_sources(b, cn->pubs[i].track, now_us);
+                    }
                 }
             } else {
                 lrc = moqr_core_source_finish(

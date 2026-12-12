@@ -22,7 +22,34 @@
  *                leads;
  *   fetch        both accept and B sends a group: a standalone FETCH of it
  *                is served from the relay's cache, through B's source,
- *                which leads but is not the newest.
+ *                which leads but is not the newest;
+ *   differs_*    B's copy of a group is retained and A's differs in its
+ *                payload, its priority or its subgroup (draft-16 §8.1,
+ *                draft-18 §9.1, draft-22 §7.1): the subscriber ends with
+ *                MALFORMED_TRACK and both upstream subscriptions are
+ *                cancelled;
+ *   streamed_*   the same with the relay receiving Objects in chunks: an
+ *                identical copy is compared, dropped and counted; a copy
+ *                differing at its first byte makes the Track malformed then,
+ *                and the comparison of it, cut short, holds nothing after;
+ *   datagram     the same datagram from both is delivered once and
+ *                counted; a differing one makes the Track malformed;
+ *   reset        A completes a subgroup; B's copy of it is reset part way:
+ *                the subscriber's stream still ends with A's FIN;
+ *   end_of_track A sends a group; B, which sent none of it, ends the Track:
+ *                the subscriber receives B's END_OF_TRACK;
+ *   leader_ends  B leads with its properties; when B ends, A leads and a
+ *                later subscriber is answered with A's;
+ *   fetch_ok_leads  A leads and a Joining FETCH is forwarded to it; B then
+ *                leads, and A's FETCH_OK leaves B's properties the track's
+ *                (draft-16 and draft-18: draft-22 joins with a fill);
+ *   late_ok      B's SUBSCRIBE_OK arrives after the linger released its
+ *                source, while the cancellation toward B waits behind a
+ *                full queue: it changes nothing and is no session error;
+ *   late_object  A says Object {2, 0} does not exist (End of Group); B's
+ *                Object {2, 0} then arrives: not malformed (draft-22 §2.1),
+ *                and not cached or forwarded (draft-16 §8.1, draft-18 §9.1,
+ *                draft-22 §7.1).
  */
 
 #include "relay_session_binding_harness.h"
@@ -36,11 +63,26 @@ typedef enum src_row {
     SRC_FINISH,
     SRC_PROPS,
     SRC_FETCH,
+    SRC_DIFFERS_PAYLOAD,
+    SRC_DIFFERS_PRIORITY,
+    SRC_DIFFERS_SUBGROUP,
+    SRC_STREAMED_COPIES,
+    SRC_STREAMED_DIFFERS,
+    SRC_DATAGRAM,
+    SRC_RESET,
+    SRC_END_OF_TRACK,
+    SRC_LEADER_ENDS,
+    SRC_FETCH_OK_LEADS,
+    SRC_LATE_OK,
+    SRC_LATE_OBJECT,
     SRC_ROWS
 } src_row_t;
 
 static const char *const src_row_names[SRC_ROWS] = {
     "fanout", "refused", "both", "older", "copies", "finish", "props", "fetch",
+    "differs_payload", "differs_priority", "differs_subgroup", "streamed_copies",
+    "streamed_differs", "datagram", "reset", "end_of_track", "leader_ends",
+    "fetch_ok_leads", "late_ok", "late_object",
 };
 
 typedef struct src {
@@ -50,7 +92,37 @@ typedef struct src {
     conn_t *pa, *pb, *sub;
     peer_state_t pa_ps, pb_ps, s_ps;
     moq_subscription_t sh;
+    /* A answers FETCHes itself: its requests are kept here. */
+    bool pa_fetches;
+    int pa_fetch_n;
+    moq_fetch_t pa_fetch;
+    uint64_t pa_fetch_eg, pa_fetch_eo;
 } src_t;
+
+#define SRC_STREAMING  1u   /* the relay receives Objects in chunks       */
+#define SRC_LARGEST    2u   /* the subscription starts at Largest Object  */
+#define SRC_PB_DEPTH1  4u   /* the relay's session toward B queues one action */
+
+/* A's events while it answers FETCHes itself. */
+static void
+src_drain_pa_fetch(src_t *w)
+{
+    moq_event_t evs[16];
+    size_t n;
+    while ((n = moq_session_poll_events(w->pa->peer, evs, 16)) > 0) {
+        for (size_t i = 0; i < n; i++) {
+            if (evs[i].kind == MOQ_EVENT_FETCH_REQUEST) {
+                w->pa_fetch = evs[i].u.fetch_request.fetch;
+                w->pa_fetch_eg = evs[i].u.fetch_request.end_group;
+                w->pa_fetch_eo = evs[i].u.fetch_request.end_object;
+                w->pa_fetch_n++;
+            } else if (evs[i].kind == MOQ_EVENT_UNSUBSCRIBED) {
+                w->pa_ps.unsubscribed++;
+            }
+            moq_event_cleanup(&evs[i]);
+        }
+    }
+}
 
 static void
 src_announce(src_t *w, conn_t *cn, moq_bytes_t *parts, size_t count)
@@ -70,27 +142,40 @@ src_settle(src_t *w)
 {
     for (int i = 0; i < 4; i++) {
         relay_bind_test_rig_pump(&w->rig, 4);
-        relay_bind_test_peer_drain(&w->rig, w->pa, &w->pa_ps, false, false, 0, 0);
+        if (w->pa_fetches) {
+            src_drain_pa_fetch(w);
+        } else {
+            relay_bind_test_peer_drain(&w->rig, w->pa, &w->pa_ps, false, false,
+                                       0, 0);
+        }
         relay_bind_test_peer_drain(&w->rig, w->pb, &w->pb_ps, false, false, 0, 0);
         relay_bind_test_peer_drain(&w->rig, w->sub, &w->s_ps, false, false, 0, 0);
     }
 }
 
 static moq_result_t
-src_subscribe(src_t *w, conn_t *cn, moq_subscription_t *out)
+src_subscribe_name(src_t *w, conn_t *cn, const char *name, bool largest,
+                   moq_subscription_t *out)
 {
     moq_bytes_t nsp[3] = { B("live"), B("cam"), B("hd") };
     moq_subscribe_cfg_t sc;
     memset(&sc, 0, sizeof(sc));
     moq_subscribe_cfg_init(&sc);
     sc.track_namespace = (moq_namespace_t){ .parts = nsp, .count = 3 };
-    sc.track_name = B("v");
-    sc.filter = MOQ_SUBSCRIBE_FILTER_ABSOLUTE_START;
+    sc.track_name = B(name);
+    sc.filter = largest ? MOQ_SUBSCRIBE_FILTER_LARGEST_OBJECT
+                        : MOQ_SUBSCRIBE_FILTER_ABSOLUTE_START;
     return moq_session_subscribe(cn->peer, &sc, w->rig.now, out);
 }
 
+static moq_result_t
+src_subscribe(src_t *w, conn_t *cn, moq_subscription_t *out)
+{
+    return src_subscribe_name(w, cn, "v", false, out);
+}
+
 static bool
-src_open(src_t *w, moq_version_t v)
+src_open_ex(src_t *w, moq_version_t v, uint32_t flags)
 {
     memset(w, 0, sizeof(*w));
     relay_bind_test_ca_init(&w->a);
@@ -98,9 +183,13 @@ src_open(src_t *w, moq_version_t v)
     if (relay_bind_test_rig_create(&w->rig, &w->a) != MOQR_OK) {
         return false;
     }
+    relay_bind_test_server_streaming_objects = (flags & SRC_STREAMING) != 0;
     w->pa = relay_bind_test_rig_connect(&w->rig, v);
+    relay_bind_test_max_actions = (flags & SRC_PB_DEPTH1) != 0 ? 1u : 0u;
     w->pb = relay_bind_test_rig_connect(&w->rig, v);
+    relay_bind_test_max_actions = 0;
     w->sub = relay_bind_test_rig_connect(&w->rig, v);
+    relay_bind_test_server_streaming_objects = false;
     if (w->pa == NULL || w->pb == NULL || w->sub == NULL) {
         return false;
     }
@@ -110,9 +199,17 @@ src_open(src_t *w, moq_version_t v)
     src_announce(w, w->pb, nsp, 2);
     src_announce(w, w->pb, nsp, 3);
     src_settle(w);
-    R_CHECK(&w->rig, src_subscribe(w, w->sub, &w->sh) == MOQ_OK);
+    R_CHECK(&w->rig, src_subscribe_name(w, w->sub, "v",
+                                        (flags & SRC_LARGEST) != 0,
+                                        &w->sh) == MOQ_OK);
     src_settle(w);
     return w->rig.failures == 0;
+}
+
+static bool
+src_open(src_t *w, moq_version_t v)
+{
+    return src_open_ex(w, v, 0);
 }
 
 static int
@@ -158,6 +255,81 @@ src_done(src_t *w, conn_t *cn, moq_subscription_t up)
     src_settle(w);
 }
 
+/* Objects `base`..`base`+DP_O-1 of `group` on subgroup `sg` with priority
+ * `prio`, each payload { seed, group, Object ID }, then the subgroup's FIN. */
+static void
+src_send(src_t *w, conn_t *cn, moq_subscription_t up, uint64_t group,
+         uint64_t sg, uint64_t base, uint8_t prio, uint8_t seed)
+{
+    moq_subgroup_cfg_t sgc;
+    moq_subgroup_cfg_init(&sgc);
+    sgc.group_id = group;
+    sgc.subgroup_id = sg;
+    sgc.publisher_priority = prio;
+    moq_subgroup_handle_t h;
+    DP_RETRY(&w->rig, moq_session_open_subgroup(cn->peer, up, &sgc, w->rig.now, &h));
+    for (uint64_t o = 0; o < DP_O; o++) {
+        uint8_t body[3] = { seed, (uint8_t)group, (uint8_t)(base + o) };
+        moq_rcbuf_t *pl = NULL;
+        R_CHECK(&w->rig, moq_rcbuf_create(&w->rig.alloc->vt, body, sizeof(body),
+                                          &pl) == MOQ_OK);
+        DP_RETRY(&w->rig, moq_session_write_object(cn->peer, h, base + o, pl,
+                                                   w->rig.now));
+        moq_rcbuf_decref(pl);
+    }
+    DP_RETRY(&w->rig, moq_session_close_subgroup(cn->peer, h, w->rig.now));
+}
+
+static void
+src_accept_largest(src_t *w, conn_t *cn, moq_subscription_t up, moq_bytes_t props,
+                   uint64_t lg, uint64_t lo)
+{
+    moq_accept_subscribe_cfg_t cfg;
+    moq_accept_subscribe_cfg_init(&cfg);
+    cfg.track_properties = props;
+    cfg.has_largest = true;
+    cfg.largest_group = lg;
+    cfg.largest_object = lo;
+    R_CHECK(&w->rig, moq_session_accept_subscribe(cn->peer, up, &cfg,
+                                                  w->rig.now) == MOQ_OK);
+    src_settle(w);
+}
+
+/* A later subscriber's SUBSCRIBE_OK carries `props`. */
+static void
+src_late_props(src_t *w, moq_bytes_t props)
+{
+    conn_t *late = relay_bind_test_rig_connect(&w->rig, w->v);
+    R_CHECK(&w->rig, late != NULL);
+    if (late == NULL) {
+        return;
+    }
+    relay_bind_test_rig_pump(&w->rig, 4);
+    peer_state_t l_ps;
+    memset(&l_ps, 0, sizeof(l_ps));
+    moq_subscription_t lh;
+    R_CHECK(&w->rig, src_subscribe(w, late, &lh) == MOQ_OK);
+    for (int i = 0; i < 4; i++) {
+        src_settle(w);
+        relay_bind_test_peer_drain(&w->rig, late, &l_ps, false, false, 0, 0);
+    }
+    R_CHECK(&w->rig, l_ps.subscribe_ok && l_ps.ok_props_len == props.len &&
+                     memcmp(l_ps.ok_props, props.data, props.len) == 0);
+}
+
+/* A differing copy ends the Track for its subscriber with MALFORMED_TRACK and
+ * cancels both upstream subscriptions. */
+static void
+src_check_malformed(src_t *w)
+{
+    R_CHECK(&w->rig, w->s_ps.done_count == 1 && w->s_ps.done_code == 0x12);
+    R_CHECK(&w->rig, w->pa_ps.unsubscribed == 1 && w->pb_ps.unsubscribed == 1);
+    R_CHECK(&w->rig, !w->s_ps.session_closed);
+    moqr_bind_stats_t bs;
+    moqr_bind_get_stats(w->rig.bind, &bs);
+    R_CHECK(&w->rig, bs.session_errors == 0);
+}
+
 /* The objects of `group` the subscriber was delivered, each counted once,
  * and whether any arrived twice. */
 static int
@@ -185,7 +357,11 @@ static int
 src_case(moq_version_t v, src_row_t row)
 {
     src_t w;
-    if (!src_open(&w, v)) {
+    uint32_t flags = row == SRC_STREAMED_COPIES || row == SRC_STREAMED_DIFFERS
+                         ? SRC_STREAMING
+                   : row == SRC_FETCH_OK_LEADS ? SRC_LARGEST
+                   : row == SRC_LATE_OK ? SRC_PB_DEPTH1 : 0u;
+    if (!src_open_ex(&w, v, flags)) {
         printf("FAIL: sources_%s d%u fixture\n", src_row_names[row],
                (unsigned)v);
         relay_bind_test_rig_destroy(&w.rig);
@@ -342,6 +518,309 @@ src_case(moq_version_t v, src_row_t row)
         R_CHECK(&w.rig, w.s_ps.fdlv_n == (int)DP_O);
         break;
     }
+    case SRC_DIFFERS_PAYLOAD:
+    case SRC_DIFFERS_PRIORITY:
+    case SRC_DIFFERS_SUBGROUP:
+        /* B's copy is retained; A's differs in its payload, its priority,
+         * or the subgroup it is on. */
+        src_accept(&w, w.pb, w.pb_ps.up_sub, none);
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);
+        src_send(&w, w.pb, w.pb_ps.up_sub, 0, 0, 0, 0, 'b');
+        src_settle(&w);
+        R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O);
+        src_send(&w, w.pa, w.pa_ps.up_sub, 0, row == SRC_DIFFERS_SUBGROUP ? 1 : 0,
+                 0, row == SRC_DIFFERS_PRIORITY ? 7 : 0,
+                 row == SRC_DIFFERS_PAYLOAD ? 'a' : 'b');
+        src_settle(&w);
+        src_check_malformed(&w);
+        R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O &&
+                        !twice);
+        break;
+    case SRC_STREAMED_COPIES:
+    case SRC_STREAMED_DIFFERS: {
+        /* The relay receives both sources' Objects in chunks. */
+        src_accept(&w, w.pb, w.pb_ps.up_sub, none);
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);
+        src_send(&w, w.pb, w.pb_ps.up_sub, 0, 0, 0, 0, 'b');
+        src_settle(&w);
+        if (row == SRC_STREAMED_DIFFERS) {
+            /* A's copy of Object {0, 0} differs at its first byte and never
+             * ends: the Track is malformed at that byte, A is cancelled part
+             * way through the copy, and its comparison owner is not kept. */
+            moq_subgroup_cfg_t sgc;
+            moq_subgroup_cfg_init(&sgc);
+            moq_subgroup_handle_t h;
+            DP_RETRY(&w.rig, moq_session_open_subgroup(w.pa->peer, w.pa_ps.up_sub,
+                                                       &sgc, w.rig.now, &h));
+            uint8_t lead = 'a';
+            moq_rcbuf_t *part = NULL;
+            R_CHECK(&w.rig, moq_rcbuf_create(&w.rig.alloc->vt, &lead, 1, &part) ==
+                                MOQ_OK);
+            DP_RETRY(&w.rig, moq_session_begin_object(w.pa->peer, h, 0, 3,
+                                                      w.rig.now));
+            DP_RETRY(&w.rig, moq_session_write_object_data(w.pa->peer, h, part,
+                                                           w.rig.now));
+            moq_rcbuf_decref(part);
+            src_settle(&w);
+            src_check_malformed(&w);
+            R_CHECK(&w.rig, moqr_bind_debug_dup_owners_used(w.rig.bind) == 0);
+            break;
+        }
+        src_send(&w, w.pa, w.pa_ps.up_sub, 0, 0, 0, 0, 'b');
+        src_settle(&w);
+        R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O &&
+                        !twice);
+        R_CHECK(&w.rig, w.s_ps.done_count == 0);
+        moqr_bind_stats_t bs;
+        moqr_bind_get_stats(w.rig.bind, &bs);
+        R_CHECK(&w.rig, bs.ingest_duplicates == DP_O && bs.ingest_uncompared == 0);
+        R_CHECK(&w.rig, moqr_bind_debug_dup_owners_used(w.rig.bind) == 0);
+        break;
+    }
+    case SRC_DATAGRAM: {
+        /* The same datagram from both is delivered once; a differing one
+         * makes the Track malformed. */
+        src_accept(&w, w.pb, w.pb_ps.up_sub, none);
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);
+        static const uint8_t same[3] = { 'd', 0, 0 }, other[3] = { 'e', 0, 1 };
+        static const uint8_t first[3] = { 'd', 0, 1 };
+        moq_rcbuf_t *pl = NULL;
+        R_CHECK(&w.rig, moq_rcbuf_create(&w.rig.alloc->vt, same, 3, &pl) == MOQ_OK);
+        R_CHECK(&w.rig, moq_session_send_object_datagram(
+                            w.pb->peer, w.pb_ps.up_sub, 0, 0, 0, false, pl, NULL,
+                            0, w.rig.now) == MOQ_OK);
+        src_settle(&w);
+        R_CHECK(&w.rig, moq_session_send_object_datagram(
+                            w.pa->peer, w.pa_ps.up_sub, 0, 0, 0, false, pl, NULL,
+                            0, w.rig.now) == MOQ_OK);
+        moq_rcbuf_decref(pl);
+        src_settle(&w);
+        R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == 1 && !twice);
+        R_CHECK(&w.rig, w.s_ps.done_count == 0);
+        moqr_bind_stats_t bs;
+        moqr_bind_get_stats(w.rig.bind, &bs);
+        R_CHECK(&w.rig, bs.ingest_duplicates == 1);
+        pl = NULL;
+        R_CHECK(&w.rig, moq_rcbuf_create(&w.rig.alloc->vt, first, 3, &pl) == MOQ_OK);
+        R_CHECK(&w.rig, moq_session_send_object_datagram(
+                            w.pb->peer, w.pb_ps.up_sub, 0, 1, 0, false, pl, NULL,
+                            0, w.rig.now) == MOQ_OK);
+        moq_rcbuf_decref(pl);
+        src_settle(&w);
+        pl = NULL;
+        R_CHECK(&w.rig, moq_rcbuf_create(&w.rig.alloc->vt, other, 3, &pl) == MOQ_OK);
+        R_CHECK(&w.rig, moq_session_send_object_datagram(
+                            w.pa->peer, w.pa_ps.up_sub, 0, 1, 0, false, pl, NULL,
+                            0, w.rig.now) == MOQ_OK);
+        moq_rcbuf_decref(pl);
+        src_settle(&w);
+        src_check_malformed(&w);
+        break;
+    }
+    case SRC_RESET: {
+        /* A completes subgroup {0, 0}; B's copy of it is reset after its
+         * first byte. The reset ends only B's copy: the subscriber's
+         * stream for the subgroup still ends with A's FIN, never a reset. */
+        src_accept(&w, w.pb, w.pb_ps.up_sub, none);
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);
+        src_send(&w, w.pa, w.pa_ps.up_sub, 0, 0, 0, 0, 'a');
+        src_settle(&w);
+        moq_subgroup_cfg_t sgc;
+        moq_subgroup_cfg_init(&sgc);
+        sgc.group_id = 0;
+        sgc.subgroup_id = 0;
+        moq_subgroup_handle_t h;
+        DP_RETRY(&w.rig, moq_session_open_subgroup(w.pb->peer, w.pb_ps.up_sub,
+                                                   &sgc, w.rig.now, &h));
+        uint8_t lead = 'a';
+        moq_rcbuf_t *part = NULL;
+        R_CHECK(&w.rig, moq_rcbuf_create(&w.rig.alloc->vt, &lead, 1, &part) == MOQ_OK);
+        DP_RETRY(&w.rig, moq_session_begin_object(w.pb->peer, h, 0, 3, w.rig.now));
+        DP_RETRY(&w.rig, moq_session_write_object_data(w.pb->peer, h, part, w.rig.now));
+        moq_rcbuf_decref(part);
+        src_settle(&w);
+        DP_RETRY(&w.rig, moq_session_reset_subgroup(w.pb->peer, h, 0x1, w.rig.now));
+        src_settle(&w);
+        R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O && !twice);
+        bool reset00 = false;
+        for (int i = 0; i < w.s_ps.subgroup_resets && i < 16; i++) {
+            reset00 = reset00 || (w.s_ps.reset_gsg[i][0] == 0 &&
+                                  w.s_ps.reset_gsg[i][1] == 0);
+        }
+        bool fin00 = false;
+        for (int i = 0; i < w.s_ps.finished_count; i++) {
+            fin00 = fin00 || (w.s_ps.finished_gsg[i][0] == 0 &&
+                              w.s_ps.finished_gsg[i][1] == 0);
+        }
+        R_CHECK(&w.rig, fin00 && !reset00);
+        R_CHECK(&w.rig, w.s_ps.done_count == 0 && !w.s_ps.session_closed);
+        break;
+    }
+    case SRC_END_OF_TRACK: {
+        /* A sends group 0; B, which sent none of it, ends the Track with an
+         * END_OF_TRACK status Object at {1, 0}: the subscriber receives it. */
+        src_accept(&w, w.pb, w.pb_ps.up_sub, none);
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);
+        src_send(&w, w.pa, w.pa_ps.up_sub, 0, 0, 0, 0, 'a');
+        src_settle(&w);
+        moq_subgroup_cfg_t sgc;
+        moq_subgroup_cfg_init(&sgc);
+        sgc.group_id = 1;
+        sgc.subgroup_id = 0;
+        moq_subgroup_handle_t h;
+        DP_RETRY(&w.rig, moq_session_open_subgroup(w.pb->peer, w.pb_ps.up_sub,
+                                                   &sgc, w.rig.now, &h));
+        DP_RETRY(&w.rig, moq_session_write_status_object(
+                             w.pb->peer, h, 0, MOQ_OBJECT_END_OF_TRACK, w.rig.now));
+        DP_RETRY(&w.rig, moq_session_close_subgroup(w.pb->peer, h, w.rig.now));
+        src_settle(&w);
+        bool eot = false;
+        for (int i = 0; i < w.s_ps.dlv_n; i++) {
+            eot = eot || (w.s_ps.dlv[i].group == 1 && w.s_ps.dlv[i].object_id == 0 &&
+                          w.s_ps.dlv[i].status == MOQ_OBJECT_END_OF_TRACK);
+        }
+        R_CHECK(&w.rig, eot);
+        R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O && !twice);
+        break;
+    }
+    case SRC_LEADER_ENDS:
+        /* B leads with its properties; A keeps its own -- answered after B
+         * (behind it), or first (leading until B answered). When B ends, A
+         * leads and a later subscriber is answered with A's. */
+        for (int order = 0; order < 2; order++) {
+            if (order == 1) {
+                failures += src_close(&w, "leader_ends_longer_first");
+                if (!src_open(&w, v)) {
+                    failures++;
+                    break;
+                }
+                src_accept(&w, w.pa, w.pa_ps.up_sub, props_a);
+                src_accept(&w, w.pb, w.pb_ps.up_sub, props_b);
+            } else {
+                src_accept(&w, w.pb, w.pb_ps.up_sub, props_b);
+                src_accept(&w, w.pa, w.pa_ps.up_sub, props_a);
+            }
+            src_late_props(&w, props_b);
+            src_done(&w, w.pb, w.pb_ps.up_sub);
+            R_CHECK(&w.rig, w.s_ps.done_count == 0);
+            src_late_props(&w, props_a);
+        }
+        break;
+    case SRC_FETCH_OK_LEADS: {
+        /* A answers first and leads; a Joining FETCH is forwarded to it. B
+         * then answers and leads. A's FETCH_OK, from a source no longer
+         * leading, leaves B's properties the track's. */
+        w.pa_fetches = true;
+        src_accept_largest(&w, w.pa, w.pa_ps.up_sub, props_a, 5, 2);
+        R_CHECK(&w.rig, w.s_ps.subscribe_ok);
+        moq_fetch_cfg_t fc;
+        memset(&fc, 0, sizeof(fc));
+        moq_fetch_cfg_init(&fc);
+        fc.is_joining = true;
+        fc.joining_relative = true;
+        fc.joining_sub = w.sh;
+        fc.joining_start = 0;
+        moq_fetch_t fh;
+        R_CHECK(&w.rig, moq_session_fetch(w.sub->peer, &fc, w.rig.now, &fh) == MOQ_OK);
+        src_settle(&w);
+        R_CHECK(&w.rig, w.pa_fetch_n == 1);
+        src_accept_largest(&w, w.pb, w.pb_ps.up_sub, props_b, 5, 2);
+        src_late_props(&w, props_b);
+        if (w.pa_fetch_n == 1) {
+            moq_accept_fetch_cfg_t ac;
+            moq_accept_fetch_cfg_init(&ac);
+            ac.end_group = w.pa_fetch_eg;
+            ac.end_object = w.pa_fetch_eo;
+            ac.track_properties = props_a;
+            R_CHECK(&w.rig, moq_session_accept_fetch(w.pa->peer, w.pa_fetch, &ac,
+                                                     w.rig.now) == MOQ_OK);
+            src_settle(&w);
+            R_CHECK(&w.rig, moq_session_end_fetch(w.pa->peer, w.pa_fetch,
+                                                  w.rig.now) == MOQ_OK);
+            src_settle(&w);
+        }
+        R_CHECK(&w.rig, w.s_ps.fetch_ok && w.s_ps.fetch_error == 0);
+        src_late_props(&w, props_b);
+        break;
+    }
+    case SRC_LATE_OK: {
+        /* B's SUBSCRIBE_OK arrives after its source was released (by the
+         * linger, once the subscriber left) while the relay's cancellation
+         * toward B waits behind a full queue: it changes nothing, and is no
+         * session error. */
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);
+        R_CHECK(&w.rig, w.s_ps.subscribe_ok);
+        src_send(&w, w.pa, w.pa_ps.up_sub, 0, 0, 0, 0, 'a');   /* kept WARM */
+        src_settle(&w);
+        w.pb->frozen = true;
+        moq_subscription_t sh2;
+        R_CHECK(&w.rig, src_subscribe_name(&w, w.sub, "w", false, &sh2) == MOQ_OK);
+        src_settle(&w);
+        R_CHECK(&w.rig, moq_session_unsubscribe(w.sub->peer, w.sh, w.rig.now) ==
+                            MOQ_OK);
+        src_settle(&w);
+        /* The premise: the linger released v's sources (the track is WARM)
+         * before B answers. */
+        char dump[4096];
+        size_t dlen = 0;
+        R_CHECK(&w.rig, moqr_core_route_dump_json(w.rig.core, dump, sizeof(dump),
+                                                  &dlen) == MOQR_OK);
+        R_CHECK(&w.rig, strstr(dump, "\"state\":\"warm\"") != NULL);
+        moqr_bind_stats_t before;
+        moqr_bind_get_stats(w.rig.bind, &before);
+        moq_accept_subscribe_cfg_t ac;
+        moq_accept_subscribe_cfg_init(&ac);
+        R_CHECK(&w.rig, moq_session_accept_subscribe(w.pb->peer, w.pb_ps.up_sub, &ac,
+                                                     w.rig.now) == MOQ_OK);
+        w.pb->frozen = false;
+        src_settle(&w);
+        src_settle(&w);
+        moqr_bind_stats_t after;
+        moqr_bind_get_stats(w.rig.bind, &after);
+        R_CHECK(&w.rig, after.session_errors == before.session_errors);
+        R_CHECK(&w.rig, w.pb_ps.unsubscribed >= 1);
+        R_CHECK(&w.rig, !w.pb_ps.session_closed);
+        break;
+    }
+    case SRC_LATE_OBJECT: {
+        src_accept(&w, w.pb, w.pb_ps.up_sub, none);
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);
+        moq_subgroup_cfg_t sgc;
+        moq_subgroup_cfg_init(&sgc);
+        sgc.group_id = 2;
+        sgc.subgroup_id = 0;
+        moq_subgroup_handle_t h;
+        DP_RETRY(&w.rig, moq_session_open_subgroup(w.pa->peer, w.pa_ps.up_sub,
+                                                   &sgc, w.rig.now, &h));
+        DP_RETRY(&w.rig, moq_session_write_status_object(
+                             w.pa->peer, h, 0, MOQ_OBJECT_END_OF_GROUP, w.rig.now));
+        DP_RETRY(&w.rig, moq_session_close_subgroup(w.pa->peer, h, w.rig.now));
+        src_settle(&w);
+        moqr_bind_stats_t before;
+        moqr_bind_get_stats(w.rig.bind, &before);
+        DP_RETRY(&w.rig, moq_session_open_subgroup(w.pb->peer, w.pb_ps.up_sub,
+                                                   &sgc, w.rig.now, &h));
+        static const uint8_t body[3] = { 'b', 2, 0 };
+        moq_rcbuf_t *pl = NULL;
+        R_CHECK(&w.rig, moq_rcbuf_create(&w.rig.alloc->vt, body, 3, &pl) == MOQ_OK);
+        DP_RETRY(&w.rig, moq_session_write_object(w.pb->peer, h, 0, pl, w.rig.now));
+        moq_rcbuf_decref(pl);
+        DP_RETRY(&w.rig, moq_session_close_subgroup(w.pb->peer, h, w.rig.now));
+        src_settle(&w);
+        bool normal20 = false;
+        for (int i = 0; i < w.s_ps.dlv_n; i++) {
+            normal20 = normal20 || (w.s_ps.dlv[i].group == 2 &&
+                                    w.s_ps.dlv[i].object_id == 0 &&
+                                    w.s_ps.dlv[i].status == MOQ_OBJECT_NORMAL);
+        }
+        R_CHECK(&w.rig, !normal20);
+        R_CHECK(&w.rig, w.s_ps.done_count == 0 && !w.s_ps.session_closed);
+        R_CHECK(&w.rig, w.pa_ps.unsubscribed == 0 && w.pb_ps.unsubscribed == 0);
+        moqr_bind_stats_t after;
+        moqr_bind_get_stats(w.rig.bind, &after);
+        R_CHECK(&w.rig, after.ingest_duplicates == before.ingest_duplicates + 1);
+        break;
+    }
     case SRC_ROWS:
         break;
     }
@@ -360,6 +839,9 @@ main(int argc, char **argv)
             continue;
         }
         for (size_t i = 0; i < sizeof(drafts) / sizeof(drafts[0]); i++) {
+            if (row == SRC_FETCH_OK_LEADS && drafts[i] == MOQ_VERSION_DRAFT_22) {
+                continue;   /* draft-22 has no Joining FETCH */
+            }
             failures += src_case(drafts[i], (src_row_t)row);
         }
     }

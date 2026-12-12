@@ -463,6 +463,18 @@ typedef struct moqr_bind_stats {
                                      * cannot be queued counts in
                                      * nsu_failed_closed instead — the two
                                      * domains never overlap.               */
+    /* Copies of a retained Object -- from the same source again, or from
+     * another source of the track -- dropped as duplicates: equal as far as
+     * the retained bytes go (a streamed copy that ended early with nothing
+     * differing counts too), or an Object and a status saying it does not
+     * exist, whichever came first. */
+    uint64_t ingest_duplicates;
+    /* Streamed copies dropped without comparison, counted at their first
+     * chunk: they began while every comparison slot was in use (draft-22
+     * §7.1: a relay "MAY ignore subsequently received Objects"), so a
+     * differing one is not detected. Its later chunks can also count in
+     * ingest_refusals once the original is no longer arriving. */
+    uint64_t ingest_uncompared;
 } moqr_bind_stats_t;
 
 MOQR_API void moqr_bind_get_stats(const moqr_bind_t *b, moqr_bind_stats_t *out);

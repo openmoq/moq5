@@ -187,14 +187,14 @@ MOQR_CORE_API moqr_result_t moqr_core_internal_source_malformed(
     moqr_core_t *core, moqr_track_t track, uint64_t track_gen,
     moqr_pd_desc_t status, uint64_t now_us);
 
-/* The immediate end of a failed source for when moqr_core_source_done or
+/* The immediate end of a malformed track for when
  * moqr_core_internal_source_malformed cannot queue its terminals
  * (MOQR_ERR_WOULD_BLOCK that a drain did not clear): every subscription of
  * the track is retired with `status` by its binding's next delivery scan,
- * before anything else is delivered for it -- whatever other source
- * remains -- and the named source is released now, as by
- * moqr_core_source_done. Other live sources are not cancelled: it queues no
- * intent and is never refused for room. MOQR_OK, MOQR_ERR_INVAL,
+ * before anything else is delivered for it, and the named source is
+ * released now, together with every other live source of the track. It
+ * queues no intent and is never refused for room, so the caller cancels
+ * those other sources' upstreams itself. MOQR_OK, MOQR_ERR_INVAL,
  * MOQR_ERR_STALE_HANDLE (no such live source) or MOQR_ERR_WRONG_STATE (the
  * source has had no answer yet). */
 MOQR_CORE_API moqr_result_t moqr_core_internal_source_abort(
@@ -242,7 +242,9 @@ MOQR_CORE_API moqr_result_t moqr_core_internal_note_gap(moqr_core_t *core, moqr_
                                     * Priority or Payload MUST treat the track
                                     * as Malformed"                          */
 #define MOQR_LOG_DUP_UPDATE    3u  /* a permitted update of the retained
-                                    * object: existing to not existing       */
+                                    * object, existing to not existing, or an
+                                    * Object after its non-existence was
+                                    * recorded, which is not cached         */
 #define MOQR_LOG_DUP_PENDING   4u  /* a streamed copy whose metadata and
                                     * declared length match: its payload is
                                     * compared chunk by chunk                */

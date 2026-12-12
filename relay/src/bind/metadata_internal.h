@@ -10,6 +10,9 @@
 void
 bind_meta_sweep(moqr_bind_t *b);
 
+void
+bind_meta_follow_leaders(moqr_bind_t *b);
+
 moqr_result_t
 bind_meta_copy(moqr_bind_t *b, const moqr_bind_meta_ref_t *input,
                moqr_bind_meta_ref_t *out);

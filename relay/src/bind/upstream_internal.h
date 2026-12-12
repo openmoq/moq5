@@ -19,6 +19,12 @@ bind_ingest_track(moqr_bind_t *b, b_conn_t *cn, moq_subscription_t sub,
 bool
 bind_track_gen_current(moqr_bind_t *b, moqr_track_t track, uint64_t track_gen);
 
+void
+bind_cancel_track_sources(moqr_bind_t *b, moqr_track_t track, uint64_t now_us);
+
+void
+bind_dup_owners_sweep(moqr_bind_t *b);
+
 bool
 bind_terminal_owns_track(moqr_bind_t *b, moqr_track_t track, uint64_t source_gen);
 

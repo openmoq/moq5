@@ -287,6 +287,12 @@ typedef struct b_usub {
     uint32_t           ns_count;
     moq_bytes_t        parts[32];
     moq_bytes_t        name;
+    /* The track properties this source's SUBSCRIBE_OK carried, or the set
+     * it supplied since (an owned reference, charged to the binding's
+     * metadata budget; UNAVAILABLE when they could not be kept), so it can
+     * supply them when it becomes the leading source. */
+    bool               has_props;
+    moqr_bind_meta_ref_t props;
 } b_usub_t;
 
 
@@ -456,9 +462,10 @@ typedef struct b_retrieve_hold {
  * declared length are not equal bytes (draft-22 §7.1), so each chunk is
  * compared with the retained payload at its offset as it arrives, through the
  * copy's terminal. While the owner exists the copy's chunks never reach the
- * retained record. Bounded: a copy that finds no free owner is ignored
- * uncompared (§7.1: a relay "MAY ignore subsequently received Objects"); its
- * chunks then meet a record that is no longer OPEN and change nothing. */
+ * retained record. Bounded, per binding, whichever sources the copies come
+ * from: a copy that finds no free owner is ignored uncompared and counted
+ * (ingest_uncompared; §7.1: a relay "MAY ignore subsequently received
+ * Objects"); its chunks never reach the record another source opened. */
 #define BIND_DUP_OWNERS 8u
 
 typedef struct b_dup_owner {
@@ -721,6 +728,7 @@ struct moqr_bind {
     uint64_t     deliveries_written;
     uint64_t     ingest_refusals;
     uint64_t     ingest_duplicates;   /* identical duplicates dropped     */
+    uint64_t     ingest_uncompared;   /* streamed copies no owner compared */
     b_dup_owner_t dup_owners[BIND_DUP_OWNERS];
     uint64_t     malformed_tracks;    /* Tracks failed as malformed       */
     uint64_t     session_errors;

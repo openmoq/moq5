@@ -8942,8 +8942,9 @@ test_duplicate_permitted_update(void)
     d.payload = pl;
     MOQ_TEST_CHECK_EQ_U64(moqr_core_internal_duplicate(c, track, &d), MOQR_LOG_DUP_DIFFERS);
     moq_rcbuf_decref(pl);
-    /* A status retained first: a Normal object at it is not a permitted
-     * update. */
+    /* A status retained first: a Normal object at it arrived after its
+     * non-existence was recorded -- no protocol error, the Track is not
+     * malformed, and the relay does not cache it (draft-22 §2.1, §7.1). */
     moqr_log_append_desc_t e;
     moqr_log_append_desc_init(&e);
     e.group_id = 6;
@@ -8956,7 +8957,7 @@ test_duplicate_permitted_update(void)
     MOQ_TEST_CHECK(moq_rcbuf_create(&a.vt, other, 8, &pl) == 0);
     e.status = MOQR_OBJ_NORMAL;
     e.payload = pl;
-    MOQ_TEST_CHECK_EQ_U64(moqr_core_internal_duplicate(c, track, &e), MOQR_LOG_DUP_DIFFERS);
+    MOQ_TEST_CHECK_EQ_U64(moqr_core_internal_duplicate(c, track, &e), MOQR_LOG_DUP_UPDATE);
     moq_rcbuf_decref(pl);
     moqr_core_destroy(c);
     MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);

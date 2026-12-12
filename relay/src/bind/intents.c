@@ -895,7 +895,12 @@ bind_try_intent(moqr_bind_t *b, const moqr_intent_t *it, uint64_t now_us,
         /* Borrowed-payload (ns_parts/name); NOT deferrable — a blocked
          * subscribe fails closed to upstream_error, whose downstream REJECT_SUB
          * IS durable, so the requester still gets a terminal. Making the
-         * upstream subscribe itself retryable is a later refinement. */
+         * upstream subscribe itself retryable is a later refinement. A source
+         * the core already released while this waited (a malformed track's
+         * abort releases every source) is not subscribed at all. */
+        if (!moqr_core_internal_source_live(b->core, it->track, it->track_gen)) {
+            return true;
+        }
         int slot = usub_free_slot(b, cn);
         if (slot < 0) {
             /* The upstream table is a bounded pool: the parked downstream

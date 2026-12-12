@@ -55,4 +55,6 @@ moqr_bind_get_stats(const moqr_bind_t *b, moqr_bind_stats_t *out)
     out->nsu_retained = b->nsu_retained;
     out->nsu_failed_closed = b->nsu_failed_closed;
     out->ordered_failed_closed = b->ordered_failed_closed;
+    out->ingest_duplicates = b->ingest_duplicates;
+    out->ingest_uncompared = b->ingest_uncompared;
 }

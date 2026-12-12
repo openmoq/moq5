@@ -97,6 +97,57 @@ bind_meta_sweep(moqr_bind_t *b)
 }
 
 
+static void
+bind_meta_commit(moqr_bind_t *b, moqr_track_t track, uint64_t gen,
+                 moqr_bind_meta_ref_t *owned);
+
+
+/* The source whose properties a track's entry holds has ended while another
+ * answered source remains: the one that now leads supplies its own, kept
+ * from its SUBSCRIBE_OK (or since refreshed). Each pump, outside any intent
+ * drain; a reply already prepared keeps the set it pinned, and one prepared
+ * after this pass carries the new leader's. One walk over the upstream
+ * subscriptions: a leader's entry is looked up by its track's slot. */
+void
+bind_meta_follow_leaders(moqr_bind_t *b)
+{
+    if (b->intent_drain_active || b->metadata_notifying) return;
+    for (uint32_t c = 0; c < b->max_conns; c++) {
+        b_conn_t *cn = &b->conns[c];
+        if (!cn->used || cn->closed) continue;
+        for (uint32_t i = 0; i < b->n_usubs; i++) {
+            b_usub_t *us = &cn->usubs[i];
+            if (!us->used || !us->has_props || us->cancel_owed) continue;
+            uint32_t slot = moq_handle_slot(us->track._opaque);
+            if (slot >= b->metadata_cap) continue;
+            b_meta_entry_t *e = &b->metadata[slot];
+            bool managed = false;
+            if (moqr_track_eq(e->track, us->track) &&
+                (e->track_gen == us->track_gen ||
+                 moqr_core_internal_source_live(b->core, e->track,
+                                                e->track_gen))) {
+                continue;   /* the entry's source is still live */
+            }
+            if (!moqr_core_internal_source_live(b->core, us->track,
+                                                us->track_gen) ||
+                !moqr_core_internal_source_leads(b->core, us->track,
+                                                 us->track_gen) ||
+                moqr_core_track_metadata_managed(b->core, us->track,
+                                                 &managed) != MOQR_OK ||
+                !managed) {
+                continue;
+            }
+            moqr_bind_meta_ref_t owned;
+            memset(&owned, 0, sizeof(owned));
+            if (moqr_bind_meta_retain(b, &us->props, &owned) != MOQR_OK) {
+                continue;
+            }
+            bind_meta_commit(b, us->track, us->track_gen, &owned);
+        }
+    }
+}
+
+
 moqr_result_t
 bind_meta_copy(moqr_bind_t *b, const moqr_bind_meta_ref_t *input,
                moqr_bind_meta_ref_t *out)
@@ -187,6 +238,18 @@ bind_meta_commit(moqr_bind_t *b, moqr_track_t track, uint64_t gen,
     owned->revision = b->metadata_revision;
     e->latest = *owned;
     memset(owned, 0, sizeof(*owned));
+    /* The source the set came from keeps it as its own, current set. */
+    for (uint32_t c = 0; c < b->max_conns; c++) {
+        b_conn_t *cn = &b->conns[c];
+        for (uint32_t i = 0; cn->used && !cn->closed && i < b->n_usubs; i++) {
+            b_usub_t *us = &cn->usubs[i];
+            if (us->used && us->has_props && moqr_track_eq(us->track, track) &&
+                us->track_gen == gen) {
+                moqr_bind_meta_release(b, &us->props);
+                (void)moqr_bind_meta_retain(b, &e->latest, &us->props);
+            }
+        }
+    }
     bind_meta_apply_cache_duration(b, track, &e->latest);
     if (b->metadata_changed != NULL) {
         b->metadata_notifying = true;
