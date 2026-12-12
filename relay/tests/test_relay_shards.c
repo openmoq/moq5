@@ -125,6 +125,53 @@ shards_cfg(moqr_shards_cfg_t *cfg, ca_t *a, uint16_t k, uint64_t permute_seed)
     cfg->core_cfg.linger_us = 1000;
 }
 
+/* A core of several shards keeps one source per track (its fan-out stops at
+ * the longest match), and so does a cluster core: an unset max_sources gives
+ * each such core one record per track; a set value stands, and a one-shard
+ * runtime without cluster mode keeps the default of four per track. The
+ * runtime's capacity description counts the records its cores reserve. */
+static int
+test_shards_pool_one_per_track(void)
+{
+    int failures = 0;
+    for (int run = 0; run < 8; run++) {
+        uint16_t k = (run & 1) ? 2 : 1;
+        int set = (run >> 1) & 1;
+        bool cluster = (run >> 2) & 1;
+        {
+            ca_t a;
+            ca_init(&a);
+            moqr_shards_cfg_t cfg;
+            shards_cfg(&cfg, &a, k, 0);
+            cfg.core_cfg.max_tracks = 4;
+            cfg.core_cfg.max_sources = set ? 12u : 0u;
+            cfg.cluster_enabled = cluster;
+            cfg.cluster_hop_id = cluster ? 50u : 0u;
+            uint32_t want = set ? 12u : (k > 1 || cluster ? 4u : 16u);
+            moqr_shards_t *s = NULL;
+            MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
+            for (uint16_t i = 0; s != NULL && i < k; i++) {
+                moqr_core_limits_t lim;
+                moqr_core_get_limits(moqr_shards_core(s, i), &lim);
+                MOQ_TEST_CHECK_EQ_U64(lim.max_sources, want);
+            }
+            moqr_shards_destroy(s);
+            moqr_shards_cfg_t exact = cfg;
+            exact.core_cfg.max_sources = want;
+            moqr_shards_capacity_t got, ref;
+            MOQ_TEST_CHECK(moqr_shards_capacity_describe(&cfg, &got) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_shards_capacity_describe(&exact, &ref) == MOQR_OK);
+            MOQ_TEST_CHECK_EQ_U64(got.core_structure_bytes,
+                                  ref.core_structure_bytes);
+            MOQ_TEST_CHECK_EQ_U64(got.relay_alloc_ceiling,
+                                  ref.relay_alloc_ceiling);
+            MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+        }
+    }
+    MOQ_TEST_PASS("shards_pool_one_per_track");
+    return failures;
+}
+
 /* K == 1 is a pure pass-through: one core/bind/trace, stepping is one bind pump,
  * and everything balances on destroy. */
 static int
@@ -7750,6 +7797,7 @@ main(void)
     failures += test_shards_demand_cancel_before_sent();
     failures += test_shards_demand_cancel_after_sent();
     failures += test_shards_demand_channel_full();
+    failures += test_shards_pool_one_per_track();
     failures += test_shards_staged_ack_source_lost();
     failures += test_shards_demand_mailbox_isolated();
     failures += test_shards_admit_ack_lifecycle();

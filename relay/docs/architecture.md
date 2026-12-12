@@ -268,12 +268,13 @@ and is not:
   drains before retrying a source's end, or one staged for a remote demand --
   is sent as a refusal instead. An upstream refusal ends only that source;
   parked subscribers are refused only when no source is left to answer, with
-  the refusal of the longest-namespace publisher that refused, if any. A SUBSCRIBE_OK sets the
-  track properties unless a longer source is already established. Source
-  records come from a bounded pool (`max_sources`, every track keeping one),
-  and a publisher left out for want of one is counted under the `sources`
-  refusal reason. Cluster mode keeps its single cost-based route, and a core
-  of several shards one source per track.
+  the refusal of the longest-namespace publisher that refused, if any. A
+  SUBSCRIBE_OK sets the track properties unless a longer source is already
+  established. Source records come from a bounded pool (`max_sources`, every
+  track keeping one), and a publisher left out for want of one is counted
+  under the `sources` refusal reason. Cluster mode keeps its single
+  cost-based route, and a core of several shards one source per track; by
+  default both reserve one record per track.
 - **Exact namespaces have one active source per shard.** When another
   connection publishes an exact namespace already owned locally, the binding
   uses the newer PUBLISH_NAMESPACE request as the deterministic winner. It

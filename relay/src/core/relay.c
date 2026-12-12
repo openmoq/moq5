@@ -265,6 +265,23 @@ static moqr_result_t core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     const moqr_cluster_cfg_t *cluster, moqr_core_t **out);
 
 
+/* The limits a core reserves: moqr_core_limits_resolve, except that a
+ * cluster core keeps one source per track (its one cost-based route), so an
+ * unset max_sources gives it one record per track. Shared by create and the
+ * capacity description, so the two never disagree. */
+static moqr_result_t
+core_limits(const moqr_core_relay_cfg_t *cfg, bool cluster,
+            moqr_core_limits_t *out)
+{
+    moqr_result_t rc = moqr_core_limits_resolve(cfg, out);
+    if (rc == MOQR_OK && cluster &&
+        (!RELAY_CFG_HAS(cfg, max_sources) || cfg->max_sources == 0)) {
+        out->max_sources = out->max_tracks;
+    }
+    return rc;
+}
+
+
 moqr_result_t
 moqr_core_create(const moqr_core_relay_cfg_t *cfg, moqr_core_t **out)
 {
@@ -376,7 +393,7 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     /* Single-source resolution: create consumes the SAME pure resolver the
      * capacity describes use, so create and describe can never disagree. */
     moqr_core_limits_t lim;
-    (void)moqr_core_limits_resolve(cfg, &lim);
+    (void)core_limits(cfg, cluster_resolved.enabled, &lim);
     c->max_bindings = lim.max_bindings;
     c->max_tracks = lim.max_tracks;
     c->max_subs = lim.max_subs;
@@ -1126,7 +1143,7 @@ core_cluster_capacity(const moqr_core_relay_cfg_t *cfg,
      * cancels/bindings coupling, and the intent-ring atomicity clamp all
      * come from one place. */
     moqr_core_limits_t lim;
-    if (moqr_core_limits_resolve(cfg, &lim) != MOQR_OK) {
+    if (core_limits(cfg, cluster_resolved.enabled, &lim) != MOQR_OK) {
         return MOQR_ERR_INVAL;
     }
     /* Refused by create too: an unrepresentable offer matrix. */

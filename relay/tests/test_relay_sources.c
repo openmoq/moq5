@@ -1594,6 +1594,109 @@ test_refusal_most_specific(void)
     return failures;
 }
 
+/* A cluster core keeps one source per track (its one cost-based route), so
+ * an unset max_sources gives it one record per track, not four; a set value
+ * stands. Its capacity description counts the records the core reserves.
+ * With every track sourced, and again when every track rejoins from WARM,
+ * each finds its record: nothing is declined. */
+static int
+test_cluster_pool_one_per_track(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_core_relay_cfg_t cfg;
+    moqr_core_relay_cfg_init_sized(&cfg, sizeof(cfg), &a.vt);
+    cfg.max_tracks = 4;
+    cfg.max_ns_nodes = 8;
+    cfg.log_budget.max_groups = 4;
+    cfg.log_budget.max_bytes = 1 << 20;
+    moqr_cluster_cfg_t cl;
+    moqr_cluster_cfg_init(&cl);
+    cl.enabled = true;
+    cl.local_hop_id = 50;
+    cl.max_routes = 4;
+    cl.max_hops = 4;
+    for (int set = 0; set < 2; set++) {
+        cfg.max_sources = set ? 12u : 0u;
+        moqr_core_t *c = NULL;
+        MOQ_TEST_CHECK(moqr_core_create_cluster(&cfg, &cl, &c) == MOQ_OK);
+        moqr_core_limits_t lim;
+        moqr_core_get_limits(c, &lim);
+        MOQ_TEST_CHECK_EQ_U64(lim.max_sources, set ? 12u : 4u);
+        moqr_core_destroy(c);
+        /* The description matches what the core reserves. */
+        moqr_core_relay_cfg_t exact = cfg;
+        exact.max_sources = set ? 12u : 4u;
+        moqr_core_capacity_t got, want;
+        MOQ_TEST_CHECK(moqr_core_cluster_capacity_describe(&cfg, &cl, &got,
+                                                           sizeof(got)) == MOQ_OK);
+        MOQ_TEST_CHECK(moqr_core_cluster_capacity_describe(&exact, &cl, &want,
+                                                           sizeof(want)) == MOQ_OK);
+        MOQ_TEST_CHECK_EQ_U64(got.structure_bytes, want.structure_bytes);
+        MOQ_TEST_CHECK_EQ_U64(got.total_bytes, want.total_bytes);
+    }
+    /* Full occupancy at the default: four tracks, each sourced along qb's
+     * longer route, then each rejoined from WARM. */
+    {
+        cfg.max_sources = 0;
+        cfg.linger_us = 1000;
+        moqr_core_t *c = NULL;
+        MOQ_TEST_CHECK(moqr_core_create_cluster(&cfg, &cl, &c) == MOQ_OK);
+        moqr_binding_t pb, qb, sb;
+        MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &pb) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_binding_open(c, 2, &qb) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_binding_open(c, 9, &sb) == MOQR_OK);
+        moq_bytes_t nsb[3];
+        MOQ_TEST_CHECK(moqr_core_announce(c, pb, NS(nsb, "demo", NULL, NULL)) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_announce(c, qb, NS(nsb, "demo", "deep", NULL)) ==
+                       MOQR_OK);
+        drain_all(c);
+        static const char *const names[4] = { "t0", "t1", "t2", "t3" };
+        for (int round = 0; round < 2; round++) {
+            moqr_sub_t subs[4];
+            for (int i = 0; i < 4; i++) {
+                moqr_subscribe_req_t rq;
+                moqr_subscribe_req_init(&rq);
+                rq.ns = NS(nsb, "demo", "deep", NULL);
+                rq.name = B(names[i]);
+                rq.cookie = 30u + (uint64_t)(round * 4 + i);
+                MOQ_TEST_CHECK(moqr_core_subscribe(c, sb, &rq, &subs[i]) ==
+                               MOQR_OK);
+                moqr_intent_t its[4];
+                MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(c, its, 4), 1);
+                MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_UPSTREAM_SUBSCRIBE &&
+                               its[0].binding_cookie == 2);
+                MOQ_TEST_CHECK(moqr_core_upstream_ok(c, its[0].track,
+                                                     its[0].track_gen, 5, false,
+                                                     0, 0) == MOQR_OK);
+                MOQ_TEST_CHECK(ing(c, &a, its[0].track, (uint64_t)round, 0) ==
+                               MOQR_OK);
+                drain_all(c);
+            }
+            for (int i = 0; i < 4; i++) {
+                MOQ_TEST_CHECK(moqr_core_unsubscribe(c, subs[i], 10) == MOQR_OK);
+            }
+            MOQ_TEST_CHECK(moqr_core_tick(c, 10 + 1000) == MOQR_OK);
+            drain_all(c);
+        }
+        MOQ_TEST_CHECK_EQ_U64(c->refusals[MOQR_REFUSE_SOURCES], 0);
+        moqr_core_destroy(c);
+    }
+    /* Without cluster mode the default stays four per track. */
+    cfg.max_sources = 0;
+    moqr_core_t *c = NULL;
+    MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
+    moqr_core_limits_t lim;
+    moqr_core_get_limits(c, &lim);
+    MOQ_TEST_CHECK_EQ_U64(lim.max_sources, 16);
+    moqr_core_destroy(c);
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    MOQ_TEST_PASS("cluster_pool_one_per_track");
+    return failures;
+}
+
 /* The source records: every track keeps one for its first source, the rest
  * go to further sources while they last, longest first, and each publisher
  * left out is counted. max_sources defaults to 4 x max_tracks and is
@@ -3921,6 +4024,7 @@ main(void)
     failures += test_fanout_every_matching();
     failures += test_refusal_most_specific();
     failures += test_pool_spare_declines();
+    failures += test_cluster_pool_one_per_track();
     failures += test_fanout_reserves_ring();
     failures += test_shard_and_mirror_single();
     failures += test_rendezvous_fans_out();

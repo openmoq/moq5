@@ -282,9 +282,11 @@ typedef struct moqr_core_relay_cfg {
      * publishers a SUBSCRIBE goes to, when the track opens, re-opens on a
      * rejoin or a failover, or when they announce later -- take the rest
      * while they last, and a publisher left out for want of one is counted
-     * as MOQR_REFUSE_SOURCES. 0 = default (4 x max_tracks); floored to
-     * max_tracks. */
-    uint32_t max_sources;               /* def 4 x max_tracks               */
+     * as MOQR_REFUSE_SOURCES. 0 = default: 4 x max_tracks, except max_tracks
+     * for a core with cluster mode enabled (moqr_core_create_cluster) and for
+     * each core of a shard runtime of several shards, which keep one source
+     * per track. Floored to max_tracks. */
+    uint32_t max_sources;               /* def 4 x max_tracks, see above    */
 
 } moqr_core_relay_cfg_t;
 
@@ -1872,7 +1874,11 @@ MOQR_CORE_API void moqr_core_get_limits(const moqr_core_t *core, moqr_core_limit
  * filled, the max_cancels/max_bindings coupling applied, and the intent-ring
  * atomicity clamp folded in. Shared single source for create,
  * capacity_describe, and every downstream (bind/shard) resolver — the two
- * sides can never disagree about what a config means. Touches nothing.
+ * sides can never disagree about what a config means. With cluster mode
+ * enabled, create and the cluster capacity describe resolve further: the
+ * cluster intent-ring floor, and an unset max_sources as max_tracks. A
+ * shard runtime of several shards also sets each core's unset max_sources
+ * to max_tracks before resolving. Touches nothing.
  */
 MOQR_CORE_API moqr_result_t moqr_core_limits_resolve(const moqr_core_relay_cfg_t *cfg,
                                        moqr_core_limits_t *out);

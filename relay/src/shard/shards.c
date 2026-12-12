@@ -445,13 +445,22 @@ shards_fill_slots(const moqr_shards_limits_t *lim,
 
 static void
 shards_templates(const moqr_shards_cfg_t *cfg, const moq_alloc_t *a,
-                 moqr_core_relay_cfg_t *core_tmpl, moqr_bind_cfg_t *bind_tmpl)
+                 uint32_t k, moqr_core_relay_cfg_t *core_tmpl,
+                 moqr_bind_cfg_t *bind_tmpl)
 {
     if (SHARDS_CFG_HAS(cfg, core_cfg) &&
         cfg->core_cfg.struct_size == sizeof(cfg->core_cfg)) {
         *core_tmpl = cfg->core_cfg;
     } else {
         moqr_core_relay_cfg_init_sized(core_tmpl, sizeof(*core_tmpl), a);
+    }
+    /* A core of several shards keeps one source per track (its fan-out
+     * stops at the longest match), so an unset max_sources gives each core
+     * one record per track. */
+    moqr_core_limits_t clim;
+    if (k > 1u && core_tmpl->max_sources == 0 &&
+        moqr_core_limits_resolve(core_tmpl, &clim) == MOQR_OK) {
+        core_tmpl->max_sources = clim.max_tracks;
     }
     if (SHARDS_CFG_HAS(cfg, bind_cfg) &&
         cfg->bind_cfg.struct_size == sizeof(cfg->bind_cfg)) {
@@ -513,7 +522,7 @@ moqr_shards_cfg_resolve(const moqr_shards_cfg_t *cfg,
 
     moqr_core_relay_cfg_t core_tmpl;
     moqr_bind_cfg_t bind_tmpl;
-    shards_templates(cfg, a, &core_tmpl, &bind_tmpl);
+    shards_templates(cfg, a, k, &core_tmpl, &bind_tmpl);
 
     moqr_cluster_cfg_t cluster_cfg = shards_cluster_cfg(cfg);
     if (cluster_cfg.enabled) {
@@ -621,7 +630,7 @@ moqr_shards_capacity_describe(const moqr_shards_cfg_t *cfg,
         (SHARDS_CFG_HAS(cfg, alloc) && cfg->alloc != NULL) ? cfg->alloc : NULL;
     moqr_core_relay_cfg_t core_tmpl;
     moqr_bind_cfg_t bind_tmpl;
-    shards_templates(cfg, a, &core_tmpl, &bind_tmpl);
+    shards_templates(cfg, a, lim.shards, &core_tmpl, &bind_tmpl);
     moqr_core_limits_t clim;
     (void)moqr_core_limits_resolve(&core_tmpl, &clim);
 
@@ -826,7 +835,7 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
 
     moqr_core_relay_cfg_t core_tmpl;
     moqr_bind_cfg_t bind_tmpl;
-    shards_templates(cfg, a, &core_tmpl, &bind_tmpl);
+    shards_templates(cfg, a, k, &core_tmpl, &bind_tmpl);
 
     /* Journal bound (per shard): one entry per tracked namespace. Explicit knob if
      * given, else sized off the core's namespace-node budget. Self-echo suppression

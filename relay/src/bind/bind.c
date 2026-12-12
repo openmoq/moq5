@@ -331,8 +331,8 @@ moqr_bind_create(const moqr_bind_cfg_t *cfg, moqr_bind_t **out)
      * prove the refusal paths). */
     moqr_core_limits_t lim;
     moqr_core_get_limits(core, &lim);
-    /* Same pure resolution the capacity describe uses; the live core's
-     * limits equal moqr_core_limits_resolve(cfg) by construction. */
+    /* The live core's limits: moqr_core_limits_resolve(cfg), resolved
+     * further for a cluster core (its intent-ring floor and record pool). */
     moqr_bind_limits_t bl;
     if (moqr_bind_cfg_resolve(cfg, &lim, &bl) != MOQR_OK ||
         !bind_meta_publish_count(&lim, &bl, &b->metadata_publish_cap)) {
