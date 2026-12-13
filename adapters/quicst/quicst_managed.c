@@ -31,6 +31,7 @@
 #include <netdb.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -75,6 +76,9 @@ struct moq_quicst_managed {
     char *sni;
     char *ca_file;
     char *alpn;
+    char *wt_path;
+    char *wt_origin;
+    char *wt_protocols;        /* NULL, or the offer with no whitespace */
     moq_connection_target_t target;
     uint8_t *target_bytes;
     size_t target_bytes_len;
@@ -157,6 +161,26 @@ static void qsm_strfree(const moq_alloc_t *a, char *s)
 {
     if (s != NULL)
         a->free(s, strlen(s) + 1, a->ctx);
+}
+
+/* A protocol offer as quicst takes it: "a,b", without the optional spaces. */
+static char *qsm_offer(const moq_alloc_t *a, const char *s)
+{
+    size_t n = 1;
+
+    for (const char *p = s; *p != '\0'; p++)
+        n += *p != ' ' && *p != '\t';
+    char *out = a->alloc(n, a->ctx);
+
+    if (out != NULL) {
+        char *w = out;
+
+        for (const char *p = s; *p != '\0'; p++)
+            if (*p != ' ' && *p != '\t')
+                *w++ = *p;
+        *w = '\0';
+    }
+    return out;
 }
 
 /* ---- streams --------------------------------------------------------------------------- */
@@ -578,8 +602,20 @@ static moq_transport_result_t ep_set_stream_priority(void *ctx, uint64_t id,
 
 /* ---- inbound --------------------------------------------------------------------------- */
 
+/* A failure with no bridge yet (a WebTransport session that never came to be). */
+static void fail_unbound(moq_quicst_managed_t *m, uint64_t code)
+{
+    atomic_store(&m->fatal_code, code);
+    atomic_store(&m->fatal, true);
+    atomic_store(&m->terminal, true);
+}
+
 static void bridge_fail(moq_quicst_managed_t *m, uint64_t code)
 {
+    if (m->bridge == NULL) {
+        fail_unbound(m, code);
+        return;
+    }
     (void)moq_transport_bridge_on_transport_error(m->bridge, code, qsm_now_us());
 }
 
@@ -764,13 +800,42 @@ static bool bind_transport(moq_quicst_managed_t *m)
     if (m->dgram_max > 0)
         supported |= MOQ_BINDING_PEER_QUIC_DATAGRAM | MOQ_BINDING_DATAGRAM_SEND;
     moq_result_t rc = moq_adapter_bind_session(
-        m->session, MOQ_BINDING_RAW_QUIC, known, supported,
+        m->session,
+        m->cfg.webtransport ? MOQ_BINDING_WEBTRANSPORT_H3 : MOQ_BINDING_RAW_QUIC,
+        known, supported,
         m->has_target ? &m->target : NULL);
 
     if (rc == MOQ_OK)
         return true;
     bridge_fail(m, rc == MOQ_ERR_UNSUPPORTED ? 0x3 : 0x1);
     return false;
+}
+
+static moq_result_t build_session(moq_quicst_managed_t *m, moq_version_t version);
+
+/* The server accepted the session: its protocol choice settles the MoQ version. */
+static bool wt_session_accepted(moq_quicst_managed_t *m)
+{
+    moq_version_t version = m->cfg.version;
+
+    if (m->wt_protocols != NULL) {
+        char chosen[64];
+        int n = qs_wt_get(m->ep, m->conn, QS_WT_PROTOCOL, chosen, sizeof(chosen));
+
+        /* quicst has already refused a choice that was not offered */
+        if (n <= 0 || (size_t)n >= sizeof(chosen) ||
+            !moq_alpn_to_version(chosen, (size_t)n, &version)) {
+            fail_unbound(m, 0);
+            (void)qs_conn_close(m->ep, m->conn, 0, "no usable WebTransport protocol");
+            return false;
+        }
+    }
+    if (build_session(m, version) != MOQ_OK) {
+        fail_unbound(m, 0);
+        (void)qs_conn_close(m->ep, m->conn, 0, "");
+        return false;
+    }
+    return true;
 }
 
 static void handle_event(moq_quicst_managed_t *m, const qs_event *ev)
@@ -781,6 +846,8 @@ static void handle_event(moq_quicst_managed_t *m, const qs_event *ev)
     case QS_EV_CONNECTED:
         m->connected = true;
         if (!m->started) {
+            if (m->cfg.webtransport && !wt_session_accepted(m))
+                break;
             m->started = true;
             if (!bind_transport(m))
                 break;
@@ -885,6 +952,14 @@ static void sweep_streams(moq_quicst_managed_t *m)
 /* One round of work between the engine and the bridge. */
 static void drive_conn(moq_quicst_managed_t *m)
 {
+    if (m->bridge == NULL) {
+        /* closed before there was a session to tell: refused, or never connected */
+        if (m->close_seen && !m->close_fed) {
+            m->close_fed = true;
+            fail_unbound(m, 0);
+        }
+        return;
+    }
     if (m->connected)
         refresh_datagram_limit(m);
     for (qsm_stream_t *s = m->streams; s != NULL; s = s->next) {
@@ -919,6 +994,8 @@ static void note_activity(moq_quicst_managed_t *m)
 
 static void latch_terminal(moq_quicst_managed_t *m)
 {
+    if (m->bridge == NULL)
+        return;
     if (moq_transport_bridge_is_fatal(m->bridge)) {
         atomic_store(&m->fatal_code, moq_transport_bridge_fatal_code(m->bridge));
         atomic_store(&m->fatal, true);
@@ -973,8 +1050,9 @@ static uint64_t next_wait_ms(moq_quicst_managed_t *m, bool busy)
         if (d < until)
             until = d;
     }
-    if (moq_transport_bridge_has_outbound_pending(m->bridge) ||
-        moq_transport_bridge_has_pending(m->bridge)) {
+    if (m->bridge != NULL &&
+        (moq_transport_bridge_has_outbound_pending(m->bridge) ||
+         moq_transport_bridge_has_pending(m->bridge))) {
         /* retry blocked work soon; acks and timers wake us earlier */
         uint64_t soon = now + 2000;
 
@@ -1003,7 +1081,8 @@ static bool run_passes(moq_quicst_managed_t *m, bool events)
         else
             drive_conn(m);
         latch_terminal(m); /* the pump reads the version and terminal state */
-        uint64_t token = moq_transport_bridge_event_progress_token(m->bridge);
+        uint64_t token = m->bridge != NULL
+            ? moq_transport_bridge_event_progress_token(m->bridge) : 0;
 
         if (m->lis == NULL || m->accepted) {
             m->in_pump = true;
@@ -1015,7 +1094,8 @@ static bool run_passes(moq_quicst_managed_t *m, bool events)
             if (stop)
                 m->pump_exit = true;
         }
-        (void)moq_transport_bridge_service(m->bridge, qsm_now_us());
+        if (m->bridge != NULL)
+            (void)moq_transport_bridge_service(m->bridge, qsm_now_us());
         latch_terminal(m);
         note_flush(m);
         note_activity(m);
@@ -1025,7 +1105,8 @@ static bool run_passes(moq_quicst_managed_t *m, bool events)
          * application that does not drain its events moves none, so this
          * cannot spin. */
         if (atomic_load(&m->wake_flag) ||
-            (token != moq_transport_bridge_event_progress_token(m->bridge) &&
+            (m->bridge != NULL &&
+             token != moq_transport_bridge_event_progress_token(m->bridge) &&
              moq_transport_bridge_has_events(m->bridge))) {
             busy = true;
             continue;
@@ -1093,6 +1174,9 @@ static void free_all(moq_quicst_managed_t *m)
     qsm_strfree(&m->alloc, m->sni);
     qsm_strfree(&m->alloc, m->ca_file);
     qsm_strfree(&m->alloc, m->alpn);
+    qsm_strfree(&m->alloc, m->wt_path);
+    qsm_strfree(&m->alloc, m->wt_origin);
+    qsm_strfree(&m->alloc, m->wt_protocols);
     pthread_cond_destroy(&m->cv);
     pthread_mutex_destroy(&m->mu);
     moq_alloc_t a = m->alloc;
@@ -1226,13 +1310,51 @@ moq_result_t moq_quicst_managed_create(const moq_quicst_managed_cfg_t *cfg,
     m->sni = qsm_strdup(&m->alloc, cfg->sni != NULL && cfg->sni[0] ? cfg->sni
                                                                      : cfg->host);
     m->ca_file = qsm_strdup(&m->alloc, cfg->ca_file);
-    m->alpn = qsm_strdup(&m->alloc, alpn);
+    m->alpn = qsm_strdup(&m->alloc, cfg->webtransport ? "h3" : alpn);
+    if (cfg->webtransport) {
+        m->wt_path = qsm_strdup(&m->alloc, cfg->wt_path != NULL && cfg->wt_path[0]
+                                               ? cfg->wt_path : "/moq");
+        m->wt_origin = qsm_strdup(&m->alloc, cfg->wt_origin);
+        if (cfg->wt_protocols != NULL)
+            m->wt_protocols = qsm_offer(&m->alloc, cfg->wt_protocols);
+        if (m->wt_path == NULL || (cfg->wt_origin != NULL && m->wt_origin == NULL) ||
+            (cfg->wt_protocols != NULL && m->wt_protocols == NULL)) {
+            free_all(m);
+            return MOQ_ERR_NOMEM;
+        }
+        if (m->wt_protocols != NULL && m->wt_protocols[0] == '\0') {
+            qsm_strfree(&m->alloc, m->wt_protocols);
+            m->wt_protocols = NULL;
+        }
+    }
     if (m->host == NULL || m->sni == NULL || m->alpn == NULL ||
         (cfg->ca_file != NULL && m->ca_file == NULL)) {
         free_all(m);
         return MOQ_ERR_NOMEM;
     }
-    moq_result_t rc = moq_adapter_target_copy(&m->alloc, cfg->target,
+    /* A WebTransport session names its target; without one, it is what is dialled. */
+    moq_connection_target_t dialled;
+    char authority[300];
+    const moq_connection_target_t *target = cfg->target;
+
+    if (cfg->webtransport && target == NULL) {
+        int n = snprintf(authority, sizeof(authority),
+                         strchr(m->sni, ':') != NULL ? "[%s]:%u" : "%s:%u",
+                         m->sni, (unsigned)cfg->port);
+
+        if (n < 0 || (size_t)n >= sizeof(authority)) {
+            free_all(m);
+            return MOQ_ERR_INVAL;
+        }
+        memset(&dialled, 0, sizeof(dialled));
+        dialled.struct_size = (uint32_t)sizeof(dialled);
+        dialled.target_present = MOQ_BINDING_TARGET_COMPLETE;
+        dialled.authority = (moq_bytes_t){ (const uint8_t *)authority, (size_t)n };
+        dialled.path_query = (moq_bytes_t){ (const uint8_t *)m->wt_path,
+                                            strlen(m->wt_path) };
+        target = &dialled;
+    }
+    moq_result_t rc = moq_adapter_target_copy(&m->alloc, target,
                                               &m->target, &m->target_bytes,
                                               &m->target_bytes_len);
 
@@ -1240,10 +1362,10 @@ moq_result_t moq_quicst_managed_create(const moq_quicst_managed_cfg_t *cfg,
         free_all(m);
         return rc;
     }
-    m->has_target = cfg->target != NULL;
+    m->has_target = target != NULL;
 
-    /* session and bridge */
-    rc = build_session(m, version);
+    /* session and bridge; over WebTransport they wait for the server's answer */
+    rc = cfg->webtransport ? MOQ_OK : build_session(m, version);
     if (rc != MOQ_OK) {
         free_all(m);
         return rc;
@@ -1287,7 +1409,10 @@ moq_result_t moq_quicst_managed_create(const moq_quicst_managed_cfg_t *cfg,
             m->local_port = (uint16_t)atoi(colon + 1);
     }
     m->waker = qs_waker_new(m->ep);
-    m->conn = qs_connect(m->ep, remote, m->sni);
+    m->conn = cfg->webtransport
+        ? qs_wt_connect(m->ep, remote, m->sni, m->wt_path, m->wt_origin,
+                        m->wt_protocols)
+        : qs_connect(m->ep, remote, m->sni);
     if (m->waker == NULL || m->conn == 0) {
         free_all(m);
         return MOQ_ERR_INTERNAL;

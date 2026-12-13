@@ -95,7 +95,7 @@ static const backend_row_t k_backends[] = {
     { "mvfst",          MOQ_TRANSPORT_BACKEND_MVFST,          true,  false },
     { "proxygen",       MOQ_TRANSPORT_BACKEND_PROXYGEN,       false, true  },
     { "wtquic-msquic",  MOQ_TRANSPORT_BACKEND_WTQUIC_MSQUIC,  false, true  },
-    { "quicst",         MOQ_TRANSPORT_BACKEND_QUICST,         true,  false },
+    { "quicst",         MOQ_TRANSPORT_BACKEND_QUICST,         true,  true  },
     { "wtquic-network", MOQ_TRANSPORT_BACKEND_WTQUIC_NETWORK, false, true  },
 };
 

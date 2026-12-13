@@ -232,25 +232,6 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* WebTransport is not offered by quicst: rejected before any transport exists. */
-    {
-        static const moq_version_t v16 = MOQ_VERSION_DRAFT_16;
-        moq_endpoint_cfg_t wc;
-        moq_endpoint_cfg_init(&wc);
-        static const char *wurl = "https://127.0.0.1:4433/moq";
-        wc.url = (moq_bytes_t){ (const uint8_t *)wurl, strlen(wurl) };
-        wc.backend = MOQ_TRANSPORT_BACKEND_QUICST;
-        wc.insecure_skip_verify = true;
-        wc.versions.struct_size = sizeof(moq_version_offer_t);
-        wc.versions.policy = MOQ_VERSION_POLICY_EXACT;
-        wc.versions.versions = &v16;
-        wc.versions.version_count = 1;
-        moq_endpoint_t *wep = NULL;
-        MOQ_TEST_CHECK_EQ_INT((int)moq_endpoint_connect(&wc, &wep),
-                              (int)MOQ_ERR_UNSUPPORTED);
-        MOQ_TEST_CHECK(wep == NULL);
-    }
-
     struct srv sv;
     uint16_t port = 0;
     moq_msquic_managed_t *srv_m = start_server(cert, key, &sv, &port);

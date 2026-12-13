@@ -92,7 +92,7 @@ if(MOQ_BUILD_MSQUIC_MANAGED)
     list(APPEND _MOQ_SERVICE_FACADE_LIBS moq::adapter-msquic-managed)
 endif()
 if(MOQ_BUILD_QUICST_MANAGED)
-    # RAW_QUIC over quicst (exact-version client facade; see src/endpoint.c).
+    # RAW_QUIC and WebTransport over quicst (client facade; see src/endpoint.c).
     # Opt-in only: reached by an explicit backend = QUICST, never by AUTO.
     # CMake-only: the quicst library is found through MOQ_QUICST_ROOT, so this
     # backend is NOT advertised in libmoq-service.pc (see below).
@@ -2361,6 +2361,40 @@ if(MOQ_BUILD_TESTS)
             set_tests_properties(endpoint_msquic_sender_teardown PROPERTIES
                 FIXTURES_REQUIRED service_msquic_certs
                 LABELS "network;msquic" TIMEOUT 120)
+        endif()
+    endif()
+
+    # Both URL forms on BACKEND_QUICST, with no other transport needed.
+    if(MOQ_BUILD_QUICST_MANAGED)
+        add_executable(test_endpoint_quicst_offer
+            tests/test_endpoint_quicst_offer.c)
+        target_link_libraries(test_endpoint_quicst_offer PRIVATE
+            moq::service moq::adapter-quicst-managed)
+        target_include_directories(test_endpoint_quicst_offer PRIVATE
+            ${PROJECT_SOURCE_DIR}/tests/unit
+            ${PROJECT_SOURCE_DIR}/tests/support)
+        add_test(NAME endpoint_quicst_offer COMMAND test_endpoint_quicst_offer)
+        set_tests_properties(endpoint_quicst_offer PROPERTIES
+            LABELS "quicst" TIMEOUT 60)
+    endif()
+
+    # quicst WebTransport against the pico_wt server facade.
+    if(MOQ_BUILD_PICO_WT_MANAGED AND MOQ_BUILD_QUICST_MANAGED)
+        add_executable(test_endpoint_quicst_wt_smoke
+            tests/test_endpoint_quicst_wt_smoke.c)
+        target_link_libraries(test_endpoint_quicst_wt_smoke PRIVATE
+            moq::service moq::adapter-pico-wt-managed
+            moq::adapter-quicst-managed Threads::Threads)
+        target_include_directories(test_endpoint_quicst_wt_smoke PRIVATE
+            ${PROJECT_SOURCE_DIR}/tests/unit
+            ${PROJECT_SOURCE_DIR}/tests/support)
+        if(NOT WIN32)
+            add_test(NAME endpoint_quicst_wt_smoke
+                COMMAND test_endpoint_quicst_wt_smoke
+                    --cert ${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem
+                    --key ${MOQ_PICOQUIC_SOURCE_DIR}/certs/key.pem)
+            set_tests_properties(endpoint_quicst_wt_smoke PROPERTIES
+                LABELS "network;quicst" TIMEOUT 90)
         endif()
     endif()
 

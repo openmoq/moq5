@@ -433,9 +433,7 @@ moq_result_t moq_endpoint_resolve_cfg(const moq_endpoint_cfg_t *cfg,
 #endif
     case MOQ_TRANSPORT_BACKEND_QUICST:
 #ifdef MOQ_SERVICE_HAVE_QUICST_MANAGED
-        /* quicst is raw QUIC only -- it has no WebTransport facade. */
-        if (out->protocol != MOQ_TRANSPORT_PROTOCOL_RAW_QUIC)
-            return MOQ_ERR_UNSUPPORTED;
+        /* quicst serves both protocols (native QUIC and WebTransport). */
         out->backend = MOQ_TRANSPORT_BACKEND_QUICST;
         break;
 #else
@@ -541,7 +539,10 @@ moq_result_t moq_endpoint_resolve_cfg(const moq_endpoint_cfg_t *cfg,
          * WebTransport, so reject rather than silently ignore -- the public
          * contract must not accept a selection it will not apply. */
         if (cfg->wt_profile != (uint32_t)MOQ_WT_PROFILE_BACKEND_DEFAULT &&
-            out->backend != MOQ_TRANSPORT_BACKEND_WTQUIC_MSQUIC)
+            out->backend != MOQ_TRANSPORT_BACKEND_WTQUIC_MSQUIC &&
+            !(out->backend == MOQ_TRANSPORT_BACKEND_QUICST &&
+              out->protocol == MOQ_TRANSPORT_PROTOCOL_WEBTRANSPORT &&
+              cfg->wt_profile == (uint32_t)MOQ_WT_PROFILE_CURRENT))
             return MOQ_ERR_UNSUPPORTED;
         out->wt_profile = cfg->wt_profile;
     }
@@ -1971,14 +1972,28 @@ static moq_result_t ep_create_quicst(moq_endpoint_t *ep,
                                      const moq_endpoint_resolved_t *r,
                                      const moq_endpoint_cfg_t *cfg)
 {
-    /* Exact-version only: the facade creates the MoQ session before the ALPN
-     * handshake and offers one ALPN (same rule as mvfst and MsQuic). */
-    if (ep->alpn_offer_count != 1)
-        return MOQ_ERR_UNSUPPORTED;
+    /* Raw QUIC is exact-version only: the facade creates the MoQ session before
+     * the ALPN handshake and offers one ALPN (same rule as mvfst and MsQuic).
+     * Over WebTransport the server picks from the whole offer. */
+    bool wt = r->protocol == MOQ_TRANSPORT_PROTOCOL_WEBTRANSPORT;
     moq_version_t version = 0;
-    if (!moq_alpn_to_version(ep->alpn_offer[0], strlen(ep->alpn_offer[0]),
-                             &version))
+    char offer[MOQ_ENDPOINT_MAX_VERSIONS * 16];
+    size_t off = 0;
+    if (wt) {
+        for (size_t i = 0; i < ep->alpn_offer_count; i++) {
+            size_t n = strlen(ep->alpn_offer[i]);
+            if (off + n + 2 > sizeof(offer))
+                return MOQ_ERR_INTERNAL;   /* unreachable: 8 short tokens */
+            if (i > 0) offer[off++] = ',';
+            memcpy(offer + off, ep->alpn_offer[i], n);
+            off += n;
+        }
+    } else if (ep->alpn_offer_count != 1 ||
+               !moq_alpn_to_version(ep->alpn_offer[0],
+                                    strlen(ep->alpn_offer[0]), &version)) {
         return MOQ_ERR_UNSUPPORTED;
+    }
+    offer[off] = '\0';
 
     moq_quicst_managed_cfg_t fc;
     moq_quicst_managed_cfg_init(&fc);
@@ -1990,6 +2005,9 @@ static moq_result_t ep_create_quicst(moq_endpoint_t *ep,
     fc.ca_file = cfg->insecure_skip_verify ? NULL : ep->ca_file;
     fc.insecure_skip_verify = cfg->insecure_skip_verify;
     fc.version = version;
+    fc.webtransport = wt;
+    fc.wt_path = wt ? ep->path : NULL;
+    fc.wt_protocols = wt && off > 0 ? offer : NULL;
     /* See the picoquic branch: grant the peer request capacity so it can
      * subscribe to tracks this endpoint publishes. */
     fc.send_request_capacity = true;
@@ -2304,6 +2322,7 @@ static const ep_backend_row_t EP_BACKENDS[] = {
     /* After picoquic: AUTO RAW_QUIC still picks picoquic; quicst is reached
      * only by an explicit backend = QUICST. */
     { MOQ_TRANSPORT_PROTOCOL_RAW_QUIC,     MOQ_TRANSPORT_BACKEND_QUICST,   ep_create_quicst },
+    { MOQ_TRANSPORT_PROTOCOL_WEBTRANSPORT, MOQ_TRANSPORT_BACKEND_QUICST,   ep_create_quicst },
 #endif
 #ifdef MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED
     /* After pico_wt: AUTO WEBTRANSPORT still picks pico_wt; proxygen is
@@ -2452,6 +2471,7 @@ moq_result_t moq_endpoint_connect(const moq_endpoint_cfg_t *cfg,
 #endif
     } else {
 #if !defined(MOQ_SERVICE_HAVE_PICO_WT_MANAGED) && \
+    !defined(MOQ_SERVICE_HAVE_QUICST_MANAGED) && \
     !defined(MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED) && \
     !defined(MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED) && \
     !defined(MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED) && \

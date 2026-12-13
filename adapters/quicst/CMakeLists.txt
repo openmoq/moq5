@@ -1,5 +1,5 @@
-# MoQ over raw QUIC on quicst (https://github.com/mondain/quicst): a client
-# facade over quicst's C API. Opt-in (MOQ_BUILD_QUICST_MANAGED); picoquic stays
+# MoQ on quicst (https://github.com/mondain/quicst), over raw QUIC or
+# WebTransport: a client facade over quicst's C API. Opt-in (MOQ_BUILD_QUICST_MANAGED); picoquic stays
 # the default. The quicst library is found through MOQ_QUICST_ROOT (a checkout,
 # header under crates/quic-capi/include, library under target/release) and is
 # built with cargo at configure time when it is missing.

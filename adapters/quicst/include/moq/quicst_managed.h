@@ -34,7 +34,7 @@
  * of an accepted connection closes it and returns once the listener has let
  * go of it. Destroy every accepted connection before the listener.
  *
- * Scope: raw QUIC (no WebTransport), client and server. Streams, datagrams,
+ * Scope: raw QUIC, client and server; WebTransport, client only. Streams, datagrams,
  * stream priorities (MOQT 7.2 order), reliable reset (RESET_STREAM_AT, when
  * the peer offers it) and commit reports are carried. Outbound flush
  * observation is not offered (poll_flush reports MOQ_ERR_UNSUPPORTED, like
@@ -84,6 +84,15 @@ typedef struct moq_quicst_managed_cfg {
      * would return must wake(). */
     uint64_t (*app_deadline_us)(void *ctx);
     void *app_deadline_ctx;
+    /* WebTransport (over HTTP/3; quicst speaks drafts 16 and 17 as a client). The connection
+     * offers ALPN h3 and asks for a session; the MoQ version is the one the server picks from
+     * wt_protocols, so moq_quicst_managed_session() is NULL until it has answered. A refusal,
+     * or a missing, unknown or un-offered choice, is terminal and fatal. */
+    bool webtransport;
+    const char *wt_path;               /* NULL = "/moq" */
+    const char *wt_origin;             /* NULL = none */
+    const char *wt_protocols;          /* comma separated, most wanted first; NULL = no offer,
+                                        * `version` is used */
 } moq_quicst_managed_cfg_t;
 
 MOQ_API void moq_quicst_managed_cfg_init(moq_quicst_managed_cfg_t *cfg);
