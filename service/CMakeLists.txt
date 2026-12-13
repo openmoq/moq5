@@ -91,6 +91,14 @@ if(MOQ_BUILD_MSQUIC_MANAGED)
     list(APPEND _MOQ_SERVICE_FACADE_DEFS MOQ_SERVICE_HAVE_MSQUIC_MANAGED=1)
     list(APPEND _MOQ_SERVICE_FACADE_LIBS moq::adapter-msquic-managed)
 endif()
+if(MOQ_BUILD_QUICST_MANAGED)
+    # RAW_QUIC over quicst (exact-version client facade; see src/endpoint.c).
+    # Opt-in only: reached by an explicit backend = QUICST, never by AUTO.
+    # CMake-only: the quicst library is found through MOQ_QUICST_ROOT, so this
+    # backend is NOT advertised in libmoq-service.pc (see below).
+    list(APPEND _MOQ_SERVICE_FACADE_DEFS MOQ_SERVICE_HAVE_QUICST_MANAGED=1)
+    list(APPEND _MOQ_SERVICE_FACADE_LIBS moq::adapter-quicst-managed)
+endif()
 if(MOQ_BUILD_ADAPTER_PROXYGEN)
     # WebTransport over proxygen (multi-version negotiation; see src/endpoint.c).
     # The managed C facade is moq::adapter-proxygen-wt-managed. CMake-only:
@@ -197,7 +205,7 @@ endif()
 # picoquic-only service.) MsQuic is the same story: msquic::msquic is a CMake
 # package with no pkg-config, so an MsQuic-enabled service is CMake-only too.
 if(NOT MOQ_BUILD_ADAPTER_MVFST AND NOT MOQ_BUILD_ADAPTER_PROXYGEN
-   AND NOT MOQ_BUILD_MSQUIC_MANAGED)
+   AND NOT MOQ_BUILD_MSQUIC_MANAGED AND NOT MOQ_BUILD_QUICST_MANAGED)
     set(LIBMOQ_SERVICE_PC_REQUIRES "libmoq")
     if(MOQ_BUILD_PICO_WT_MANAGED)
         string(APPEND LIBMOQ_SERVICE_PC_REQUIRES " libmoq-pico-wt-managed")
@@ -2353,6 +2361,39 @@ if(MOQ_BUILD_TESTS)
             set_tests_properties(endpoint_msquic_sender_teardown PROPERTIES
                 FIXTURES_REQUIRED service_msquic_certs
                 LABELS "network;msquic" TIMEOUT 120)
+        endif()
+    endif()
+
+    # Explicit quicst backend selection against a managed MsQuic server peer:
+    # two independent QUIC stacks over a real raw-QUIC MoQ loopback.
+    if(MOQ_BUILD_MSQUIC_MANAGED AND MOQ_BUILD_QUICST_MANAGED)
+        add_executable(test_endpoint_quicst_smoke
+            tests/test_endpoint_quicst_smoke.c)
+        target_link_libraries(test_endpoint_quicst_smoke PRIVATE
+            moq::service moq::adapter-msquic-managed
+            moq::adapter-quicst-managed Threads::Threads)
+        target_include_directories(test_endpoint_quicst_smoke PRIVATE
+            ${PROJECT_SOURCE_DIR}/tests/unit
+            ${PROJECT_SOURCE_DIR}/tests/support
+            ${PROJECT_SOURCE_DIR}/adapters/msquic/tests)
+        find_program(MOQ_OPENSSL openssl)
+        if(MOQ_OPENSSL AND NOT WIN32)
+            add_test(NAME service_quicst_gen_certs
+                COMMAND ${MOQ_OPENSSL} req -x509 -newkey rsa:2048
+                    -sha256 -days 30 -nodes
+                    -keyout ${CMAKE_CURRENT_BINARY_DIR}/quicst_key.pem
+                    -out ${CMAKE_CURRENT_BINARY_DIR}/quicst_cert.pem
+                    -subj /CN=localhost)
+            set_tests_properties(service_quicst_gen_certs PROPERTIES
+                FIXTURES_SETUP service_quicst_certs
+                LABELS "network;quicst")
+            add_test(NAME endpoint_quicst_smoke
+                COMMAND test_endpoint_quicst_smoke
+                    --cert ${CMAKE_CURRENT_BINARY_DIR}/quicst_cert.pem
+                    --key ${CMAKE_CURRENT_BINARY_DIR}/quicst_key.pem)
+            set_tests_properties(endpoint_quicst_smoke PROPERTIES
+                FIXTURES_REQUIRED service_quicst_certs
+                LABELS "network;quicst" TIMEOUT 120)
         endif()
     endif()
 

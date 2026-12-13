@@ -123,6 +123,9 @@ static bool ep_backend_hosts_version(moq_transport_backend_t backend,
 #ifdef MOQ_SERVICE_HAVE_MSQUIC_MANAGED
 #include <moq/msquic_managed.h>
 #endif
+#ifdef MOQ_SERVICE_HAVE_QUICST_MANAGED
+#include <moq/quicst_managed.h>
+#endif
 #ifdef MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED
 #include <moq/proxygen_wt_managed.h>
 #endif
@@ -424,6 +427,16 @@ moq_result_t moq_endpoint_resolve_cfg(const moq_endpoint_cfg_t *cfg,
         if (out->protocol != MOQ_TRANSPORT_PROTOCOL_WEBTRANSPORT)
             return MOQ_ERR_UNSUPPORTED;
         out->backend = MOQ_TRANSPORT_BACKEND_WTQUIC_NETWORK;
+        break;
+#else
+        return MOQ_ERR_UNSUPPORTED;
+#endif
+    case MOQ_TRANSPORT_BACKEND_QUICST:
+#ifdef MOQ_SERVICE_HAVE_QUICST_MANAGED
+        /* quicst is raw QUIC only -- it has no WebTransport facade. */
+        if (out->protocol != MOQ_TRANSPORT_PROTOCOL_RAW_QUIC)
+            return MOQ_ERR_UNSUPPORTED;
+        out->backend = MOQ_TRANSPORT_BACKEND_QUICST;
         break;
 #else
         return MOQ_ERR_UNSUPPORTED;
@@ -874,6 +887,7 @@ static ep_task_t *ep_pop_task(moq_endpoint_t *ep)
     defined(MOQ_SERVICE_HAVE_PICO_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MVFST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED) || \
+    defined(MOQ_SERVICE_HAVE_QUICST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED) || \
@@ -928,6 +942,7 @@ static void ep_drain_posted(moq_endpoint_t *ep, moq_session_t *session,
     defined(MOQ_SERVICE_HAVE_PICO_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MVFST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED) || \
+    defined(MOQ_SERVICE_HAVE_QUICST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED) || \
@@ -1088,6 +1103,17 @@ static int ep_msquic_pump(moq_msquic_managed_t *m,
 }
 #endif
 
+#ifdef MOQ_SERVICE_HAVE_QUICST_MANAGED
+/* quicst managed pump: a single-connection client; the session accessor is valid
+ * inside the pump window on the network thread. */
+static int ep_quicst_pump(moq_quicst_managed_t *m, uint64_t now_us, void *ctx)
+{
+    moq_endpoint_t *ep = (moq_endpoint_t *)ctx;
+    ep_pump_cycle(ep, moq_quicst_managed_session(m), now_us);
+    return 0;
+}
+#endif
+
 #ifdef MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED
 static int ep_proxygen_pump(moq_proxygen_wt_managed_t *m, uint64_t now_us,
                             void *ctx)
@@ -1203,6 +1229,7 @@ static int ep_configure_quic(picoquic_quic_t *quic, void *ctx)
  * TLS/certificate failure apart from a plain transport failure. */
 #if defined(MOQ_SERVICE_HAVE_MVFST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED) || \
+    defined(MOQ_SERVICE_HAVE_QUICST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED) || \
@@ -1334,6 +1361,31 @@ static const ep_backend_vtable_t MVFST_VT = {
     mvfst_vt_wait, mvfst_vt_wake, mvfst_vt_negver, mvfst_vt_is_fatal,
     mvfst_vt_fatal_code, mvfst_vt_clean_closed, mvfst_vt_drain_state,
     mvfst_vt_stop, mvfst_vt_destroy, mvfst_vt_terminal,
+    NULL,         /* drain_invalidate */
+};
+#endif
+
+#ifdef MOQ_SERVICE_HAVE_QUICST_MANAGED
+static moq_result_t  quicst_vt_wait(void *f, uint64_t t) { return moq_quicst_managed_wait((moq_quicst_managed_t *)f, t); }
+static void          quicst_vt_wake(void *f) { (void)moq_quicst_managed_wake((moq_quicst_managed_t *)f); }
+static moq_version_t quicst_vt_negver(void *f) { return moq_quicst_managed_negotiated_version((moq_quicst_managed_t *)f); }
+static bool          quicst_vt_is_fatal(void *f) { return moq_quicst_managed_is_fatal((moq_quicst_managed_t *)f); }
+static uint64_t      quicst_vt_fatal_code(void *f) { return moq_quicst_managed_fatal_code((moq_quicst_managed_t *)f); }
+static bool          quicst_vt_clean_closed(void *f) { return moq_quicst_managed_is_closed((moq_quicst_managed_t *)f); }
+/* No outbound-flush probe yet -> drain unsupported (mapped to MOQ_ERR_UNSUPPORTED
+ * by the caller rather than silently claiming drain), like mvfst. */
+static int           quicst_vt_drain_state(void *f) { (void)f; return EP_DRAIN_UNSUPPORTED; }
+static moq_result_t  quicst_vt_stop(void *f) { return moq_quicst_managed_stop((moq_quicst_managed_t *)f); }
+static void          quicst_vt_destroy(void *f) { moq_quicst_managed_destroy((moq_quicst_managed_t *)f); }
+static void          quicst_vt_terminal(void *f, moq_endpoint_terminal_reason_t *r, uint64_t *d) {
+    ep_classify_generic(moq_quicst_managed_is_fatal((moq_quicst_managed_t *)f),
+        moq_quicst_managed_fatal_code((moq_quicst_managed_t *)f),
+        moq_quicst_managed_is_closed((moq_quicst_managed_t *)f), r, d);
+}
+static const ep_backend_vtable_t QUICST_VT = {
+    quicst_vt_wait, quicst_vt_wake, quicst_vt_negver, quicst_vt_is_fatal,
+    quicst_vt_fatal_code, quicst_vt_clean_closed, quicst_vt_drain_state,
+    quicst_vt_stop, quicst_vt_destroy, quicst_vt_terminal,
     NULL,         /* drain_invalidate */
 };
 #endif
@@ -1551,6 +1603,7 @@ void moq_endpoint_wake(moq_endpoint_t *ep)
     defined(MOQ_SERVICE_HAVE_PICO_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MVFST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED) || \
+    defined(MOQ_SERVICE_HAVE_QUICST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED) || \
@@ -1612,6 +1665,7 @@ static bool ep_terminal(const moq_endpoint_t *ep)
     defined(MOQ_SERVICE_HAVE_PICO_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MVFST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED) || \
+    defined(MOQ_SERVICE_HAVE_QUICST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED) || \
@@ -1671,6 +1725,7 @@ static void ep_free_strings(moq_endpoint_t *ep)
     defined(MOQ_SERVICE_HAVE_PICO_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MVFST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED) || \
+    defined(MOQ_SERVICE_HAVE_QUICST_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED) || \
     defined(MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED) || \
@@ -1907,6 +1962,52 @@ static moq_result_t ep_create_msquic(moq_endpoint_t *ep,
     if (crc < 0) return crc;
     ep->facade = fac;
     ep->vt = &MSQUIC_VT;
+    return MOQ_OK;
+}
+#endif
+
+#ifdef MOQ_SERVICE_HAVE_QUICST_MANAGED
+static moq_result_t ep_create_quicst(moq_endpoint_t *ep,
+                                     const moq_endpoint_resolved_t *r,
+                                     const moq_endpoint_cfg_t *cfg)
+{
+    /* Exact-version only: the facade creates the MoQ session before the ALPN
+     * handshake and offers one ALPN (same rule as mvfst and MsQuic). */
+    if (ep->alpn_offer_count != 1)
+        return MOQ_ERR_UNSUPPORTED;
+    moq_version_t version = 0;
+    if (!moq_alpn_to_version(ep->alpn_offer[0], strlen(ep->alpn_offer[0]),
+                             &version))
+        return MOQ_ERR_UNSUPPORTED;
+
+    moq_quicst_managed_cfg_t fc;
+    moq_quicst_managed_cfg_init(&fc);
+    fc.alloc = &ep->alloc;
+    fc.perspective = MOQ_PERSPECTIVE_CLIENT;
+    fc.host = ep->host;
+    fc.port = (uint16_t)r->url.port;
+    fc.sni = ep->sni;                   /* explicit SNI or the URL host */
+    fc.ca_file = cfg->insecure_skip_verify ? NULL : ep->ca_file;
+    fc.insecure_skip_verify = cfg->insecure_skip_verify;
+    fc.version = version;
+    /* See the picoquic branch: grant the peer request capacity so it can
+     * subscribe to tracks this endpoint publishes. */
+    fc.send_request_capacity = true;
+    fc.initial_request_capacity = 64;
+    fc.target = ep->target.target_present ? &ep->target : NULL;
+    fc.on_pump = ep_quicst_pump;
+    fc.user_ctx = ep;
+    /* Same idle-publisher policy as the picoquic raw-QUIC backend: emit QUIC
+     * keepalive before common relay idle timers can reap a quiet publisher. */
+    fc.keep_alive_interval_ms = 15000;
+    /* app service-deadline (media_sender catalog refresh, etc.) */
+    fc.app_deadline_us = moq_endpoint_app_deadline_us;
+    fc.app_deadline_ctx = ep;
+    moq_quicst_managed_t *fac = NULL;
+    moq_result_t crc = moq_quicst_managed_create(&fc, &fac);
+    if (crc < 0) return crc;
+    ep->facade = fac;
+    ep->vt = &QUICST_VT;
     return MOQ_OK;
 }
 #endif
@@ -2199,6 +2300,11 @@ static const ep_backend_row_t EP_BACKENDS[] = {
      * intended path for future sharded relay work. */
     { MOQ_TRANSPORT_PROTOCOL_RAW_QUIC,     MOQ_TRANSPORT_BACKEND_MSQUIC,   ep_create_msquic },
 #endif
+#ifdef MOQ_SERVICE_HAVE_QUICST_MANAGED
+    /* After picoquic: AUTO RAW_QUIC still picks picoquic; quicst is reached
+     * only by an explicit backend = QUICST. */
+    { MOQ_TRANSPORT_PROTOCOL_RAW_QUIC,     MOQ_TRANSPORT_BACKEND_QUICST,   ep_create_quicst },
+#endif
 #ifdef MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED
     /* After pico_wt: AUTO WEBTRANSPORT still picks pico_wt; proxygen is
      * reached only by an explicit backend = PROXYGEN. */
@@ -2330,6 +2436,7 @@ moq_result_t moq_endpoint_connect(const moq_endpoint_cfg_t *cfg,
     !defined(MOQ_SERVICE_HAVE_PICO_WT_MANAGED) && \
     !defined(MOQ_SERVICE_HAVE_MVFST_MANAGED) && \
     !defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED) && \
+    !defined(MOQ_SERVICE_HAVE_QUICST_MANAGED) && \
     !defined(MOQ_SERVICE_HAVE_PROXYGEN_WT_MANAGED) && \
     !defined(MOQ_SERVICE_HAVE_WTQUIC_NETWORK_MANAGED) && \
     !defined(MOQ_SERVICE_HAVE_WTQUIC_MSQUIC_MANAGED) && \
@@ -2339,7 +2446,8 @@ moq_result_t moq_endpoint_connect(const moq_endpoint_cfg_t *cfg,
     if (r.protocol == MOQ_TRANSPORT_PROTOCOL_RAW_QUIC) {
 #if !defined(MOQ_SERVICE_HAVE_PQ_THREADED) && \
     !defined(MOQ_SERVICE_HAVE_MVFST_MANAGED) && \
-    !defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED)
+    !defined(MOQ_SERVICE_HAVE_MSQUIC_MANAGED) && \
+    !defined(MOQ_SERVICE_HAVE_QUICST_MANAGED)
         return MOQ_ERR_UNSUPPORTED;   /* no raw-QUIC facade built */
 #endif
     } else {

@@ -11,7 +11,7 @@
  * negotiation, TLS, the catalog subscription, and object parsing.
  *
  * Usage: media_receive <url> <namespace> [track] [--insecure-skip-verify]
- *                      [--backend NAME] [--draft 16|18]
+ *                      [--backend NAME] [--draft 16|18|22]
  *   url        moqt://host:port           (raw QUIC), or
  *              https://host:port/path     (WebTransport)
  *   namespace  slash-separated, e.g. "example" or "live/cam1"
@@ -72,10 +72,10 @@ static void print_usage(const char *prog)
 {
     fprintf(stderr,
         "usage: %s <url> <namespace> [track] [--insecure-skip-verify]\n"
-        "       [--backend NAME] [--draft 16|18]\n"
+        "       [--backend NAME] [--draft 16|18|22]\n"
         "  --backend NAME  auto|picoquic|msquic|mvfst|proxygen|"
         "wtquic-msquic|wtquic-network\n"
-        "  --draft N       offer exactly draft 16 or 18; omit to negotiate\n"
+        "  --draft N       offer exactly draft 16, 18 or 22; omit to negotiate\n"
         "  --insecure-skip-verify  disable TLS certificate verification\n"
         "                          (LOCAL/self-signed testing ONLY)\n",
         prog);
@@ -95,6 +95,7 @@ static const backend_row_t k_backends[] = {
     { "mvfst",          MOQ_TRANSPORT_BACKEND_MVFST,          true,  false },
     { "proxygen",       MOQ_TRANSPORT_BACKEND_PROXYGEN,       false, true  },
     { "wtquic-msquic",  MOQ_TRANSPORT_BACKEND_WTQUIC_MSQUIC,  false, true  },
+    { "quicst",         MOQ_TRANSPORT_BACKEND_QUICST,         true,  false },
     { "wtquic-network", MOQ_TRANSPORT_BACKEND_WTQUIC_NETWORK, false, true  },
 };
 
@@ -103,7 +104,7 @@ static int parse_draft(const char *s)
     if (!s || !*s) return 0;
     char *end = NULL;
     long v = strtol(s, &end, 10);
-    if (*end != '\0' || (v != 16 && v != 18)) return -1;
+    if (*end != '\0' || (v != 16 && v != 18 && v != 22)) return -1;
     return (int)v;
 }
 

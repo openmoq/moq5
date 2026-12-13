@@ -95,6 +95,7 @@ option(MOQ_BUILD_WTQUIC_NETWORK_MANAGED
 option(MOQ_BUILD_WTQUIC_MSQUIC_MANAGED
     "Build the managed MoQ facade over wtquic's MsQuic backend" OFF)
 option(MOQ_BUILD_MSQUIC_MANAGED    "Build managed MsQuic raw-QUIC helper" OFF)
+option(MOQ_BUILD_QUICST_MANAGED    "Build managed quicst raw-QUIC client (needs MOQ_QUICST_ROOT)" OFF)
 option(MOQ_PICO_WT_BUILD_LOOPBACK "Build pico_wt loopback test (needs picoquic-test)" OFF)
 option(MOQ_BUILD_PICO_WT_MANAGED  "Build managed picoquic WebTransport helper" OFF)
 option(MOQ_BUILD_WASM_WT_MANAGED  "Build the browser (Emscripten) WebTransport facade" OFF)
@@ -404,6 +405,11 @@ if(MOQ_BUILD_WASM_WT_MANAGED)
             "(emcmake cmake ...): it drives the browser's WebTransport API")
     endif()
     add_subdirectory(adapters/wasm_wt)
+endif()
+
+# -- quicst (raw MoQ over QUIC on the quicst engine) ------------------
+if(MOQ_BUILD_QUICST_MANAGED)
+    add_subdirectory(adapters/quicst)
 endif()
 
 if(MOQ_BUILD_PICO_WT_MANAGED AND NOT MOQ_BUILD_ADAPTER_PICO_WT)
