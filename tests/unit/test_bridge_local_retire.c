@@ -23,6 +23,9 @@
  *   - a real FIN the bridge still owes the session goes first and settles the
  *     stream as a FIN (the release path is not taken);
  *   - a stream stopped by an expired done wait is released the same way;
+ *   - a stream whose session entry is not marked stopped when the release is
+ *     first tried keeps its mapping and its receive entry, and both are
+ *     released by a later service pass once the entry is stopped;
  *   - on a still-valid subscription or publication binding the release counts
  *     the stream once toward the done's Stream Count (and the done then
  *     surfaces exactly once); an identity-only record counts nothing;
@@ -422,10 +425,10 @@ static void close_groups(pair_t *p, track_t *t)
 /* -- cases ------------------------------------------------------------ */
 
 enum { RETIRE, RETRY, INLINE, REFUSED, ACTIVE, CONTROL, HELD, FIN_FIRST, EXPIRY, TEARDOWN,
-       COUNT_SUB, COUNT_PUB, FILL_RETIRE, FETCH_CANCEL, CASE_COUNT };
+       COUNT_SUB, COUNT_PUB, FILL_RETIRE, FETCH_CANCEL, STOPPED_LATE, CASE_COUNT };
 static const char *const case_names[] = { "retire", "retry-order", "inline", "refused",
     "active", "control", "held", "fin-first", "expiry", "teardown", "count-subscription",
-    "count-publication", "fill-retire", "fetch-cancel" };
+    "count-publication", "fill-retire", "fetch-cancel", "stopped-late" };
 
 /* A subscriber cancels one fill of a live subscription: its stream is
  * STOPped (accepted), the publisher's answer is never reported, and the
@@ -747,7 +750,7 @@ static void run(moq_version_t v, int which)
     opts_t o = { 0 };
     if (which == HELD) { o.client_max_data_streams = 1; o.client_hold_input = true; }
     if (which == FIN_FIRST) o.client_max_events = 2;
-    if (which == EXPIRY) o.done_wait_us = 50000;
+    if (which == EXPIRY || which == STOPPED_LATE) o.done_wait_us = 50000;
     if (!pair_open(p, v, &o)) { CHECK(!"pair open"); goto out; }
     if (which == FILL_RETIRE) {
         if (moq_session_supports_fill(p->c)) run_fill(p);
@@ -839,7 +842,7 @@ static void run(moq_version_t v, int which)
         CHECK(seen.finished == 0 && seen.resets == 0);
         goto out;
     }
-    if (which == EXPIRY) {
+    if (which == EXPIRY || which == STOPPED_LATE) {
         /* Stream count 1: the done waits for this stream, whose FIN never
          * arrives. The wait expires (the done surfaces, the stream is
          * stopped); then the transport finishes the stream and its stopped
@@ -865,6 +868,35 @@ static void run(moq_version_t v, int which)
         CHECK(swallowed(p, sid));                 /* the expiry stopped it */
         e = bridge_find_by_id(p->cb, sid);
         CHECK(e != NULL && e->local_stop_accepted);
+        if (which == STOPPED_LATE) {
+            /* The session's entry is not marked stopped when the transport
+             * finishes the stream (forced here: the entry is parked in
+             * another state across one pass). The first try releases
+             * nothing. Both of the entry's triggers, the accepted STOP and
+             * the report, have fired by then, so the bridge itself must try
+             * again: once the entry is stopped, the next pass releases the
+             * mapping and the receive entry. */
+            int rs = -1;
+            for (size_t i = 0; i < p->c->rx_cap; i++)
+                if (p->c->rx_streams[i].active &&
+                    p->c->rx_streams[i].stream_ref._v == ref._v) rs = (int)i;
+            CHECK(rs >= 0 && p->c->rx_streams[rs].parse_state == MOQ_RX_STOPPED);
+            if (rs < 0) goto out;
+            p->c->rx_streams[rs].parse_state = MOQ_RX_AWAITING_OBJECT;
+            CHECK(moq_transport_bridge_on_peer_stream_terminal(p->cb, sid, p->now) == MOQ_OK);
+            moq_transport_bridge_service(p->cb, p->now);
+            e = bridge_find_by_id(p->cb, sid);
+            CHECK(e != NULL && e->active && e->transport_final);
+            CHECK(session_owner(p->c, ref) == 1);
+            CHECK(!moq_transport_bridge_is_fatal(p->cb));
+            p->c->rx_streams[rs].parse_state = MOQ_RX_STOPPED;
+            moq_transport_bridge_service(p->cb, p->now);
+            CHECK(bridge_find_by_id(p->cb, sid) == NULL);
+            CHECK(session_owner(p->c, ref) == 0);
+            CHECK(!peer_fin_noted(p->c, ref));
+            CHECK(!moq_transport_bridge_is_fatal(p->cb));
+            goto out;
+        }
         int done_before = seen.done;
         uint64_t processed1 = slot >= 0 ? p->c->subs[slot].processed_stream_count : 0;
         CHECK(moq_transport_bridge_on_peer_stream_terminal(p->cb, sid, p->now) == MOQ_OK);
