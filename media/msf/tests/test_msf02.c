@@ -290,6 +290,11 @@ static void test_revisions_supported(void)
     CHECK(!moq_msf_revision_supported(MOQ_MSF_REVISION_02 + 1));
     CHECK(!moq_msf_revision_supported(UINT32_MAX));
 
+    CHECK(strcmp(moq_msf_revision_name(MOQ_MSF_REVISION_01), "MSF-01") == 0);
+    CHECK(strcmp(moq_msf_revision_name(MOQ_MSF_REVISION_02), "MSF-02") == 0);
+    CHECK(strcmp(moq_msf_revision_name(MOQ_MSF_REVISION_02 + 1), "") == 0);
+    CHECK(strcmp(moq_msf_revision_name(UINT32_MAX), "") == 0);
+
     /* The encoder accepts exactly the listed revisions. */
     moq_msf_catalog_t cat;
     memset(&cat, 0, sizeof(cat));

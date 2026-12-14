@@ -1031,6 +1031,10 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn moq_msf_revisions_supported(out: *mut moq_msf_revision_t, cap: usize) -> usize;
 }
+unsafe extern "C" {
+    #[doc = " The revision's display name, \"MSF-01\" or \"MSF-02\" (\"\" for a revision this\n build does not support). It names the specification, not the catalog's\n \"version\" value."]
+    pub fn moq_msf_revision_name(revision: moq_msf_revision_t) -> *const ::std::os::raw::c_char;
+}
 #[doc = " MSF-01 media timeline template (§5.2.15 / §7.4): a fixed-duration-segment\n media timeline expressed inline on a media track, as the JSON array\n   [startMediaTime, deltaMediaTime, [startGroup,startObject],\n    [deltaGroup,deltaObject], startWallclock, deltaWallclock]\n All six values are non-negative integers: media/wallclock times are\n milliseconds and the Location pairs are MOQT Group/Object IDs (and deltas).\n The entry n is computed as mediaTime[n]=start+(n*delta), location[n]=\n [startGroup+(n*deltaGroup), startObject+(n*deltaObject)], likewise wallclock."]
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]

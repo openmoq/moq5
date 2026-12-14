@@ -105,25 +105,34 @@ moq_msf_revision_t moq_msf_catalog_revision_of(const moq_msf_catalog_t *cat)
 }
 
 /* Newest first: the order moq_msf_revisions_supported() lists them in. */
-static const moq_msf_revision_t supported_revisions[] = {
-    MOQ_MSF_REVISION_02,
-    MOQ_MSF_REVISION_01,
+static const struct {
+    moq_msf_revision_t revision;
+    const char        *name;
+} supported_revisions[] = {
+    { MOQ_MSF_REVISION_02, "MSF-02" },
+    { MOQ_MSF_REVISION_01, "MSF-01" },
 };
 #define SUPPORTED_REVISION_COUNT \
     (sizeof(supported_revisions) / sizeof(supported_revisions[0]))
 
-bool moq_msf_revision_supported(moq_msf_revision_t revision)
+const char *moq_msf_revision_name(moq_msf_revision_t revision)
 {
     for (size_t i = 0; i < SUPPORTED_REVISION_COUNT; i++) {
-        if (supported_revisions[i] == revision) return true;
+        if (supported_revisions[i].revision == revision)
+            return supported_revisions[i].name;
     }
-    return false;
+    return "";
+}
+
+bool moq_msf_revision_supported(moq_msf_revision_t revision)
+{
+    return moq_msf_revision_name(revision)[0] != '\0';
 }
 
 size_t moq_msf_revisions_supported(moq_msf_revision_t *out, size_t cap)
 {
     for (size_t i = 0; out && i < SUPPORTED_REVISION_COUNT && i < cap; i++)
-        out[i] = supported_revisions[i];
+        out[i] = supported_revisions[i].revision;
     return SUPPORTED_REVISION_COUNT;
 }
 

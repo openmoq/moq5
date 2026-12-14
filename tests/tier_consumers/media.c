@@ -70,5 +70,6 @@ int main(void)
     CHECK(moq_msf_init_data_property_type(NULL, &value) == MOQ_ERR_INVAL);
     CHECK(moq_msf_revisions_supported(NULL, 0) > 0);
     CHECK(moq_msf_revision_supported(MOQ_MSF_REVISION_01));
+    CHECK(moq_msf_revision_name(MOQ_MSF_REVISION_01)[0] != '\0');
     return 0;
 }

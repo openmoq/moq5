@@ -78,6 +78,11 @@ MOQ_API bool   moq_msf_revision_supported(moq_msf_revision_t revision);
 
 MOQ_API size_t moq_msf_revisions_supported(moq_msf_revision_t *out, size_t cap);
 
+/* The revision's display name, "MSF-01" or "MSF-02" ("" for a revision this
+ * build does not support). It names the specification, not the catalog's
+ * "version" value. */
+MOQ_API const char *moq_msf_revision_name(moq_msf_revision_t revision);
+
 #define MOQ_MSF_CATALOG_TRACK_NAME     "catalog"
 #define MOQ_MSF_CATALOG_TRACK_NAME_LEN 7
 
