@@ -4194,6 +4194,10 @@ moq_result_t fill_on_data_stop(moq_session_t *s, moq_stream_ref_t ref, uint64_t 
 /* Receive-side helper (session_receive.c): put a bound fill stream into the
  * stopped/discard state after its STOP_DATA was queued. */
 void rx_fill_stopped(moq_session_t *s, moq_stream_ref_t ref);
+/* Receive-side helper (session_receive.c): put a data stream into the
+ * stopped/discard state after a STOP_DATA for it was queued outside the
+ * receive path (a cancelled or torn-down FETCH). */
+void rx_data_stopped(moq_session_t *s, moq_stream_ref_t ref);
 
 /* Fetcher-role completion: the FETCH holds both its FETCH_OK and its data
  * stream's FIN. `_fits` reports whether the commit can run now -- one event,
