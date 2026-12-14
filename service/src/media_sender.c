@@ -414,7 +414,7 @@ moq_result_t sender_validate_cfg(const moq_media_sender_cfg_t *cfg)
         !sender_companion_d22(companion))
         return MOQ_ERR_INVAL;
     moq_msf_revision_t rev = sender_cfg_catalog_revision(cfg);
-    if (rev != MOQ_MSF_REVISION_01 && rev != MOQ_MSF_REVISION_02)
+    if (!moq_msf_revision_supported(rev))
         return MOQ_ERR_INVAL;
     if (cfg->namespace_.count == 0 || !cfg->namespace_.parts)
         return MOQ_ERR_INVAL;

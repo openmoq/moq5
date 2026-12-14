@@ -68,5 +68,7 @@ int main(void)
     CHECK(moq_msf_switch_point_group(2, 0, 15, 30, &value) == MOQ_OK &&
           value == 1);
     CHECK(moq_msf_init_data_property_type(NULL, &value) == MOQ_ERR_INVAL);
+    CHECK(moq_msf_revisions_supported(NULL, 0) > 0);
+    CHECK(moq_msf_revision_supported(MOQ_MSF_REVISION_01));
     return 0;
 }

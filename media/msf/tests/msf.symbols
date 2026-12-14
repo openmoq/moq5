@@ -22,6 +22,8 @@ moq_msf_mpeg2ts_mode_name
 moq_msf_mpeg2ts_timestamp_mode_name
 moq_msf_namespace_split
 moq_msf_packaging_metadata_find
+moq_msf_revision_supported
+moq_msf_revisions_supported
 moq_msf_switch_point_group
 moq_msf_track_locmaf
 moq_msf_track_locmaf_check

@@ -104,6 +104,29 @@ moq_msf_revision_t moq_msf_catalog_revision_of(const moq_msf_catalog_t *cat)
                ? cat->revision : MOQ_MSF_REVISION_01;
 }
 
+/* Newest first: the order moq_msf_revisions_supported() lists them in. */
+static const moq_msf_revision_t supported_revisions[] = {
+    MOQ_MSF_REVISION_02,
+    MOQ_MSF_REVISION_01,
+};
+#define SUPPORTED_REVISION_COUNT \
+    (sizeof(supported_revisions) / sizeof(supported_revisions[0]))
+
+bool moq_msf_revision_supported(moq_msf_revision_t revision)
+{
+    for (size_t i = 0; i < SUPPORTED_REVISION_COUNT; i++) {
+        if (supported_revisions[i] == revision) return true;
+    }
+    return false;
+}
+
+size_t moq_msf_revisions_supported(moq_msf_revision_t *out, size_t cap)
+{
+    for (size_t i = 0; out && i < SUPPORTED_REVISION_COUNT && i < cap; i++)
+        out[i] = supported_revisions[i];
+    return SUPPORTED_REVISION_COUNT;
+}
+
 size_t moq_msf_publish_tracks_of(const moq_msf_catalog_t *cat,
                                  const moq_msf_track_t **tracks)
 {
@@ -2068,7 +2091,7 @@ static moq_result_t apply_run(const moq_alloc_t *alloc,
     if (base->delta_update) return MOQ_ERR_INVAL;     /* base must be independent */
     if (!delta->delta_update) return MOQ_ERR_INVAL;   /* delta must be a delta */
     moq_msf_revision_t rev = moq_msf_catalog_revision_of(base);
-    if (rev != MOQ_MSF_REVISION_01 && rev != MOQ_MSF_REVISION_02)
+    if (!moq_msf_revision_supported(rev))
         return MOQ_ERR_INVAL;
     /* Never downgrade an MSF-02 catalog into the MSF-01 extent. */
     if (rev == MOQ_MSF_REVISION_02 &&
@@ -3960,7 +3983,7 @@ static moq_result_t catalog_encode_impl(const moq_alloc_t *alloc,
     if (moq_msf_extent_of(cat->struct_size) == MSF_EXTENT_PARTIAL)
         return MOQ_ERR_INVAL;
     moq_msf_revision_t rev = moq_msf_catalog_revision_of(cat);
-    if (rev != MOQ_MSF_REVISION_01 && rev != MOQ_MSF_REVISION_02)
+    if (!moq_msf_revision_supported(rev))
         return MOQ_ERR_INVAL;
 
     /* The version form is a closed authoring input: absent (a caller struct

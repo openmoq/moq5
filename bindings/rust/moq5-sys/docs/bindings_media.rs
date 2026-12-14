@@ -1024,6 +1024,13 @@ unsafe extern "C" {
 pub type moq_msf_version_form_t = u32;
 #[doc = " The MSF revision a catalog follows. Fixed-width for ABI stability. Values\n are never renumbered; a reader must tolerate values it does not know.\n   REVISION_01 (0) draft-ietf-moq-msf-01. Zero, so an absent or zeroed\n                   field selects it.\n   REVISION_02 (1) draft-ietf-moq-msf-02.\n An independent catalog's revision is its root \"version\" (5.1.1): \"1\", the\n MSF-00 numeric 1 and \"draft-01\" are REVISION_01; \"draft-02\" is\n REVISION_02. A delta carries no version (MSF-02 5.3) and follows the\n catalog it is applied to."]
 pub type moq_msf_revision_t = u32;
+unsafe extern "C" {
+    #[doc = " Revisions this build parses and authors. moq_msf_revisions_supported()\n writes them newest first and returns the full count even when cap is\n smaller, so a caller can size its buffer; out may be NULL when cap is 0.\n The encoder, moq_msf_catalog_apply_delta, moq_msf_catalog_check and the\n media sender's catalog_revision accept exactly these values, so an\n application can offer them, or pick the first as the newest, without\n naming each MOQ_MSF_REVISION_* constant."]
+    pub fn moq_msf_revision_supported(revision: moq_msf_revision_t) -> bool;
+}
+unsafe extern "C" {
+    pub fn moq_msf_revisions_supported(out: *mut moq_msf_revision_t, cap: usize) -> usize;
+}
 #[doc = " MSF-01 media timeline template (§5.2.15 / §7.4): a fixed-duration-segment\n media timeline expressed inline on a media track, as the JSON array\n   [startMediaTime, deltaMediaTime, [startGroup,startObject],\n    [deltaGroup,deltaObject], startWallclock, deltaWallclock]\n All six values are non-negative integers: media/wallclock times are\n milliseconds and the Location pairs are MOQT Group/Object IDs (and deltas).\n The entry n is computed as mediaTime[n]=start+(n*delta), location[n]=\n [startGroup+(n*deltaGroup), startObject+(n*deltaObject)], likewise wallclock."]
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]

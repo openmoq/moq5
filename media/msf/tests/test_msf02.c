@@ -272,6 +272,42 @@ static void test_revision_parse(void)
     check_balance("revision_parse");
 }
 
+static void test_revisions_supported(void)
+{
+    CHECK(moq_msf_revisions_supported(NULL, 0) == 2);
+
+    moq_msf_revision_t out[4] = { 99, 99, 99, 99 };
+    CHECK(moq_msf_revisions_supported(out, 0) == 2);
+    CHECK(out[0] == 99);
+    CHECK(moq_msf_revisions_supported(out, 1) == 2);
+    CHECK(out[0] == MOQ_MSF_REVISION_02 && out[1] == 99);
+    CHECK(moq_msf_revisions_supported(out, 4) == 2);
+    CHECK(out[0] == MOQ_MSF_REVISION_02 && out[1] == MOQ_MSF_REVISION_01);
+    CHECK(out[2] == 99 && out[3] == 99);
+
+    CHECK(moq_msf_revision_supported(MOQ_MSF_REVISION_01));
+    CHECK(moq_msf_revision_supported(MOQ_MSF_REVISION_02));
+    CHECK(!moq_msf_revision_supported(MOQ_MSF_REVISION_02 + 1));
+    CHECK(!moq_msf_revision_supported(UINT32_MAX));
+
+    /* The encoder accepts exactly the listed revisions. */
+    moq_msf_catalog_t cat;
+    memset(&cat, 0, sizeof(cat));
+    cat.struct_size = sizeof(cat);
+    cat.version = MOQ_MSF_VERSION;
+    moq_rcbuf_t *enc = NULL;
+    for (size_t i = 0; i < 2; i++) {
+        cat.revision = out[i];
+        CHECK_RC(moq_msf_catalog_encode(&g_alloc, &cat, &enc), MOQ_OK);
+        moq_rcbuf_decref(enc);
+        enc = NULL;
+    }
+    cat.revision = MOQ_MSF_REVISION_02 + 1;
+    CHECK_RC(moq_msf_catalog_encode(&g_alloc, &cat, &enc), MOQ_ERR_INVAL);
+    CHECK(enc == NULL);
+    check_balance("revisions_supported");
+}
+
 /* -- Extents --------------------------------------------------------------- */
 
 enum { X_INVAL, X_R01, X_FULL };
@@ -2635,6 +2671,7 @@ int main(void)
 {
     test_layout();
     test_revision_parse();
+    test_revisions_supported();
     test_extent_boundaries();
     test_frozen_symbol();
     test_presence_header();
