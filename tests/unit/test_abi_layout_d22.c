@@ -509,7 +509,7 @@ PIN_THROUGH(moqr_bind_cfg_t, fetch_forward_bytes, 88, 64, 64, 8, 4, 8);
  * after them, so every field of the layout through pump_subgroup_slots is
  * pinned at its offset on each data model, not just the boundary: a template
  * that grew would move them all. */
-PIN_THROUGH(moqr_shards_cfg_t, pump_subgroup_slots, 352, 272, 296, 8, 4, 8);
+PIN_THROUGH(moqr_shards_cfg_t, pump_subgroup_slots, 352, 276, 296, 8, 4, 8);
 PIN_AFTER(moqr_shards_cfg_t, pump_subgroup_slots, fill_timeout_default_ms);
 PIN_AFTER(moqr_shards_cfg_t, pump_subgroup_slots, fill_timeout_max_ms);
 
@@ -979,7 +979,10 @@ PIN_SIZE(moq_simpair_cfg_t, 224, 184, 208);
 #endif
 #ifdef ABI_HAVE_RELAY
 PIN_SIZE(moqr_bind_cfg_t, 88, 64, 64);
-PIN_SIZE(moqr_core_relay_cfg_t, 168, 132, 144);
+/* max_sources, the last member, lands in the tail padding on the data
+ * models whose uint64_t aligns to 8; on i686 it grows the struct by 4. */
+PIN_AT(moqr_core_relay_cfg_t, max_sources, 164, 132, 140);
+PIN_SIZE(moqr_core_relay_cfg_t, 168, 136, 144);
 PIN_AT(moqr_shards_cfg_t, struct_size, 0, 0, 0);
 PIN_AT(moqr_shards_cfg_t, alloc, 8, 4, 4);
 PIN_AT(moqr_shards_cfg_t, shards, 16, 8, 8);
@@ -987,22 +990,22 @@ PIN_AT(moqr_shards_cfg_t, trace_ring_records, 20, 12, 12);
 PIN_AT(moqr_shards_cfg_t, placement, 24, 16, 16);
 PIN_AT(moqr_shards_cfg_t, permute_seed, 32, 20, 24);
 PIN_AT(moqr_shards_cfg_t, core_cfg, 40, 28, 32);
-PIN_AT(moqr_shards_cfg_t, bind_cfg, 208, 160, 176);
-PIN_AT(moqr_shards_cfg_t, mailbox_entries, 296, 224, 240);
-PIN_AT(moqr_shards_cfg_t, journal_entries, 300, 228, 244);
-PIN_AT(moqr_shards_cfg_t, pending_demand_entries, 304, 232, 248);
-PIN_AT(moqr_shards_cfg_t, live_visibility, 308, 236, 252);
-PIN_AT(moqr_shards_cfg_t, demand_channel_entries, 312, 240, 256);
-PIN_AT(moqr_shards_cfg_t, admit_remote_demand, 316, 244, 260);
-PIN_AT(moqr_shards_cfg_t, demand_channel_bytes, 320, 248, 264);
-PIN_AT(moqr_shards_cfg_t, pump_turn_messages, 328, 256, 272);
-PIN_AT(moqr_shards_cfg_t, pump_turn_bytes, 336, 260, 280);
-PIN_AT(moqr_shards_cfg_t, pump_subgroup_slots, 344, 268, 288);
-PIN_AT(moqr_shards_cfg_t, fill_timeout_default_ms, 352, 272, 296);
-PIN_AT(moqr_shards_cfg_t, fill_timeout_max_ms, 360, 280, 304);
-PIN_THROUGH(moqr_shards_cfg_t, fill_timeout_max_ms, 368, 288, 312, 8, 4, 8);
+PIN_AT(moqr_shards_cfg_t, bind_cfg, 208, 164, 176);
+PIN_AT(moqr_shards_cfg_t, mailbox_entries, 296, 228, 240);
+PIN_AT(moqr_shards_cfg_t, journal_entries, 300, 232, 244);
+PIN_AT(moqr_shards_cfg_t, pending_demand_entries, 304, 236, 248);
+PIN_AT(moqr_shards_cfg_t, live_visibility, 308, 240, 252);
+PIN_AT(moqr_shards_cfg_t, demand_channel_entries, 312, 244, 256);
+PIN_AT(moqr_shards_cfg_t, admit_remote_demand, 316, 248, 260);
+PIN_AT(moqr_shards_cfg_t, demand_channel_bytes, 320, 252, 264);
+PIN_AT(moqr_shards_cfg_t, pump_turn_messages, 328, 260, 272);
+PIN_AT(moqr_shards_cfg_t, pump_turn_bytes, 336, 264, 280);
+PIN_AT(moqr_shards_cfg_t, pump_subgroup_slots, 344, 272, 288);
+PIN_AT(moqr_shards_cfg_t, fill_timeout_default_ms, 352, 276, 296);
+PIN_AT(moqr_shards_cfg_t, fill_timeout_max_ms, 360, 284, 304);
+PIN_THROUGH(moqr_shards_cfg_t, fill_timeout_max_ms, 368, 292, 312, 8, 4, 8);
 PIN_AFTER(moqr_shards_cfg_t, fill_timeout_max_ms, cluster_enabled);
-PIN_SIZE(moqr_shards_cfg_t, 392, 308, 336);
+PIN_SIZE(moqr_shards_cfg_t, 392, 312, 336);
 PIN_AT(moqr_subscribe_req_t, _reserved_range_end_holds, 92, 68, 76);
 PIN_AT(moqr_subscribe_req_t, range_end_holds, 96, 72, 80);
 PIN_THROUGH(moqr_subscribe_req_t, range_end_holds, 104, 76, 88, 8, 4, 8);
