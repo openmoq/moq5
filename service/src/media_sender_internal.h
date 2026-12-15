@@ -311,6 +311,14 @@ struct moq_media_track {
     bool                  end_sent;          /* the track's END_OF_TRACK went to the
                                                 publisher (an end_track marker or
                                                 the owed completion end) */
+    bool                  unpublish_owed;    /* unpublish() owes this track its
+                                                non-final finish (PUBLISH_DONE /
+                                                subscription done, Track Ended):
+                                                sent by the drain once nothing of
+                                                the track is left to send */
+    bool                  unpublish_end_first; /* an end_track() marker was
+                                                queued before unpublish(): its
+                                                END_OF_TRACK goes out first */
     bool                  pub_ended;         /* removed track's pub_track ended once */
     bool                  teardown_done;     /* removed track fully torn down (pub
                                                 ended + removed, or never had one);
@@ -646,6 +654,15 @@ struct moq_media_sender {
      * live deliveries finished: the completion is done, and no later failure
      * is the completion's (stats.completion_error). */
     bool              complete_terminal_committed;
+
+    /* Non-final stop (moq_media_sender_unpublish). unpublishing is set under
+     * s->mu (latched): input is refused as after complete(), and the drain
+     * finishes each track (unpublish_owed) after its sendable media, then
+     * the catalog track, without END_OF_TRACK or a catalog generation;
+     * unpublish_done once every finish was handed to the publisher.
+     * Exclusive with completing. */
+    bool              unpublishing;
+    bool              unpublish_done;
 
     /* Network-thread-only. */
     moq_publisher_t  *pub;

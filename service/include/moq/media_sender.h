@@ -1148,6 +1148,45 @@ MOQ_API moq_result_t moq_media_sender_end_track(
  * MOQ_ERR_INTERRUPTED if the endpoint interrupt latch is set. */
 MOQ_API moq_result_t moq_media_sender_complete(moq_media_sender_t *s);
 
+/* Stop publishing WITHOUT ending the broadcast: the non-final counterpart of
+ * moq_media_sender_complete(), for a publisher that goes away and may come
+ * back -- the same process later, or a restarted one under the same
+ * namespace. No END_OF_TRACK, no new catalog generation and no isComplete are
+ * sent, so nothing a relay caches says the tracks ended.
+ *
+ * Asynchronous, as complete() is: unpublish() freezes new input and returns,
+ * and the network thread then sends the media already queued for a track
+ * with demand, ends each track's publication with PUBLISH_DONE Track Ended
+ * (0x2) and finishes each of its subscribers with the same status
+ * (moq_pub_unpublish_track, moq_pub_finish_subscribers), the open subgroup
+ * closed cleanly first. A generated timeline follows its media track; the
+ * catalog track goes last, after any catalog generation already accepted
+ * has been published. A track the app ended with end_track() keeps its
+ * END_OF_TRACK, sent before its finish. Track handles and the publisher
+ * tracks stay registered, so retained groups remain fetchable until
+ * destroy().
+ *
+ * Unlike complete(), unpublish() is not held by media nobody receives: once
+ * it is called, queued media of a track without demand (no subscriber, or a
+ * publication paused at Forward 0) is discarded and counted in
+ * objects_dropped instead of being retained for a joiner, and a generated
+ * timeline's records kept for a timeline nobody has subscribed to are not
+ * waited for. Only a PUBLISH still awaiting the peer's answer is waited for.
+ * Objects a byte-stream MPEG2TS track still holds (parked by
+ * write_mpeg2ts(), or being filled) are not sent. What unpublish() owes is
+ * owed to moq_endpoint_drain(): a successful drain says every finish was
+ * handed over.
+ *
+ * Legal only after readiness; pre-ready returns MOQ_ERR_WRONG_STATE.
+ * IDEMPOTENT: a second call returns MOQ_OK and does nothing. After
+ * complete() it returns MOQ_ERR_WRONG_STATE, and complete() after it does
+ * too. Once called, add_track, write, write_mpeg2ts, remove_track, end_track
+ * and convert_to_vod return MOQ_ERR_WRONG_STATE. Returns MOQ_OK,
+ * MOQ_ERR_INVAL for a NULL sender, MOQ_ERR_WRONG_STATE as above,
+ * MOQ_ERR_CLOSED if terminal, or MOQ_ERR_INTERRUPTED if the endpoint
+ * interrupt latch is set. */
+MOQ_API moq_result_t moq_media_sender_unpublish(moq_media_sender_t *s);
+
 /* Convert one or more LIVE tracks to VOD in place -- the CATALOG step of an MSF
  * §11.3 live->VOD conversion: each listed track flips isLive true->false and
  * gains a trackDuration. The service performs the two conversion steps in strict

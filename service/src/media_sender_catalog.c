@@ -839,6 +839,9 @@ bool sender_has_pending_output(void *ctx)
             }
         }
     }
+    /* A non-final stop owes its finishes until every one is handed over: it
+     * waits only for output still sendable and for a PUBLISH answer. */
+    if (s->unpublishing && !s->unpublish_done && !s->fatal) pending = true;
     /* The terminal catalog is owed once the completion finalizes, which it
      * cannot while an end is held behind retained media or a timeline keeps
      * records for a joiner: those wait for demand, not for a pump. */

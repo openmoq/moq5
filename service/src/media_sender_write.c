@@ -620,7 +620,7 @@ void sender_drain(moq_media_sender_t *s, uint64_t now_us)
          * encountered (staying at the live edge) and the pass CONTINUES with
          * other tracks; the default retains it for its own track only. */
         if (!has_sub) {
-            if (s->drop_without_demand) {
+            if (s->drop_without_demand || sender_unpublish_drops(s, t)) {
                 preq_note_dropped(s, t, e);
                 t->skip_group = e->group_seq;
                 t->skip_open = true;
@@ -811,6 +811,7 @@ void sender_drain(moq_media_sender_t *s, uint64_t now_us)
     }
 
     if (!s->fatal) sender_drain_completion(s, now_us);
+    if (!s->fatal) sender_drain_unpublish(s, now_us);
 }
 
 #ifdef MOQ_MEDIA_SENDER_TESTING

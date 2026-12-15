@@ -937,13 +937,16 @@ void sender_hook(moq_endpoint_t *ep, moq_session_t *session,
             bool removed = t->removed;
             bool auth_failed = t->auth_failed;
             bool stopped = s->fatal;
+            bool unpublishing = s->unpublishing;
             pthread_mutex_unlock(&s->mu);
             if (stopped) break;
             if (removed || auth_failed) {
                 (void)sender_retire_track(s, t, now_us);
                 continue;
             }
-            if (!t->pub_track || (s->publish_tracks && !t->publish_submitted)) {
+            /* Once unpublish() is called nothing new is published. */
+            if (!unpublishing &&
+                (!t->pub_track || (s->publish_tracks && !t->publish_submitted))) {
                 /* Defer registering a replacement until the old same-name
                  * publisher track (if any) is actually gone. */
                 if (removed_pubtrack_with_name(s, snap, n, t->name)) continue;
@@ -987,6 +990,13 @@ void sender_hook(moq_endpoint_t *ep, moq_session_t *session,
     /* Coalesced independent catalog republish for post-ready add/remove/convert. */
     if (s->ready && !s->fatal && conv_done)
         sender_republish_catalog(s, now_us);
+
+    /* A non-final stop finishes the catalog track once a generation it
+     * waited for is out: in this same pump, not on a later wake. */
+    pthread_mutex_lock(&s->mu);
+    if (s->ready && !s->fatal)
+        sender_drain_unpublish(s, now_us);
+    pthread_mutex_unlock(&s->mu);
 
     sender_pub_progress(ep, s, now_us);
 
