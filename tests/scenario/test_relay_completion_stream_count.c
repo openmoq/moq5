@@ -460,36 +460,23 @@ completion_accept_blocked(moq_version_t version)
     C_CHECK(&r, moq_session_finish_publish(pub->peer, ph, &done, r.now) == MOQ_OK);
     relay_bind_test_rig_step_pair(&r, pub);
     relay_bind_test_rig_bind_pump_once(&r);
-    /* The ACCEPT never reached the wire, and its source has ended: no
-     * SUBSCRIBE_OK may go out without an Established upstream, so the
-     * retried entry is now the request's refusal, still first and alone --
-     * not an acceptance followed by a zero-stream DONE. */
+    /* The parked ACCEPT stays first and alone: the source finished, so the
+     * subscription still finishes its delivery, which waits behind the
+     * ACCEPT, and its DONE can only follow it. */
     C_CHECK(&r, r.bind->pending_count == 1);
     if (r.bind->pending_count == 1) {
         const moqr_intent_t *first = &r.bind->pending[r.bind->pending_head];
-        C_CHECK(&r, first->kind == MOQR_INTENT_REJECT_SUB &&
-                    first->cookie == cookie &&
-                    first->error_code == MOQ_REQUEST_ERROR_DOES_NOT_EXIST);
+        C_CHECK(&r, first->kind == MOQR_INTENT_ACCEPT_SUB && first->cookie == cookie);
     }
     C_CHECK(&r, w.accepts == 0 && w.terminals == 0);
     relay_bind_test_rig_pump(&r, 16);
     peer_state_t ps = {0};
     relay_bind_test_peer_drain(&r, sub, &ps, false, false, 0, 0);
-    C_CHECK(&r, ps.subscribe_errors == 1 &&
-                ps.sub_error_code == MOQ_REQUEST_ERROR_DOES_NOT_EXIST &&
-                !ps.sub_error_can_retry);
-    /* A second bounded drain catches a duplicate error or a late ACK/DONE. */
-    relay_bind_test_rig_pump(&r, 8);
-    relay_bind_test_peer_drain(&r, sub, &ps, false, false, 0, 0);
-    C_CHECK(&r, ps.subscribe_errors == 1);
-    C_CHECK(&r, !ps.subscribe_ok && ps.done_count == 0 && ps.objects == 0 &&
-                !ps.session_closed);
-    C_CHECK(&r, w.accepts == 0 && w.terminals == 0 && w.datagrams == 0 &&
-                w.resets == 0);
+    C_CHECK(&r, ps.subscribe_ok && ps.done_count == 1 && !ps.session_closed);
+    C_CHECK(&r, ps.subscribe_errors == 0);
+    C_CHECK(&r, w.accepts == 1 && w.terminals == 1 && w.counts[0] == 0);
     C_CHECK(&r, w.opened == 0 && r.bind->pending_count == 0);
     C_CHECK(&r, cn && !dsub_find(r.bind, cn, cookie));
-    C_CHECK(&r, moq_session_state(sub->rsess) == MOQ_SESS_ESTABLISHED &&
-                moq_session_state(pub->rsess) == MOQ_SESS_ESTABLISHED);
     moq_location_filter_cfg_t filter;
     C_CHECK(&r, moq_session_subscription_filter(sub->peer, sh, &filter) == MOQ_ERR_STALE_HANDLE);
     return completion_end(&r, &a, "blocked-ACCEPT-then-source-DONE", &w);

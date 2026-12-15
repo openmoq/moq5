@@ -263,16 +263,18 @@ and is not:
   subscribers: a subscriber is never accepted before an upstream subscription
   is established (draft-16 Section 8.4, draft-18 Section 9.4), not from a
   WARM track's retained objects either. An acceptance the binding executes
-  after every Established source of its track has ended (or its session began
-  closing) -- one still waiting in its ordered output, one run while it
+  after every Established source of its track has failed (or its session
+  began closing) -- one still waiting in its ordered output, one run while it
   drains before retrying a source's end, or one staged for a remote demand --
-  is sent as a refusal instead. An upstream refusal ends only that source;
-  parked subscribers are refused only when no source is left to answer, with
-  the refusal of the longest-namespace publisher that refused, if any. A
-  SUBSCRIBE_OK sets the track properties unless a longer source is already
-  established. Source records come from a bounded pool (`max_sources`, every
-  track keeping one), and a publisher left out for want of one is counted
-  under the `sources` refusal reason. Cluster mode keeps its single
+  is sent as a refusal instead. A source that finished still owes it what it
+  delivered: the acceptance goes out, then those objects and the terminal.
+  An upstream refusal ends only that source; parked subscribers are refused
+  only when no source is left to answer, with the refusal of the
+  longest-namespace publisher that refused, if any. A SUBSCRIBE_OK sets the
+  track properties unless a longer source is already established. Source
+  records come from a bounded pool (`max_sources`, every track keeping one),
+  and a publisher left out for want of one is counted under the `sources`
+  refusal reason. Cluster mode keeps its single
   cost-based route, and a core of several shards one source per track; by
   default both reserve one record per track.
 - **Exact namespaces have one active source per shard.** When another

@@ -1593,6 +1593,9 @@ source_end_by_scan(moqr_core_t *c, moqr_track_t th, uint64_t track_gen,
             s->track_gen_slot != tgen) {
             continue;
         }
+        if (s->src_done && s->src_abort) {
+            continue;   /* it failed already: its own terminal stands */
+        }
         s->src_done = true;
         s->src_abort = abort;
         s->src_done_pd = status;

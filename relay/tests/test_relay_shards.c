@@ -2022,17 +2022,21 @@ pub_track_h(moqr_shards_t *s, uint16_t i, moqr_binding_t b, const char *p,
 }
 
 /* An owner's acceptance of a remote demand that has not reached the demand
- * channel when the owner's source ends -- or when its publisher's session
- * begins closing, before the close reaches the pump-sub -- is not sent: no
- * ACK goes out without an Established upstream, so the demand is refused
- * before any ACK (DOES_NOT_EXIST), not acknowledged and then ended. The
- * reply channel holds one message; the end of another demand, served first,
- * takes it while the acceptance waits. */
+ * channel when the owner's source is ended (moqr_core_source_done) -- or
+ * when its publisher's session begins closing, before the close reaches the
+ * pump-sub -- is not sent: no ACK goes out without an Established upstream,
+ * so the demand is refused before any ACK (DOES_NOT_EXIST), not acknowledged
+ * and then ended. When the source finishes instead
+ * (moqr_core_source_finish), the acceptance stands: the ACK goes out, then
+ * the DONE with the source's status. The reply channel holds one message;
+ * the end of another demand, served first, takes it while the acceptance
+ * waits. */
 static int
 test_shards_staged_ack_source_lost(void)
 {
     int failures = 0;
-    for (int how = 0; how < 2; how++) {   /* source end, closing session */
+    /* source end, closing session, source finish */
+    for (int how = 0; how < 3; how++) {
         ca_t a;
         ca_init(&a);
         moqr_shards_t *s = mk_shards_admit(&a, 2, 1);
@@ -2074,11 +2078,15 @@ test_shards_staged_ack_source_lost(void)
         MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_owner_pump_subs(s, 0), 1);
         MOQ_TEST_CHECK_EQ_U64(moqr_shards_debug_demand_channel_pending(s, 0, 1),
                               1);
-        if (how == 0) {
-            /* B's source ends on the owner before its ACK is pushed. */
+        if (how == 0 || how == 2) {
+            /* B's source ends, or finishes, on the owner before its ACK is
+             * pushed. */
             MOQ_TEST_CHECK(moqr_core_track_current_generation(owner, tb, &gb) ==
                            MOQR_OK);
-            MOQ_TEST_CHECK(moqr_core_source_done(owner, tb, gb, done, 1000) ==
+            MOQ_TEST_CHECK((how == 0 ? moqr_core_source_done(owner, tb, gb, done,
+                                                             1000)
+                                     : moqr_core_source_finish(owner, tb, gb,
+                                                               done, 1000)) ==
                            MOQR_OK);
         } else {
             /* B's publisher session begins closing with the owner's ring full:
@@ -2122,8 +2130,14 @@ test_shards_staged_ack_source_lost(void)
         uint64_t resolved = moqr_shards_debug_remote_demand_resolved(
             s, 1, &code, &pre_ack);
         MOQ_TEST_CHECK_EQ_U64(resolved, 2);
-        MOQ_TEST_CHECK(pre_ack && code == 0x10);   /* B's, the last resolved */
-        MOQ_TEST_CHECK_EQ_U64(rdr(s, 1), 1);
+        if (how == 2) {
+            /* B was acknowledged, then ended by its DONE. */
+            MOQ_TEST_CHECK(!pre_ack && code != 0x10);
+            MOQ_TEST_CHECK_EQ_U64(rdr(s, 1), 0);
+        } else {
+            MOQ_TEST_CHECK(pre_ack && code == 0x10);   /* B's, the last resolved */
+            MOQ_TEST_CHECK_EQ_U64(rdr(s, 1), 1);
+        }
         moqr_sub_state_t st;
         MOQ_TEST_CHECK(moqr_core_sub_state(moqr_shards_core(s, 1), sb, &st) ==
                        MOQR_ERR_STALE_HANDLE);

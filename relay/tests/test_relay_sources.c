@@ -3313,10 +3313,13 @@ test_reopen_edges(void)
 /* moqr_core_internal_ack_current: an accepted subscription may be answered
  * OK while its track has an Established source whose terminal has not begun
  * and whose session is not closing -- any such source, not only the one
- * whose OK accepted it. A parked or ending subscription, a stale one, or one
- * on a track left with no such source may not. A source not answered yet
- * does not latch (the core refuses its terminal), and neither latch outlives
- * its source record or its session's slot. */
+ * whose OK accepted it. A parked subscription, a stale or failed one, or one
+ * on a track left with no such source may not -- but one draining a source
+ * that finished may: it is still owed what that source admitted. One that
+ * failed stays failed when the last source then finishes: no acceptance,
+ * none of the admitted objects, and its own terminal. A source not answered
+ * yet does not latch (the core refuses its terminal), and neither latch
+ * outlives its source record or its session's slot. */
 static int
 test_ack_authority(void)
 {
@@ -3349,8 +3352,9 @@ test_ack_authority(void)
     MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));   /* retired */
     failures += two_close(&w);
 
-    /* A whole-track end; a finished source; a closing session. */
-    for (int how = 0; how < 3; how++) {
+    /* A whole-track end; a finished source; a closing session; a failure
+     * before the finish. */
+    for (int how = 0; how < 4; how++) {
         failures += two_open(&w);
         sub = w.sub;
         MOQ_TEST_CHECK(moqr_core_upstream_ok(w.c, w.th, w.gl, 5, false, 0, 0) ==
@@ -3400,8 +3404,38 @@ test_ack_authority(void)
             MOQ_TEST_CHECK(moqr_core_source_finish(w.c, w.th, w.gs,
                                                    pd_local(MOQR_PD_TRACK_ENDED),
                                                    8) == MOQR_OK);
-            MOQ_TEST_CHECK(w.c->subs[w.sslot].src_done);   /* still draining */
+            /* Every source finished: the subscription still drains what
+             * they admitted, then its owed terminal, so its acceptance
+             * stands -- until it fails instead. */
+            MOQ_TEST_CHECK(w.c->subs[w.sslot].src_done);
+            MOQ_TEST_CHECK(moqr_core_internal_ack_current(w.c, sub));
+            MOQ_TEST_CHECK(moqr_core_internal_sub_fail(
+                               w.c, sub, pd_local(MOQR_PD_TRACK_ENDED)) ==
+                           MOQR_OK);
             MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));
+        } else if (how == 3) {
+            MOQ_TEST_CHECK(ing(w.c, &w.a, w.th, 0, 0) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_source_finish(w.c, w.th, w.gl,
+                                                   pd_local(MOQR_PD_TRACK_ENDED),
+                                                   7) == MOQR_OK);
+            MOQ_TEST_CHECK(moqr_core_internal_sub_fail(
+                               w.c, sub, pd_local(MOQR_PD_INTERNAL_ERROR)) ==
+                           MOQR_OK);
+            MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));
+            /* p2, the last source, finishes before the failed subscription's
+             * scan: the finish leaves it failed. */
+            MOQ_TEST_CHECK(moqr_core_source_finish(w.c, w.th, w.gs,
+                                                   pd_local(MOQR_PD_TRACK_ENDED),
+                                                   8) == MOQR_OK);
+            MOQ_TEST_CHECK(!moqr_core_internal_ack_current(w.c, sub));
+            moqr_delivery_t d;
+            MOQ_TEST_CHECK(moqr_core_next_delivery(w.c, w.sb, 9, &d) == MOQR_DONE);
+            moqr_intent_t its[4];
+            memset(its, 0, sizeof(its));
+            MOQ_TEST_CHECK_EQ_SIZE(moqr_core_poll_intents(w.c, its, 4), 1);
+            MOQ_TEST_CHECK(its[0].kind == MOQR_INTENT_SUB_DONE &&
+                           moqr_sub_eq(its[0].sub, sub) &&
+                           its[0].pd.value == MOQR_PD_INTERNAL_ERROR);
         } else {
             /* p1 closes, p2's session closes with the ring full: the
              * resumable close stops authorizing before its first WOULD_BLOCK

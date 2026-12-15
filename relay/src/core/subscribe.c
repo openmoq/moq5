@@ -834,7 +834,11 @@ moqr_core_internal_ack_current(const moqr_core_t *c, moqr_sub_t sh)
 {
     if (c == NULL) return false;
     const r_sub_t *s = sub_resolve((moqr_core_t *)(uintptr_t)c, sh, NULL);
-    if (s == NULL || s->state != R_SUB_ACTIVE || s->src_done) return false;
+    if (s == NULL || s->state != R_SUB_ACTIVE) return false;
+    /* A source that finished, rather than failed, still owes the
+     * subscription what it admitted and then its terminal: the acceptance it
+     * was given stands. */
+    if (s->src_done) return !s->src_abort;
     const r_track_t *t = &c->tracks[s->track];
     if (t->gen != s->track_gen_slot || t->state != R_TRACK_ACTIVE) {
         return false;

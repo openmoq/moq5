@@ -80,6 +80,17 @@
  *                (_kept) A's end needs no ring, and B's source authorizes the
  *                SUBSCRIBE_OK, which goes out, and B serves it. A malformed
  *                Track ends B too: refused.
+ *   ack_after_finish  the subscriber's SUBSCRIBE_OK, made when A answers,
+ *                waits in the binding's ordered output while A sends its
+ *                objects and completes its subscription, so it goes out
+ *                after A finished. A finished source still owes what it
+ *                delivered: the subscriber gets the SUBSCRIBE_OK, every
+ *                object, then the done with A's status.
+ *   finish_one_pump  A answers, sends its objects and completes its
+ *                subscription before the relay's next bind pump, which reads
+ *                the SUBSCRIBE_OK, the objects and the done together: the
+ *                done is taken first, then the fresh SUBSCRIBE_OK is
+ *                executed. The subscriber gets the same as ack_after_finish.
  */
 
 #include "relay_session_binding_harness.h"
@@ -124,6 +135,8 @@ typedef enum src_row {
     SRC_ACK_GOAWAY_ALONE,
     SRC_ACK_GOAWAY_KEPT,
     SRC_ACK_MALFORMED,
+    SRC_ACK_AFTER_FINISH,
+    SRC_FINISH_ONE_PUMP,
     SRC_ROWS
 } src_row_t;
 
@@ -135,6 +148,8 @@ static const char *const src_row_names[SRC_ROWS] = {
     "abort_cancels_pull", "subgroup_reset_copy", "subgroup_reset_whole",
     "late_longer_leads", "ack_close_alone", "ack_close_kept",
     "ack_goaway_alone", "ack_goaway_kept", "ack_malformed",
+    "ack_after_finish",
+    "finish_one_pump",
 };
 
 typedef struct src {
@@ -429,6 +444,24 @@ src_ack_held(src_t *w)
                MOQR_INTENT_ACCEPT_SUB;
 }
 
+/* The relay's upstream subscriptions its binding still tracks, over every
+ * session: one is released when its done is taken. */
+static uint32_t
+src_upstreams(const src_t *w)
+{
+    const moqr_bind_t *b = w->rig.bind;
+    uint32_t n = 0;
+    for (uint32_t c = 0; c < b->max_conns; c++) {
+        if (!b->conns[c].used || b->conns[c].usubs == NULL) {
+            continue;
+        }
+        for (uint32_t i = 0; i < b->n_usubs; i++) {
+            n += b->conns[c].usubs[i].used ? 1u : 0u;
+        }
+    }
+    return n;
+}
+
 /* Free the subscriber's action slot without a bind pump, then fill the
  * core's intent ring with answers for a session that is not connected (so
  * they are moot when drained): the next core call that needs the ring
@@ -501,7 +534,10 @@ src_case(moq_version_t v, src_row_t row)
                    : row == SRC_ACK_CLOSE_KEPT || row == SRC_ACK_GOAWAY_KEPT
                        ? (SRC_NO_SUB | SRC_SUB_DEPTH1)
                    : row == SRC_ACK_MALFORMED
-                       ? (SRC_NO_SUB | SRC_SUB_DEPTH1 | SRC_SUB_FIRST) : 0u;
+                       ? (SRC_NO_SUB | SRC_SUB_DEPTH1 | SRC_SUB_FIRST)
+                   : row == SRC_ACK_AFTER_FINISH
+                       ? (SRC_NO_SUB | SRC_B_LATE | SRC_SUB_DEPTH1)
+                   : row == SRC_FINISH_ONE_PUMP ? (SRC_NO_SUB | SRC_B_LATE) : 0u;
     if (!src_open_ex(&w, v, flags)) {
         printf("FAIL: sources_%s d%u fixture\n", src_row_names[row],
                (unsigned)v);
@@ -1160,6 +1196,84 @@ src_case(moq_version_t v, src_row_t row)
         moqr_core_stats_t cs;
         moqr_core_get_stats(w.rig.core, &cs);
         R_CHECK(&w.rig, cs.subs == (refused ? 0u : 1u));
+        break;
+    }
+    case SRC_ACK_AFTER_FINISH: {
+        R_CHECK(&w.rig, src_subscribe(&w, w.sub, &w.sh) == MOQ_OK);
+        src_settle(&w);
+        R_CHECK(&w.rig, w.pa_ps.up_subs == 1 && w.pb_ps.up_subs == 0);
+        src_hold_sub(&w);
+        src_accept(&w, w.pa, w.pa_ps.up_sub, none);   /* the ACK is made */
+        R_CHECK(&w.rig, src_ack_held(&w));
+        R_CHECK(&w.rig, src_upstreams(&w) == 1);
+        src_send(&w, w.pa, w.pa_ps.up_sub, 0, 0, 0, 0, 'a');
+        moq_done_subscribe_cfg_t dc;
+        moq_done_subscribe_cfg_init(&dc);
+        dc.status_code = 0x6;   /* EXPIRED */
+        dc.stream_count = 1;
+        DP_RETRY(&w.rig, moq_session_done_subscribe(w.pa->peer, w.pa_ps.up_sub,
+                                                    &dc, w.rig.now));
+        src_settle(&w);
+        src_settle(&w);
+        /* A has finished (its done taken, its upstream released); the ACK
+         * still waits. */
+        R_CHECK(&w.rig, src_upstreams(&w) == 0);
+        R_CHECK(&w.rig, src_ack_held(&w));
+        R_CHECK(&w.rig, !w.s_ps.subscribe_ok && w.s_ps.subscribe_errors == 0);
+        w.sub->frozen = false;
+        src_settle(&w);
+        src_settle(&w);
+        R_CHECK(&w.rig, w.s_ps.subscribe_ok && w.s_ps.subscribe_errors == 0);
+        R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O && !twice);
+        R_CHECK(&w.rig, w.s_ps.done_count == 1 && w.s_ps.done_code == 0x6);
+        R_CHECK(&w.rig, !w.s_ps.session_closed);
+        break;
+    }
+    case SRC_FINISH_ONE_PUMP: {
+        R_CHECK(&w.rig, src_subscribe(&w, w.sub, &w.sh) == MOQ_OK);
+        src_settle(&w);
+        R_CHECK(&w.rig, w.pa_ps.up_subs == 1 && w.pb_ps.up_subs == 0);
+        /* A's side alone moves: its transport carries each message to the
+         * relay's session, and no bind pump runs. */
+#define ONE_PUMP_STEP(expr)                                                           do {                                                                              moq_result_t rc_ = MOQ_ERR_WOULD_BLOCK;                                       for (int t_ = 0; t_ < 64 && rc_ == MOQ_ERR_WOULD_BLOCK; t_++) {                   rc_ = (expr);                                                                 relay_bind_test_rig_step_pair(&w.rig, w.pa);                              }                                                                             R_CHECK(&w.rig, rc_ == MOQ_OK);                                           } while (0)
+        moq_accept_subscribe_cfg_t ac;
+        moq_accept_subscribe_cfg_init(&ac);
+        ONE_PUMP_STEP(moq_session_accept_subscribe(w.pa->peer, w.pa_ps.up_sub,
+                                                   &ac, w.rig.now));
+        moq_subgroup_cfg_t sgc;
+        moq_subgroup_cfg_init(&sgc);
+        moq_subgroup_handle_t h;
+        ONE_PUMP_STEP(moq_session_open_subgroup(w.pa->peer, w.pa_ps.up_sub,
+                                                &sgc, w.rig.now, &h));
+        for (uint64_t o = 0; o < DP_O; o++) {
+            uint8_t body[3] = { 'a', 0, (uint8_t)o };
+            moq_rcbuf_t *pl = NULL;
+            R_CHECK(&w.rig, moq_rcbuf_create(&w.rig.alloc->vt, body,
+                                             sizeof(body), &pl) == MOQ_OK);
+            ONE_PUMP_STEP(moq_session_write_object(w.pa->peer, h, o, pl,
+                                                   w.rig.now));
+            moq_rcbuf_decref(pl);
+        }
+        ONE_PUMP_STEP(moq_session_close_subgroup(w.pa->peer, h, w.rig.now));
+        moq_done_subscribe_cfg_t dc;
+        moq_done_subscribe_cfg_init(&dc);
+        dc.status_code = 0x6;   /* EXPIRED */
+        dc.stream_count = 1;
+        ONE_PUMP_STEP(moq_session_done_subscribe(w.pa->peer, w.pa_ps.up_sub,
+                                                 &dc, w.rig.now));
+#undef ONE_PUMP_STEP
+        R_CHECK(&w.rig, !w.s_ps.subscribe_ok && w.s_ps.subscribe_errors == 0);
+        R_CHECK(&w.rig, src_upstreams(&w) == 1);
+        /* One bind pump reads it all, the done included, before the
+         * SUBSCRIBE_OK it made is executed. */
+        relay_bind_test_rig_bind_pump_once(&w.rig);
+        R_CHECK(&w.rig, src_upstreams(&w) == 0);
+        src_settle(&w);
+        src_settle(&w);
+        R_CHECK(&w.rig, w.s_ps.subscribe_ok && w.s_ps.subscribe_errors == 0);
+        R_CHECK(&w.rig, src_group_objects(&w.s_ps, 0, &twice) == (int)DP_O && !twice);
+        R_CHECK(&w.rig, w.s_ps.done_count == 1 && w.s_ps.done_code == 0x6);
+        R_CHECK(&w.rig, !w.s_ps.session_closed);
         break;
     }
     case SRC_ROWS:

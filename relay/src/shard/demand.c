@@ -585,11 +585,17 @@ pend_terminal_step(moqr_shards_t *s, r_mgr *m, r_pdemand *d,
         return true; /* never abandon records belonging to a replacement */
     }
     /* The terminal this shard is resolving into its own core, recorded where
-     * it is actually consumed rather than where it arrived. The source stops
-     * authorizing ACCEPT_SUBs first: the steps below may hold the terminal
-     * across bind pumps that send the queued ones. */
+     * it is actually consumed rather than where it arrived. One that ends
+     * the subscribers at once stops the source authorizing ACCEPT_SUBs
+     * first: the steps below may hold it across bind pumps that send the
+     * queued ones. The owner's own DONE does not: each subscriber still
+     * receives what this shard holds, so an acceptance queued for it
+     * stands. */
     m->last_done_pd = done;
-    moqr_core_internal_source_ending(m->core, d->track, d->track_gen, false);
+    if (!graceful) {
+        moqr_core_internal_source_ending(m->core, d->track, d->track_gen,
+                                         false);
+    }
     if (d->popen_row != UINT32_MAX) {
         r_psg_t *row = &m->popen[(size_t)d->popen_row * s->sg_slots];
         for (uint32_t sl = 0; sl < s->sg_slots; sl++) {
@@ -1066,9 +1072,9 @@ shard_demand_phase(moqr_shards_t *s, uint16_t shard, uint64_t now_us,
         if (p->ack_pending &&
             !moqr_core_internal_ack_current(m->core, p->sub)) {
             /* The acceptance is not on the channel yet and its source has
-             * ended: no ACK goes out without an Established upstream, so the
-             * demand is refused instead, before any ACK (also over a
-             * terminal the router recorded since). */
+             * failed or its subscription is gone: no ACK goes out without an
+             * Established upstream, so the demand is refused instead, before
+             * any ACK (also over a terminal the router recorded since). */
             p->ack_pending = false;
             moqr_bind_meta_release(s->shards[shard].bind, &p->ack_metadata);
             if (!p->pump_sub_retired) {
