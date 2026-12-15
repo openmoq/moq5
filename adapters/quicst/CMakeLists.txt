@@ -17,11 +17,17 @@ if(NOT MOQ_QUICST_LIBRARY)
     if(NOT _cargo)
         message(FATAL_ERROR "the quicst library was not found under ${_quicst_lib_dir} and cargo is not available to build it")
     endif()
-    message(STATUS "quicst: building the C library with cargo")
-    execute_process(COMMAND "${_cargo}" build --release -p quic-capi
+    # The package that builds libquicst: quicst-clib from quicst 0.4.0, quic-capi before it.
+    if(EXISTS "${MOQ_QUICST_ROOT}/crates/quic-clib")
+        set(_quicst_package quicst-clib)
+    else()
+        set(_quicst_package quic-capi)
+    endif()
+    message(STATUS "quicst: building the C library with cargo (${_quicst_package})")
+    execute_process(COMMAND "${_cargo}" build --release -p ${_quicst_package}
         WORKING_DIRECTORY "${MOQ_QUICST_ROOT}" RESULT_VARIABLE _cargo_rc)
     if(NOT _cargo_rc EQUAL 0)
-        message(FATAL_ERROR "cargo build of quic-capi failed")
+        message(FATAL_ERROR "cargo build of ${_quicst_package} failed")
     endif()
     unset(MOQ_QUICST_LIBRARY CACHE)
     # quic_capi is the name a checkout up to quicst 0.2.1 builds.
