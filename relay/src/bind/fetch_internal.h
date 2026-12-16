@@ -22,6 +22,13 @@ retrieve_inclusive_end(uint64_t group, uint64_t raw_object);
 bool
 retrieve_fwd_current(moqr_bind_t *b, const b_fwd_t *t);
 
+/* Whether the relay itself holds a retrieval collector's upstream FETCH
+ * (items its subscriber has not taken, or a closed receive window), so its
+ * wait budget is paused; retrieve_fwd_expire keeps that account and ends it
+ * TIMED_OUT once the budget is spent. */
+bool
+retrieve_fwd_held(const b_fwd_t *t);
+
 void
 retrieve_fwd_expire(b_fwd_t *t, uint64_t now_us);
 
@@ -29,9 +36,29 @@ moqr_result_t
 retrieve_copy_object(moqr_bind_t *b, b_fwd_t *t, b_fwd_item_t *it,
                      const moq_fetch_object_event_t *o);
 
+/* Receive-window flow control of a private retrieval collector: set (or
+ * renew) the window its upstream FETCH may still deliver, from the room it
+ * has; account an item that arrived within it; and reuse the slots of items
+ * already consumed. Only between pumps' event drains (the window and the
+ * session's view of it agree then) and only for FW_CONSUMER_FILL. */
+void
+retrieve_fwd_window(moqr_bind_t *b, b_fwd_t *t, b_conn_t *ucn, uint64_t now_us);
+
+void
+retrieve_fwd_received(b_fwd_t *t, const moq_rcbuf_t *payload,
+                      const moq_rcbuf_t *properties);
+
+void
+retrieve_fwd_compact(b_fwd_t *t);
+
 void
 bind_standalone_abort(moqr_bind_t *b, const b_conn_t *cn, b_fetch_t *bf,
                       moqr_reset_cause_t cause);
+
+/* Cancel the upstream FETCH a standalone FETCH sent for its End, if it has
+ * not been handed to the request's cursor yet. */
+void
+bind_standalone_probe_release(moqr_bind_t *b, b_fetch_t *bf);
 
 void
 bind_standalone_request(moqr_bind_t *b, b_conn_t *cn,

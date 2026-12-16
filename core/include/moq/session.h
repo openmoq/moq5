@@ -4717,6 +4717,27 @@ MOQ_API moq_result_t moq_session_fetch_cancel(moq_session_t *s,
                                                uint64_t now_us);
 
 /*
+ * Bound what of a fetch's response this side takes in (fetcher side).
+ * Advancing call. Until it is called the response surfaces as it arrives.
+ * Once it is, MOQ_EVENT_FETCH_OBJECT and MOQ_EVENT_FETCH_GAP events surface
+ * only within the window: at most `items` more of them, and objects whose
+ * payload plus properties fit the `bytes` left. Each one surfaced uses up its
+ * part of the window. An item outside it is held, with the rest of the
+ * response stream, as on a full event queue: the session keeps what it has
+ * received (within its receive buffer budget) and the transport holds the
+ * rest, so the publisher is flow-controlled. Each call replaces the window;
+ * one that widens it surfaces what it now admits at once. The fetch's
+ * completion and terminal events are not held. MOQ_ERR_STALE_HANDLE for an
+ * unknown fetch, MOQ_ERR_WRONG_STATE for a fetch this side answers,
+ * MOQ_ERR_CLOSED once the session is closed.
+ */
+MOQ_API moq_result_t moq_session_set_fetch_receive_window(moq_session_t *s,
+                                                         moq_fetch_t fetch,
+                                                         uint32_t items,
+                                                         uint64_t bytes,
+                                                         uint64_t now_us);
+
+/*
  * Update a fetch this side requested (draft-22 §9.5: the sender of a request
  * may later update it; a fetch update carries authorization tokens and the
  * subscriber priority). Fetcher side. Advancing call. Consumes request

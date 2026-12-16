@@ -498,12 +498,48 @@ sessions of different drafts. What is specific to draft-22 sessions:
 - **FETCH ranges** are resolved by the relay against its own Largest
   (`moq_session_set_defer_fetch_ranges`, described under "Status").
 - **Standalone FETCH retrieves what the relay does not hold** (§3.2.3). A
-  standalone FETCH, on every draft, is admitted once and answered with
-  FETCH_OK at once. Its range is then covered in the requested group order -- descending
+  standalone FETCH, on every draft, is admitted once. It is answered with
+  FETCH_OK at once when the relay can state the End Location itself: it
+  follows the track (an active upstream subscription or publication), knows
+  where the track ends, or the range ends within what it holds. Otherwise --
+  it no longer follows the track, so its Largest Object may be stale, or it
+  never held the track -- it withholds FETCH_OK (draft-16 and draft-18 §8.4),
+  sends one upstream FETCH for the part of the range past its Largest Object
+  (the whole range for a track it never held) to the track's origin, and
+  takes the End Location and End Of Track from that FETCH_OK (draft-16
+  §9.17). That FETCH then serves the run it covers; the relay asks nothing
+  twice. If the origin has nothing past the relay's Largest Object
+  (INVALID_RANGE), or does not answer within the wait budget, the response is
+  bounded by what the relay holds; any other refusal is the response's
+  REQUEST_ERROR. A track the relay never held gets a core entry with nothing
+  cached, freed like any other once unused. The origin is the track's
+  upstream connection, else the publisher of its namespace -- where a
+  SUBSCRIBE would go (§8.4) -- and only a range with an absolute start and
+  end is asked of it this way. Its range is then covered in the requested group order -- descending
   orders groups, each group's Objects stay in Object order (§3.2.1) -- from
   the cache, and each run the cache does not hold is retrieved with one
   upstream FETCH for exactly that run, through the same retrieval cursor and
-  bounded collector pool fills use. FILL_TIMEOUT is one total budget for all
+  bounded collector pool fills use. A run with no upstream subscription or
+  publication to retrieve it through is fetched from the origin, and a
+  retrieval goes on when the subscription it was fetched through ends (the
+  upstream lingering out), or is renewed on the same connection: the track's
+  later source generations from its origin are the one it was admitted
+  against; another connection's never are. In descending order one upstream
+  FETCH may serve several groups. An upstream FETCH is served as it arrives
+  once its FETCH_OK has bounded it, and taken in only as fast as it is served:
+  each collector sets a receive window on its upstream FETCH
+  (`moq_session_set_fetch_receive_window`) from the slots and the
+  `fetch_forward_bytes` pool it has room for -- at most half of what other
+  collectors and cached copies leave -- and renews it as its subscriber
+  takes items. Past the window the publisher is held by flow control, so a
+  run of any length goes through the bounded pool instead of overflowing it;
+  an Object larger than the room a collector can get waits for it, at most
+  until the request's deadline. The wait budget bounds waiting for the
+  origin, so it is paused while the relay itself holds an upstream FETCH --
+  items its subscriber has not taken yet, or a closed receive window -- and
+  the deadline moves on by that time: a subscriber that reads slowly gets
+  every Object, never a Timed-Out or Unknown range for Objects the origin
+  was ready to send. FILL_TIMEOUT is one total budget for all
   of a request's upstream FETCHes (§9.20.5), enforced locally rather than
   forwarded as an upstream parameter. A run still unavailable at the deadline
   is marked End of Timed-Out Range while the response continues; a FILL_TIMEOUT
@@ -530,7 +566,8 @@ sessions of different drafts. What is specific to draft-22 sessions:
 
 Tests: `relay_session_binding_fetch`, `relay_session_binding_d22`,
 `relay_shard_fill`,
-`relay_standalone_fetch_*`, `relay_standalone_fetch_shard_*`,
+`relay_standalone_fetch_*` (`relay_standalone_fetch_origin_*`: the origin
+asked for the End and the missing part, on every draft), `relay_standalone_fetch_shard_*`,
 `relay_fill_deadline_*`
 (single lane, lanes, fill subscriber first, dual listener), `relay_mixed_draft`,
 `relay_multiversion`, `scenario_relay_bootstrap_d22`.

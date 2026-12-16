@@ -2052,6 +2052,28 @@ static bool rx_payload_shareable(const moq_session_t *s, const moq_rcbuf_t *src,
            moq_rcbuf_len(src) == len && moq_rcbuf_allocated_by(src, &s->alloc);
 }
 
+/* A FETCH response item this side's receive window does not admit yet
+ * (moq_session_set_fetch_receive_window): an item past the window's count, or
+ * an object over its bytes. The stream is then held where it stands, as on a
+ * full event queue. */
+static bool rx_fetch_window_holds(moq_session_t *s, const moq_rx_stream_t *rx,
+                                  uint64_t bytes)
+{
+    int f = fetch_resolve_handle(s, rx->fetch);
+    if (f < 0 || !s->fetches[f].rx_window) return false;
+    return s->fetches[f].rx_window_items == 0 ||
+           bytes > s->fetches[f].rx_window_bytes;
+}
+
+static void rx_fetch_window_take(moq_session_t *s, const moq_rx_stream_t *rx,
+                                 uint64_t bytes)
+{
+    int f = fetch_resolve_handle(s, rx->fetch);
+    if (f < 0 || !s->fetches[f].rx_window) return;
+    s->fetches[f].rx_window_items--;
+    s->fetches[f].rx_window_bytes -= bytes;
+}
+
 /* -- Data bytes handler -------------------------------------------- */
 
 static moq_result_t rx_drive_data(moq_session_t *s,
@@ -2809,7 +2831,7 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                 }
 
                 if (fobj.is_range_marker) {
-                    if (event_queue_full(s)) {
+                    if (event_queue_full(s) || rx_fetch_window_holds(s, rx, 0)) {
                         loop_rc = MOQ_ERR_WOULD_BLOCK;
                         goto compact;
                     }
@@ -2825,6 +2847,7 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                     gev.u.fetch_gap.object_id = fobj.object_id;
                     moq_result_t gerc = push_event(s, &gev);
                     if (gerc < 0) { loop_rc = gerc; goto compact; }
+                    rx_fetch_window_take(s, rx, 0);
 
                     /* An End-of-Range marker sets the prior Location only; the
                      * prior Subgroup/Priority (has_actual) come from the last
@@ -2890,7 +2913,7 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                 if (s->recv_payload_bytes + obj_budget > s->max_recv_buf)
                     return rx_try_stop(s, slot);
 
-                if (event_queue_full(s)) {
+                if (event_queue_full(s) || rx_fetch_window_holds(s, rx, obj_budget)) {
                     loop_rc = MOQ_ERR_WOULD_BLOCK;
                     goto compact;
                 }
@@ -2938,6 +2961,7 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                 }
 
                 s->recv_payload_bytes += obj_budget;
+                rx_fetch_window_take(s, rx, obj_budget);
 
                 rx->fetch_prior.has_prev = true;
                 rx->fetch_prior.has_actual = true;   /* actual object metadata */
@@ -3330,6 +3354,23 @@ static bool replay_result_should_stop(moq_session_t *s, moq_result_t rc)
     if (rc != MOQ_ERR_CLOSED && session_is_active(s))
         (void)close_with_error(s, 0x1, "internal error replaying deferred objects");
     return true;
+}
+
+/* Drive a FETCH response stream again once its receive window widened: the
+ * objects it holds surface now. A refusal is not an error here; the stream
+ * stays held. */
+moq_result_t session_redrive_fetch_stream(moq_session_t *s, moq_fetch_t fetch)
+{
+    for (size_t i = 0; i < s->rx_cap; i++) {
+        moq_rx_stream_t *rx = &s->rx_streams[i];
+        if (!rx->active || rx->fetch._opaque != fetch._opaque ||
+            rx->parse_state == MOQ_RX_STOPPED || rx->input_len == 0)
+            continue;
+        moq_result_t rc =
+            handle_data_bytes_impl(s, rx->stream_ref, NULL, 0, false, NULL);
+        return rc == MOQ_ERR_WOULD_BLOCK ? MOQ_OK : rc;
+    }
+    return MOQ_OK;
 }
 
 void session_resume_deferred_for_alias(moq_session_t *s, uint64_t alias)

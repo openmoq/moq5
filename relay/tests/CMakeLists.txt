@@ -294,6 +294,35 @@ if(TARGET moq::sim)
         endforeach()
     endforeach()
 
+    # FETCH past what the relay holds, from a pull origin: a track it no
+    # longer follows, one it never held, and older groups retrieved through a
+    # subscription that ends meanwhile. Every draft's subscriber.
+    foreach(draft IN ITEMS d16 d18 d22)
+        foreach(row IN ITEMS beyond-cache unsubscribed joined-late left-during
+                beyond-descending origin-has-none origin-refuses cancel-held
+                long-run)
+            string(REPLACE "-" "_" _row "${row}")
+            if(draft STREQUAL "d22")
+                set(_arg "${row}")
+            else()
+                set(_arg "${draft}:${row}")
+            endif()
+            add_test(NAME relay_standalone_fetch_origin_${draft}_${_row}
+                COMMAND test_relay_standalone_fetch ${_arg})
+            set_tests_properties(relay_standalone_fetch_origin_${draft}_${_row}
+                PROPERTIES TIMEOUT 60 LABELS "relay;sansio")
+        endforeach()
+    endforeach()
+    # The same with a draft-18 origin and subscriber.
+    foreach(row IN ITEMS beyond-cache unsubscribed joined-late left-during
+            beyond-descending origin-has-none origin-refuses cancel-held long-run)
+        string(REPLACE "-" "_" _row "${row}")
+        add_test(NAME relay_standalone_fetch_origin_d18x_${_row}
+            COMMAND test_relay_standalone_fetch d18x:${row})
+        set_tests_properties(relay_standalone_fetch_origin_d18x_${_row}
+            PROPERTIES TIMEOUT 60 LABELS "relay;sansio")
+    endforeach()
+
     add_executable(test_relay_unfiltered test_relay_unfiltered.c
         $<TARGET_OBJECTS:moq-relay-bind-test-internals>)
     target_compile_definitions(test_relay_unfiltered PRIVATE MOQR_BIND_TESTING)

@@ -23,7 +23,10 @@
  *                         end MALFORMED_TRACK with nothing delivered and no
  *                         conversion attempted, and another Track from the
  *                         same origin goes on
- *   fetch_after_malformed a FETCH of that Track afterwards gets no Object
+ *   fetch_after_malformed a FETCH of that Track afterwards gets no Object:
+ *                         the relay no longer holds it and asks the origin,
+ *                         which does not answer here, so it is refused once
+ *                         the relay's wait is over
  *   live_unsupported_blocked  the same, with the subscription's done held
  *                         back (WOULD_BLOCK) three times: it is retried and
  *                         sent exactly once, nothing of the Object first
@@ -557,6 +560,8 @@ fetch_after_malformed(void)
         return 1 + row_close(&w, "fetch_after_malformed");
     row_publish(&w, 0, P16_NESTED, sizeof(P16_NESTED), false);
     row_fetch(&w, 0, 0, false);
+    w.rig.now += 1100000;   /* past the relay's default 1 s wait */
+    row_cycle(&w, 8);
     obs_t *d = &w.down[0];
     printf("fetch_after_malformed: origin unsubscribed=%d fetch ok=%d objects=%d complete=%d "
            "reset=%d error=%d closed=%d\n",

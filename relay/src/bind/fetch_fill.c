@@ -120,6 +120,7 @@ bind_fill_fail(moqr_bind_t *b, b_conn_t *cn, moq_fill_t fill, uint64_t now_us)
 void
 bind_fill_release(moqr_bind_t *b, b_fetch_t *bf)
 {
+    bind_standalone_probe_release(b, bf);
     moqr_bind_retrieve_close(b, &bf->retrieval);
     if (moqr_fetch_is_valid(bf->cfetch)) {
         (void)moqr_core_fetch_close(b->core, bf->cfetch);

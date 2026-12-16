@@ -3519,3 +3519,28 @@ moq_result_t moq_session_request_goaway_fetch(
     return session_core_send_request_goaway(s, MOQ_REQUEST_FAMILY_FETCH, slot,
         cfg->new_session_uri.data, cfg->new_session_uri.len, cfg->timeout_ms);
 }
+
+
+moq_result_t moq_session_set_fetch_receive_window(moq_session_t *s,
+                                                  moq_fetch_t fetch,
+                                                  uint32_t items,
+                                                  uint64_t bytes,
+                                                  uint64_t now_us)
+{
+    if (!s) return MOQ_ERR_INVAL;
+    session_begin_advance(s, now_us);
+    if (!session_is_active(s)) return MOQ_ERR_CLOSED;
+    int slot = fetch_resolve_handle(s, fetch);
+    if (slot < 0) return MOQ_ERR_STALE_HANDLE;
+    moq_fetch_entry_t *e = &s->fetches[slot];
+    if (e->role != MOQ_FETCH_ROLE_FETCHER) return MOQ_ERR_WRONG_STATE;
+    bool wider = !e->rx_window || items > e->rx_window_items ||
+                 bytes > e->rx_window_bytes;
+    e->rx_window = true;
+    e->rx_window_items = items;
+    e->rx_window_bytes = bytes;
+    if (!wider) return MOQ_OK;
+    moq_result_t rc = session_redrive_fetch_stream(s, fetch);
+    if (rc < 0 && !session_is_active(s)) return MOQ_ERR_CLOSED;
+    return rc < 0 ? rc : MOQ_OK;
+}

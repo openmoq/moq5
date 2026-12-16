@@ -252,6 +252,10 @@ typedef struct r_track {
     uint64_t        largest_group;
     uint64_t        largest_object;
     uint64_t        linger_deadline_us;   /* 0 = unarmed                   */
+    /* The source generation this relay itself released when its last
+     * subscriber left and the linger ran out (0: none). While track_gen is
+     * still that one, the cache is sound but no longer followed. */
+    uint64_t        idle_release_gen;
     /* Reclaim bookkeeping. interest_seq orders tracks by their most recent
      * interest change (create, subscribe, unsubscribe, fetch open/close,
      * source release): the reclaimable track with the smallest value is the
@@ -640,6 +644,12 @@ typedef struct r_fetch {
      * live, or, admitted without one, while that generation holds. */
     uint64_t     retrieval_track_gen;
     bool         retrieval_src;
+    /* The connection the owner retrieves from (has_origin): the track's
+     * leading source's upstream, else the publisher of its namespace. While
+     * it is there, the track losing every source (its upstream lingering
+     * out) or gaining one on it keeps the admission valid. */
+    bool         has_origin;
+    uint32_t     origin_binding, origin_binding_gen;
 } r_fetch_t;
 
 

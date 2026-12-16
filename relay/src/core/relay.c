@@ -1012,6 +1012,7 @@ moqr_core_tick(moqr_core_t *c, uint64_t now_us)
             t->linger_deadline_us = 0;
             track_src_release(c, t);
             t->track_gen++;
+            t->idle_release_gen = t->track_gen;
             t->state = R_TRACK_WARM;
             track_touch(c, i);   /* source released: last use */
             r_room_changed(c);
