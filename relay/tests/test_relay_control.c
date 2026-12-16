@@ -913,19 +913,18 @@ test_current_group_and_range_hold(void)
 }
 
 
-/* The sizeof of the request layout that ends at `forward`: what a caller built
- * before range_end_holds was appended allocates and passes as struct_size. */
+/* The sizeof of the request layout that ends at `forward`: what a caller
+ * whose struct ends there allocates and passes as struct_size. */
 #define SUB_REQ_SIZE_THROUGH_FORWARD                                          \
     ((offsetof(moqr_subscribe_req_t, forward) + sizeof(bool) +                \
       _Alignof(moqr_subscribe_req_t) - 1) /                                   \
      _Alignof(moqr_subscribe_req_t) * _Alignof(moqr_subscribe_req_t))
 
-/* A caller built before range_end_holds was appended: its struct ends at
- * forward and struct_size is that layout's sizeof. The field it never had
- * -- set true in current storage past struct_size, and poison in the tail
- * padding of an exact heap block -- is never read: the bounded range retires
- * the subscription with SUB_DONE once delivered, as for any request without
- * the field. */
+/* A caller whose struct ends at forward, with struct_size that layout's
+ * sizeof. range_end_holds -- set true in current storage past struct_size,
+ * and poison in the tail padding of an exact heap block -- is never read:
+ * the bounded range retires the subscription with SUB_DONE once delivered,
+ * as for any request without the field. */
 static int
 test_range_hold_old_caller(void)
 {
@@ -1005,11 +1004,11 @@ test_range_hold_old_caller(void)
     return failures;
 }
 
-/* The initializer symbol -- what a caller built before range_end_holds was
- * appended reaches -- clears and stamps only the layout through forward and
- * sets the request defaults (Largest Object filter, priority 128, forward),
- * never writing past that caller's storage. The header's macro gives a
- * caller built against the current layout the whole struct. */
+/* The sized initializer at the sizeof of the layout through forward -- what a
+ * caller whose struct ends at forward passes -- clears and stamps only that
+ * layout and sets the request defaults (Largest Object filter, priority 128,
+ * forward), never writing past that caller's storage. The header's macro
+ * gives a caller built against the current layout the whole struct. */
 static int
 test_subscribe_req_init_old_caller(void)
 {
@@ -1020,7 +1019,7 @@ test_subscribe_req_init_old_caller(void)
         unsigned char b[sizeof(moqr_subscribe_req_t) + 16];
     } u;
     memset(&u, 0xA5, sizeof(u));
-    (moqr_subscribe_req_init)(&u.r);
+    moqr_subscribe_req_init_sized(&u.r, old);
     MOQ_TEST_CHECK_EQ_U64(u.r.struct_size, old);
     MOQ_TEST_CHECK(u.r.filter.type == MOQR_FILTER_LARGEST_OBJECT);
     MOQ_TEST_CHECK_EQ_U64(u.r.subscriber_priority, 128);
@@ -1035,7 +1034,7 @@ test_subscribe_req_init_old_caller(void)
     void *blk = malloc(old);
     MOQ_TEST_CHECK(blk != NULL);
     if (blk != NULL) {
-        (moqr_subscribe_req_init)((moqr_subscribe_req_t *)blk);
+        moqr_subscribe_req_init_sized((moqr_subscribe_req_t *)blk, old);
         uint32_t stamped_size = 0;
         memcpy(&stamped_size, blk, sizeof(stamped_size));
         MOQ_TEST_CHECK_EQ_U64(stamped_size, old);
@@ -1980,8 +1979,88 @@ test_auth_canonical_verdict(void)
     return failures;
 }
 
+/* A hook that denies everything and counts its calls. */
+static unsigned auth_block_calls;
+static void
+auth_block_deny_hook(void *ctx, const moqr_auth_request_t *req,
+                     moqr_auth_verdict_t *out)
+{
+    (void)ctx;
+    (void)req;
+    auth_block_calls++;
+    out->decision = MOQR_AUTH_DENY;
+    out->reason = MOQR_AUTH_REASON_POLICY;
+    out->revalidate_after_us = 0;
+    out->error_code = 0;
+    out->ticket = 0;
+}
+
+/* The authorization hook and its context are read as a block. A config whose
+ * struct_size covers authorize but stops before the end of authorize_ctx has
+ * no hook: authorization is the allow-all default and the hook is never
+ * called. A config that covers the whole pair installs it. */
+static int
+test_auth_pair_block(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_auth_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.struct_size = sizeof(req);
+    req.action = MOQR_AUTH_SUBSCRIBE;
+    req.binding_cookie = 7;
+    const size_t partial[] = {
+        offsetof(moqr_core_relay_cfg_t, authorize_ctx),
+        offsetof(moqr_core_relay_cfg_t, authorize_ctx) + sizeof(void *) - 1,
+    };
+    for (size_t i = 0; i < sizeof(partial) / sizeof(partial[0]); i++) {
+        moqr_core_relay_cfg_t cfg;
+        moqr_core_relay_cfg_init(&cfg, &a.vt);
+        cfg.authorize = auth_block_deny_hook;
+        cfg.authorize_ctx = &a;
+        cfg.struct_size = (uint32_t)partial[i];
+        moqr_core_t *c = NULL;
+        MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
+        if (c == NULL) {
+            continue;
+        }
+        auth_block_calls = 0;
+        moqr_auth_verdict_t v;
+        memset(&v, 0, sizeof(v));
+        moqr_core_authorize(c, &req, &v);
+        MOQ_TEST_CHECK_EQ_U64(auth_block_calls, 0);
+        MOQ_TEST_CHECK_EQ_U64(v.decision, MOQR_AUTH_ALLOW);
+        MOQ_TEST_CHECK_EQ_U64(v.reason, MOQR_AUTH_REASON_OK);
+        moqr_core_destroy(c);
+    }
+    {
+        moqr_core_relay_cfg_t cfg;
+        moqr_core_relay_cfg_init(&cfg, &a.vt);
+        cfg.authorize = auth_block_deny_hook;
+        cfg.authorize_ctx = &a;
+        cfg.struct_size = (uint32_t)(offsetof(moqr_core_relay_cfg_t,
+                                              authorize_ctx) +
+                                     sizeof(void *));
+        moqr_core_t *c = NULL;
+        MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
+        if (c != NULL) {
+            auth_block_calls = 0;
+            moqr_auth_verdict_t v;
+            memset(&v, 0, sizeof(v));
+            moqr_core_authorize(c, &req, &v);
+            MOQ_TEST_CHECK_EQ_U64(auth_block_calls, 1);
+            MOQ_TEST_CHECK_EQ_U64(v.decision, MOQR_AUTH_DENY);
+            moqr_core_destroy(c);
+        }
+    }
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    MOQ_TEST_PASS("auth_pair_block");
+    return failures;
+}
+
 /* The sizeof of the park-request layout through sub_group_order: what a
- * caller built before sub_forward_off was appended allocates and passes. */
+ * caller whose request ends there allocates and passes. */
 #define PARK_REQ_SIZE_THROUGH_GROUP_ORDER                                    \
     ((offsetof(moqr_park_req_t, sub_group_order) + sizeof(uint32_t) +        \
       _Alignof(moqr_park_req_t) - 1) /                                       \
@@ -5114,6 +5193,64 @@ mkcore_shard(ca_t *a, moqr_trace_t *trace, uint16_t idx, uint16_t count)
         return NULL;
     }
     return c;
+}
+
+/* The shard identity pair is read as a block. A config whose struct_size
+ * covers shard_index but stops before the end of shard_count leaves both at
+ * their defaults (index 0 of 1): an index the absent count would put out of
+ * range is not refused, and the core's handles carry shard 0's tag. A config
+ * covering the pair reads both, and refuses an index not below the count. */
+static int
+test_shard_pair_block(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    const size_t partial[] = {
+        offsetof(moqr_core_relay_cfg_t, shard_count),
+        offsetof(moqr_core_relay_cfg_t, shard_count) + 1,
+    };
+    for (size_t i = 0; i < sizeof(partial) / sizeof(partial[0]); i++) {
+        moqr_core_relay_cfg_t cfg;
+        moqr_core_relay_cfg_init(&cfg, &a.vt);
+        cfg.log_budget.max_groups = 4;
+        cfg.log_budget.max_bytes = 1u << 20;
+        cfg.linger_us = 1000;
+        cfg.shard_index = 1;
+        cfg.shard_count = 2;
+        cfg.struct_size = (uint32_t)partial[i];
+        moqr_core_t *c = NULL;
+        MOQ_TEST_CHECK_EQ_INT(moqr_core_create(&cfg, &c), MOQR_OK);
+        if (c != NULL) {
+            moqr_binding_t b;
+            MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &b) == MOQR_OK);
+            MOQ_TEST_CHECK_EQ_U64(moq_handle_session_tag(b._opaque), 1);
+        }
+        moqr_core_destroy(c);
+    }
+    {
+        moqr_core_relay_cfg_t cfg;
+        moqr_core_relay_cfg_init(&cfg, &a.vt);
+        cfg.shard_index = 1;
+        cfg.shard_count = 1;
+        cfg.struct_size = (uint32_t)(offsetof(moqr_core_relay_cfg_t,
+                                              shard_count) +
+                                     sizeof(uint16_t));
+        moqr_core_t *c = NULL;
+        MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK(c == NULL);
+        cfg.shard_count = 2;
+        MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
+        if (c != NULL) {
+            moqr_binding_t b;
+            MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &b) == MOQR_OK);
+            MOQ_TEST_CHECK_EQ_U64(moq_handle_session_tag(b._opaque), 2);
+        }
+        moqr_core_destroy(c);
+    }
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    MOQ_TEST_PASS("shard_pair_block");
+    return failures;
 }
 
 /* Multi-shard identity seams: (a) a handle minted by one shard's core is
@@ -9090,6 +9227,7 @@ main(void)
     failures += test_gpos_index();
     failures += test_evict_sweep_gate();
     failures += test_shard_seams();
+    failures += test_shard_pair_block();
     failures += test_sub_state_seam();
     failures += test_filters_and_range();
     const uint64_t largest_objects[] = { 2, UINT64_MAX - 1, UINT64_MAX };
@@ -9141,6 +9279,7 @@ main(void)
     failures += test_multi_namespace_close();
     failures += test_observability_counters();
     failures += test_auth_canonical_verdict();
+    failures += test_auth_pair_block();
     failures += test_parked_storage();
     failures += test_parked_forward();
     failures += test_grant_storage();

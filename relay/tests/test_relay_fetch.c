@@ -1715,10 +1715,10 @@ test_unknown_items(void)
 #undef UNK
 #undef FEND
 
-/* A caller built before report_gaps was appended: its struct ends at cookie
- * and struct_size is that layout's sizeof. The field it never had -- set true
- * in current storage past struct_size, absent from an exact heap block -- is
- * not read: the holes pass silently, as for any request without it. */
+/* A caller whose struct ends at cookie, with struct_size that layout's
+ * sizeof. report_gaps -- set true in current storage past struct_size,
+ * absent from an exact heap block -- is not read: the holes pass silently,
+ * as for any request without it. */
 static int
 test_gap_items_old_caller(void)
 {
@@ -1777,17 +1777,17 @@ test_gap_items_old_caller(void)
     return failures;
 }
 
-/* The sizeof of the request layout that ends at cookie: what a caller built
- * before report_gaps was appended allocates and passes as struct_size. */
+/* The sizeof of the request layout that ends at cookie: what a caller whose
+ * struct ends there allocates and passes as struct_size. */
 #define FETCH_REQ_SIZE_THROUGH_COOKIE                                         \
     ((offsetof(moqr_fetch_req_t, cookie) + sizeof(uint64_t) +                 \
       _Alignof(moqr_fetch_req_t) - 1) /                                       \
      _Alignof(moqr_fetch_req_t) * _Alignof(moqr_fetch_req_t))
 
-/* The initializer symbol -- what a caller built before report_gaps was
- * appended reaches -- clears and stamps only the layout through cookie, never
- * writing past that caller's storage. The header's macro gives a caller built
- * against the current layout the whole struct. */
+/* The sized initializer at the sizeof of the layout through cookie -- what a
+ * caller whose struct ends at cookie passes -- clears and stamps only that
+ * layout, never writing past that caller's storage. The header's macro gives
+ * a caller built against the current layout the whole struct. */
 static int
 test_fetch_req_init_old_caller(void)
 {
@@ -1798,7 +1798,7 @@ test_fetch_req_init_old_caller(void)
         unsigned char b[sizeof(moqr_fetch_req_t) + 16];
     } u;
     memset(&u, 0xA5, sizeof(u));
-    (moqr_fetch_req_init)(&u.r);
+    moqr_fetch_req_init_sized(&u.r, old);
     MOQ_TEST_CHECK_EQ_U64(u.r.struct_size, old);
     size_t nonzero = 0, past = 0;
     for (size_t i = sizeof(uint32_t); i < old; i++) {
@@ -1813,7 +1813,7 @@ test_fetch_req_init_old_caller(void)
     void *blk = malloc(old);
     MOQ_TEST_CHECK(blk != NULL);
     if (blk != NULL) {
-        (moqr_fetch_req_init)((moqr_fetch_req_t *)blk);
+        moqr_fetch_req_init_sized((moqr_fetch_req_t *)blk, old);
         uint32_t stamped_size = 0;
         memcpy(&stamped_size, blk, sizeof(stamped_size));
         MOQ_TEST_CHECK_EQ_U64(stamped_size, old);

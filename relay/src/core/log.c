@@ -93,7 +93,7 @@ moqr_log_cfg_resolve(const moqr_log_cfg_t *cfg, moqr_log_cfg_resolved_t *out)
      * never wrapped into a small pool. */
     {
         uint64_t want = 2ull * out->max_objects_per_group;
-        uint64_t cap = 16;   /* historical floor preserved */
+        uint64_t cap = 16;   /* the smallest id set */
         while (cap < want) {
             cap <<= 1;
         }
@@ -146,22 +146,8 @@ moqr_log_structure_ceiling(const moqr_log_cfg_resolved_t *r)
     return s;
 }
 
-/* The descriptor's sizeof before any field was appended to it: the extent
- * through declared_len, rounded to the descriptor's alignment. */
-#define LOG_DESC_SIZE_THROUGH_DECLARED_LEN                                    \
-    ((offsetof(moqr_log_append_desc_t, declared_len) + sizeof(uint64_t) +    \
-      _Alignof(moqr_log_append_desc_t) - 1u) &                                \
-     ~(size_t)(_Alignof(moqr_log_append_desc_t) - 1u))
-
 static moqr_group_t *group_find(const moqr_log_t *log, uint64_t group_id,
                                 uint32_t *out_idx);
-
-/* Parenthesized: defines the symbol, not the header's sized macro. */
-void
-(moqr_log_append_desc_init)(moqr_log_append_desc_t *d)
-{
-    moqr_log_append_desc_init_sized(d, LOG_DESC_SIZE_THROUGH_DECLARED_LEN);
-}
 
 void
 moqr_log_append_desc_init_sized(moqr_log_append_desc_t *d, size_t desc_size)

@@ -45,8 +45,8 @@ typedef struct moqr_bind moqr_bind_t;
  *   return false => could not take it now; retry next pump. Legal ONLY for
  *                   scalar-safe (deferrable) kinds, which the binding parks in
  *                   its pending ring exactly like a WOULD_BLOCKed session write.
- * Without a router (the single-shard default), reserved-cookie intents are moot
- * exactly as an unknown cookie is today — behaviour is unchanged.
+ * Without a router (the single-shard default), an intent for a reserved cookie
+ * is dropped, like one for a cookie with no open connection.
  */
 typedef bool (*moqr_bind_intent_router_fn)(void *ctx, const moqr_intent_t *it,
                                            uint64_t now_us);
@@ -124,28 +124,30 @@ typedef struct moqr_bind_cfg {
 
     /* Intent router (multi-shard runtime; NULL = single-shard, no routing).
      * Intents whose binding_cookie >= router_cookie_base go to `router` instead
-     * of a session. Set router_cookie_base to MOQR_SHARD_COOKIE_BASE when a
-     * router is installed so real connection cookies (1..max_conns) still route
-     * to sessions. */
+     * of a session. A router_cookie_base of 0 with a router installed means
+     * MOQR_SHARD_COOKIE_BASE, so real connection cookies (1..max_conns) still
+     * route to sessions. The three are read as a block: only when struct_size
+     * covers through router_ctx, else there is no router. */
     uint64_t                    router_cookie_base;
     moqr_bind_intent_router_fn  router;
     void                       *router_ctx;
 
-    /* Appended: aggregate transient staging-byte bound shared by forwarded
-     * Joining FETCHes (collected before downstream FETCH_OK) and missing-span
-     * retrieval for subscription fills, including a pending cached object's
-     * owned bytes through commit/close. Includes owned track keys, object
-     * payload/properties, upstream Track Properties and error reasons. Fill
-     * retrieval owns exact-sized rcbuf copies and charges their allocation
-     * headers as well as data; Joining FETCH retains its payload-byte charges.
-     * Fixed collector/cursor storage and the bind-owned cached-borrow table
-     * (max_fetches slots) are included in capacity_describe's table sizes,
-     * not this pool. Permanent latest-set metadata uses its separate
-     * fixed budget, never this field. 0 (or an absent prefix field) means
-     * MOQR_BIND_DEF_FETCH_FORWARD_BYTES (1 MiB). Shared across the binding,
-     * never per connection; exhaustion rejects a Joining FETCH before OK or
-     * fails only the affected fill stream. Counts/key limits are unchanged.
-     * Values above UINT32_MAX are rejected at create/describe, not truncated. */
+    /* Appended after router_ctx: aggregate transient staging-byte bound shared
+     * by forwarded Joining FETCHes (collected before downstream FETCH_OK) and
+     * missing-span retrieval for subscription fills, including a pending
+     * cached object's owned bytes through commit/close. Includes owned track
+     * keys, object payload/properties, upstream Track Properties and error
+     * reasons. Fill retrieval owns exact-sized rcbuf copies and charges their
+     * allocation headers as well as data; Joining FETCH retains its
+     * payload-byte charges. Fixed collector/cursor storage and the bind-owned
+     * cached-borrow table (max_fetches slots) are included in
+     * capacity_describe's table sizes, not this pool. Permanent latest-set
+     * metadata uses its separate fixed budget, never this field. 0 (or an
+     * absent prefix field) means MOQR_BIND_DEF_FETCH_FORWARD_BYTES (1 MiB).
+     * Shared across the binding, never per connection; exhaustion rejects a
+     * Joining FETCH before OK or fails only the affected fill stream.
+     * The count and key limits are separate. Values above UINT32_MAX are
+     * rejected at create/describe, not truncated. */
     uint64_t                    fetch_forward_bytes;
 
     /* Appended after fetch_forward_bytes: the fill wait. How long a fill
@@ -386,6 +388,14 @@ typedef struct moqr_bind_fill_source {
     void          (*close)(void *ctx, uint64_t handle);
     uint64_t      (*next_deadline_us)(void *ctx);
 } moqr_bind_fill_source_t;
+
+/* Clears and stamps min(source_size, sizeof current) and nothing past it;
+ * every entry starts NULL. Writes nothing when source_size cannot hold
+ * struct_size. The macro passes the caller's sizeof. */
+MOQR_API void moqr_bind_fill_source_init_sized(moqr_bind_fill_source_t *source,
+                                               size_t source_size);
+#define moqr_bind_fill_source_init(source) \
+    moqr_bind_fill_source_init_sized((source), sizeof(*(source)))
 
 /* Install (or with NULL remove) the fill source. The binding copies the
  * table. MOQR_ERR_INVAL for a NULL binding, a table too small to hold

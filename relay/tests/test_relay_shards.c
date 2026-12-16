@@ -1550,6 +1550,101 @@ test_shards_cfg_templates(void)
     return failures;
 }
 
+/* A hook that denies everything and counts its calls. */
+static unsigned tmpl_auth_calls;
+static void
+tmpl_auth_deny(void *ctx, const moqr_auth_request_t *req,
+               moqr_auth_verdict_t *out)
+{
+    (void)ctx;
+    (void)req;
+    tmpl_auth_calls++;
+    out->decision = MOQR_AUTH_DENY;
+    out->reason = MOQR_AUTH_REASON_POLICY;
+    out->revalidate_after_us = 0;
+    out->error_code = 0;
+    out->ticket = 0;
+}
+
+static bool
+tmpl_router(void *ctx, const moqr_intent_t *it, uint64_t now_us)
+{
+    (void)ctx;
+    (void)it;
+    (void)now_us;
+    return true;
+}
+
+/* Fields a template's create reads as a block are copied as that block. A
+ * core template whose struct_size stops inside the authorization pair gives
+ * every shard's core no hook (allow-all, the hook never called); one that
+ * covers the pair gives each the hook. A one-shard binding template whose
+ * struct_size stops inside the intent router gives the binding no router and
+ * no cookie base; one that covers it gives the binding all three. */
+static int
+test_shards_template_blocks(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_auth_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.struct_size = sizeof(req);
+    req.action = MOQR_AUTH_SUBSCRIBE;
+    req.binding_cookie = 7;
+    for (int whole = 0; whole < 2; whole++) {
+        moqr_core_relay_cfg_t core;
+        moqr_core_relay_cfg_init(&core, &a.vt);
+        core.authorize = tmpl_auth_deny;
+        core.authorize_ctx = &a;
+        core.struct_size = (uint32_t)(offsetof(moqr_core_relay_cfg_t,
+                                               authorize_ctx) +
+                                      (whole ? sizeof(void *) : 0));
+        moqr_shards_cfg_t cfg;
+        moqr_shards_cfg_init(&cfg, &a.vt);
+        cfg.shards = 2;
+        cfg.core_cfg = &core;
+        moqr_shards_t *s = NULL;
+        MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
+        for (uint16_t i = 0; s != NULL && i < 2; i++) {
+            tmpl_auth_calls = 0;
+            moqr_auth_verdict_t v;
+            memset(&v, 0, sizeof(v));
+            moqr_core_authorize(moqr_shards_core(s, i), &req, &v);
+            MOQ_TEST_CHECK_EQ_U64(tmpl_auth_calls, whole ? 1u : 0u);
+            MOQ_TEST_CHECK_EQ_U64(v.decision,
+                                  whole ? MOQR_AUTH_DENY : MOQR_AUTH_ALLOW);
+        }
+        moqr_shards_destroy(s);
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+    for (int whole = 0; whole < 2; whole++) {
+        moqr_bind_cfg_t bind;
+        moqr_bind_cfg_init(&bind, &a.vt);
+        bind.router_cookie_base = 7;
+        bind.router = tmpl_router;
+        bind.router_ctx = &a;
+        bind.struct_size = (uint32_t)(offsetof(moqr_bind_cfg_t, router_ctx) +
+                                      (whole ? sizeof(void *) : 0));
+        moqr_shards_cfg_t cfg;
+        moqr_shards_cfg_init(&cfg, &a.vt);
+        cfg.shards = 1;
+        cfg.bind_cfg = &bind;
+        moqr_shards_t *s = NULL;
+        MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
+        if (s != NULL) {
+            const moqr_bind_t *b = moqr_shards_bind(s, 0);
+            MOQ_TEST_CHECK(b->router == (whole ? tmpl_router : NULL));
+            MOQ_TEST_CHECK(b->router_ctx == (whole ? (void *)&a : NULL));
+            MOQ_TEST_CHECK_EQ_U64(b->router_cookie_base, whole ? 7u : 0u);
+        }
+        moqr_shards_destroy(s);
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+    MOQ_TEST_PASS("shards_template_blocks");
+    return failures;
+}
+
 /* -- a caller whose config ends at pump_turn_bytes --------------------------- */
 
 /* The shards config ending at pump_turn_bytes, declared here so the caller
@@ -8116,6 +8211,7 @@ main(void)
     failures += test_shards_lifecycle_k1();
     failures += test_shards_prefix_safe();
     failures += test_shards_cfg_templates();
+    failures += test_shards_template_blocks();
     failures += test_shards_cfg_old_caller();
     failures += test_shards_cfg_fill_timeouts();
     failures += test_shards_k3_isolation();

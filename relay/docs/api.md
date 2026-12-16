@@ -14,10 +14,16 @@ headers of the build they ship with, and may change layout between versions:
 rebuild embedders against the installed headers. A size field alone is not an
 extension contract.
 
-Configuration entry points ending in `_init_sized` accept caller byte sizes.
+Configuration and input entry points ending in `_init_sized` accept caller byte
+sizes, and each has a matching `_init` macro that passes the caller's `sizeof`
+(including `moqr_bind_fill_source_init_sized` / `moqr_bind_fill_source_init`).
 They clear and initialize only the known, fully present fields. Pass the actual
 allocation size, keep the resulting `struct_size`, and follow each resolver's
-minimum-prefix rules. Do not claim a larger allocation or use packed structs.
+minimum-prefix rules. Related field groups (the core authorization pair, the
+core shard identity pair, the binding intent router trio, the binding fill wait
+pair, and the shard cluster four) are read as a block only when `struct_size`
+covers through the group's last field; a shorter size leaves the whole group at
+its defaults. Do not claim a larger allocation or use packed structs.
 The shard config borrows `const` pointers to its per-shard core and binding
 templates (`core_cfg` and `bind_cfg`; `NULL` uses the defaults). They are
 copied before any effects and read by their own `struct_size` as their
@@ -49,7 +55,9 @@ identity and is valid; use one configured local identity across relay peers.
 
 Use `moqr_cluster_cfg_init_sized` and `moqr_core_create_cluster` for a standalone
 core. For the shard runtime, use its appended `cluster_enabled`, `cluster_hop_id`,
-`max_cluster_routes` and `max_cluster_hops` fields. A binding refuses a
+`max_cluster_routes` and `max_cluster_hops` fields (read as a block when
+`struct_size` covers through `max_cluster_hops`; otherwise cluster mode is off).
+A binding refuses a
 cluster-enabled session whose local identity differs from its core, or whose
 core has clustering disabled. Ordinary sessions can attach to a cluster core.
 
@@ -171,7 +179,8 @@ source with no recorded metadata obligation receives an explicit empty-property
 reply; a default marker on a fresh pending demand cannot authorize a reply.
 
 `moqr_core_binding_open_with_options` accepts NULL/default options for that same
-legacy behavior. `moqr_binding_options_init_sized` initializes only the known
+property-less behavior. `moqr_binding_options_init_sized` (and its macro
+`moqr_binding_options_init`) initializes only the known
 caller prefix; the accepted minimum is a frozen 8 bytes. Unknown flags and
 short prefixes are rejected before pool/trace mutation. Existing structs and
 the old open entry point are unchanged.

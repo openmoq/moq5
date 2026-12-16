@@ -75,7 +75,7 @@ typedef struct moqr_sub { uint64_t _opaque; } moqr_sub_t;
 MOQR_CORE_API bool moqr_sub_is_valid(moqr_sub_t h);
 MOQR_CORE_API bool moqr_sub_eq(moqr_sub_t a, moqr_sub_t b);
 
-/* Namespace / name views (moqr_ns_t) now live in types.h. */
+/* Namespace / name views (moqr_ns_t) are declared in types.h. */
 
 /* -- Subscription filter (spec anchors above) --------------------------- */
 
@@ -228,7 +228,9 @@ typedef struct moqr_core_relay_cfg {
 
     /* Authorization hook (control-plane only). NULL = allow-all. Invoked by
      * moqr_core_authorize before the core acts on a control request; the
-     * binding translates the session's borrowed tokens into the request. */
+     * binding translates the session's borrowed tokens into the request. The
+     * pair is read as a block: only when struct_size covers through
+     * authorize_ctx, else there is no hook. */
     moqr_authorize_fn authorize;
     void             *authorize_ctx;
 
@@ -256,10 +258,11 @@ typedef struct moqr_core_relay_cfg {
     uint32_t fetch_pin_bytes;          /* def 8 MiB; floored >= log max_bytes */
 
     /* Shard identity for the multi-shard runtime (single-shard default: index
-     * 0, count 1 — bit-identical to a build that never sets these). The core
-     * packs shard_index + 1 into every handle it mints and refuses handles
-     * carrying any other shard tag, so cross-shard handle misuse is caught
-     * structurally. Requires shard_index < shard_count. */
+     * 0, count 1). The core packs shard_index + 1 into every handle it mints
+     * and refuses handles carrying any other shard tag, so cross-shard handle
+     * misuse is caught structurally. Requires shard_index < shard_count. The
+     * pair is read as a block: only when struct_size covers through
+     * shard_count, else both take their defaults. */
     uint16_t shard_index;              /* def 0                            */
     uint16_t shard_count;              /* def 1 (0 is treated as 1)        */
 
@@ -268,24 +271,26 @@ typedef struct moqr_core_relay_cfg {
      * (WOULD_BLOCK), not a refusal. 0 = default (max_bindings). */
     uint32_t max_cancels;              /* def max_bindings                 */
 
-    /* Chunk-node pool for every per-track log: a node per retained chunk of
-     * an OPEN or COMPLETE chunked record. 0 = log default (8192). This bounds
-     * chunk-through retained records and the relay's per-binding chunk-pin
-     * array; like the byte budget, pressure on it evicts the oldest groups. */
+    /* Appended after max_cancels: the chunk-node pool for every per-track log:
+     * a node per retained chunk of an OPEN or COMPLETE chunked record. 0 = log
+     * default (8192). This bounds chunk-through retained records and the
+     * relay's per-binding chunk-pin array; like the byte budget, pressure on
+     * it evicts the oldest groups. */
     uint32_t log_max_chunk_nodes;       /* def 8192                         */
 
-    /* Track source records: one per upstream subscription or accepted
-     * PUBLISH a track holds, and, on a track whose sources were released,
-     * one per source of its last set, kept until a new set opens or the
-     * track is freed. Every track keeps one record available, so a track
-     * always gets its first source; further sources -- the other matching
-     * publishers a SUBSCRIBE goes to, when the track opens, re-opens on a
-     * rejoin or a failover, or when they announce later -- take the rest
-     * while they last, and a publisher left out for want of one is counted
-     * as MOQR_REFUSE_SOURCES. 0 = default: 4 x max_tracks, except max_tracks
-     * for a core with cluster mode enabled (moqr_core_create_cluster) and for
-     * each core of a shard runtime of several shards, which keep one source
-     * per track. Floored to max_tracks. */
+    /* Appended after log_max_chunk_nodes: track source records, one per
+     * upstream subscription or accepted PUBLISH a track holds, and, on a
+     * track whose sources were released, one per source of its last set,
+     * kept until a new set opens or the track is freed. Every track keeps
+     * one record available, so a track always gets its first source; further
+     * sources -- the other matching publishers a SUBSCRIBE goes to, when the
+     * track opens, re-opens on a rejoin or a failover, or when they announce
+     * later -- take the rest while they last, and a publisher left out for
+     * want of one is counted as MOQR_REFUSE_SOURCES. 0 = default: 4 x
+     * max_tracks, except max_tracks for a core with cluster mode enabled
+     * (moqr_core_create_cluster) and for each core of a shard runtime of
+     * several shards, which keep one source per track. Floored to
+     * max_tracks. */
     uint32_t max_sources;               /* def 4 x max_tracks, see above    */
 
 } moqr_core_relay_cfg_t;
@@ -355,9 +360,12 @@ MOQR_CORE_API moqr_result_t moqr_core_binding_open(moqr_core_t *core,
  * The open call accepts a frozen 8-byte prefix, not sizeof a future layout.
  * NULL/default options retain binding_open's property-less direct-source
  * behavior. Unknown flags or a short prefix return INVAL before pool/trace
- * mutation and leave output unchanged. No existing public layout grows. */
+ * mutation and leave output unchanged. The macro passes the caller's
+ * sizeof. */
 MOQR_CORE_API void moqr_binding_options_init_sized(
     moqr_binding_options_t *options, size_t options_size);
+#define moqr_binding_options_init(options) \
+    moqr_binding_options_init_sized((options), sizeof(*(options)))
 MOQR_CORE_API moqr_result_t moqr_core_binding_open_with_options(
     moqr_core_t *core, uint64_t session_cookie,
     const moqr_binding_options_t *options, moqr_binding_t *out);
@@ -809,16 +817,18 @@ typedef struct moqr_tracks_req {
     bool               forward;           /* FORWARD of the PUBLISHes        */
     bool               include_properties;
     moqr_group_order_t group_order;       /* MOQR_GROUP_ORDER_*              */
-    /* Appended: nothing is offered until moqr_core_tracks_answered says the
-     * request's acceptance is on the wire (§3.6: a PUBLISH follows the
-     * REQUEST_OK). */
+    /* Appended after group_order (absent means false): nothing is offered
+     * until moqr_core_tracks_answered says the request's acceptance is on the
+     * wire (§3.6: a PUBLISH follows the REQUEST_OK). */
     bool               held;
 } moqr_tracks_req_t;
 
 /* Clears and stamps min(req_size, sizeof current); defaults forward and
- * include_properties to true. */
+ * include_properties to true. The macro passes the caller's sizeof. */
 MOQR_CORE_API void moqr_tracks_req_init_sized(moqr_tracks_req_t *req,
                                               size_t req_size);
+#define moqr_tracks_req_init(req) \
+    moqr_tracks_req_init_sized((req), sizeof(*(req)))
 
 /* MOQR_ERR_STALE_HANDLE (binding), MOQR_ERR_INVAL (malformed prefix or a
  * duplicate cookie on the binding), MOQR_ERR_CAPACITY (pool or name bytes;
@@ -977,8 +987,8 @@ typedef struct moqr_subscribe_req {
      * range_end_holds starts at or past the sizeof of the layout that ends at
      * `forward` -- a struct_size that caller passes never covers it. */
     uint32_t           _reserved_range_end_holds;
-    /* Appended (prefix-safe; absent means false): what reaching the end of a
-     * bounded filter range does to the subscription. false retires it with
+    /* Appended after forward (absent means false): what reaching the end of
+     * a bounded filter range does to the subscription. false retires it with
      * PUBLISH_DONE SUBSCRIPTION_ENDED once every in-range record has been
      * delivered (the draft-16/18 contract). true keeps it established and
      * idle -- nothing further is scheduled for it, the track stays demanded,
@@ -986,44 +996,43 @@ typedef struct moqr_subscribe_req {
      * draft-22 subscription requires: its publisher does not end it because
      * Largest Object advanced past the end of its Location Filter. */
     bool               range_end_holds;
-    /* Preserve the complete prior extent, including its uint64_t alignment
-     * padding on ILP32. This field is never read. */
+    /* Never read: the tail padding of the layout through range_end_holds,
+     * including its uint64_t alignment padding on ILP32, so location lies
+     * past that sizeof. */
     uint32_t           _reserved_location;
-    /* Whole-pointer gated, borrowed for the call and copied on success.
-     * Non-NULL selects the semantic filter instead of `filter`, including
-     * NONE (unfiltered). NULL preserves the legacy admission behavior. */
+    /* Appended after range_end_holds. Read only when struct_size covers the
+     * whole pointer; borrowed for the call and copied on success. Non-NULL
+     * selects the semantic filter instead of `filter`, including NONE
+     * (unfiltered). NULL admits by `filter`. */
     const moq_location_filter_cfg_t *location;
-    /* Appended: wait for a publisher when none is known (draft-22
-     * RENDEZVOUS_TIMEOUT, §9.20.6). With rendezvous true and neither a track
-     * source nor an announced publisher (no track, or a WARM one keeping an
-     * earlier source's objects), the subscription is held -- no ACCEPT_SUB,
-     * no REJECT_SUB -- until an announce or a PUBLISH supplies a source (then
-     * ordinary admission resumes, never an early accept) or moqr_core_tick
-     * reaches rendezvous_deadline_us (REJECT_SUB with TIMEOUT). The one
-     * absolute deadline is the binding's: it is never renewed here. A held
-     * subscription takes a track slot and a subscription slot like any
-     * other. False keeps the immediate REJECT_SUB DOES_NOT_EXIST. The
-     * deadline comes first so that no part of the pair sits in the tail
-     * padding of the layout through location; both are read only when
-     * struct_size covers rendezvous. */
+    /* Appended after location: wait for a publisher when none is known
+     * (draft-22 RENDEZVOUS_TIMEOUT, §9.20.6). With rendezvous true and neither
+     * a track source nor an announced publisher (no track, or a WARM one
+     * keeping an earlier source's objects), the subscription is held -- no
+     * ACCEPT_SUB, no REJECT_SUB -- until an announce or a PUBLISH supplies a
+     * source (then ordinary admission resumes, never an early accept) or
+     * moqr_core_tick reaches rendezvous_deadline_us (REJECT_SUB with TIMEOUT).
+     * The one absolute deadline is the binding's: it is never renewed here. A
+     * held subscription takes a track slot and a subscription slot like any
+     * other. False keeps the immediate REJECT_SUB DOES_NOT_EXIST. The deadline
+     * comes first so that no part of the pair sits in the tail padding of the
+     * layout through location; both are read only when struct_size covers
+     * rendezvous. */
     uint64_t                         rendezvous_deadline_us;
     bool                             rendezvous;
-    /* Appended: take a subscription slot reserved earlier by the same-build
-     * binding (consumed when the request succeeds, held again when it
-     * fails). */
+    /* Appended after rendezvous: take a subscription slot reserved earlier by
+     * the same-build binding (consumed when the request succeeds, held again
+     * when it fails). */
     bool                             reserved;
 } moqr_subscribe_req_t;
 
 /*
- * The symbol clears and stamps the layout through `forward` -- the struct as a
- * caller built before range_end_holds was appended holds it -- and sets the
- * defaults (Largest Object filter, subscriber priority 128, forward), so it
- * never writes past such a caller's storage. A caller built against this
- * header reaches the whole struct: the function-like macro below passes its
- * sizeof to moqr_subscribe_req_init_sized(), which clears and stamps
- * min(req_size, sizeof current) and sets the same defaults.
+ * Clears and stamps min(req_size, sizeof current) and nothing past it, and
+ * sets the defaults (Largest Object filter, subscriber priority 128,
+ * forward). Writes nothing when req_size is below the sizeof of the layout
+ * through forward, the smallest size that holds every default. The macro
+ * passes the caller's sizeof.
  */
-MOQR_CORE_API void moqr_subscribe_req_init(moqr_subscribe_req_t *req);
 MOQR_CORE_API void moqr_subscribe_req_init_sized(moqr_subscribe_req_t *req,
                                                  size_t req_size);
 #define moqr_subscribe_req_init(req) \
@@ -1628,8 +1637,8 @@ typedef struct moqr_fetch_req {
     moqr_group_order_t group_order;    /* ASCENDING only (DEFAULT == ASC)  */
     uint8_t            subscriber_priority;
     uint64_t           cookie;         /* caller correlation               */
-    /* Appended (prefix-safe; absent means false): report the Locations inside
-     * the range that the log does not hold but has evidence for as
+    /* Appended after cookie (absent means false): report the Locations
+     * inside the range that the log does not hold but has evidence for as
      * MOQR_FETCH_ITEM_GAP items instead of passing over them silently. A gap
      * is a run of Locations within a retained group's extent (at or below the
      * greatest id any record of the group carries) that no record accounts
@@ -1639,46 +1648,43 @@ typedef struct moqr_fetch_req {
      * past a group's extent, and groups the log never saw, carry no
      * evidence either way and are not reported as gaps. */
     bool               report_gaps;
-    /* Appended (prefix-safe; absent means false; read only with
+    /* Appended after report_gaps (absent means false; read only with
      * report_gaps): also report the Locations inside the range the log has
      * no evidence about as MOQR_FETCH_ITEM_UNKNOWN items -- the Locations
      * past the extent of a group whose final object is not known
      * (moqr_log_group_final), every Location of a group the log never
      * saw, and every Object retained past the source's MAX_CACHE_DURATION
-     * (expired from the cache: never served, and not known not to exist). A Location past a known group final does not exist and is never
+     * (expired from the cache: never served, and not known not to exist).
+     * A Location past a known group final does not exist and is never
      * reported, so with both flags set every Location of the range is
      * accounted for: served, reported, or known not to exist. It sits in the
-     * tail padding after report_gaps, so the sizeof is unchanged;
-     * moqr_fetch_req_init clears it. */
+     * tail padding of the layout through report_gaps; moqr_fetch_req_init
+     * clears it. */
     bool               report_unknown;
-    /* Appended (prefix-safe; absent means zero): with
+    /* Appended after report_unknown (absent means zero): with
      * MOQR_FETCH_START_RELATIVE, the start's distance in groups before the
      * group after the Largest Object (0 is that next group, 1 the Largest
      * Object's own group). */
     uint64_t           relative_start;
-    /* Appended (prefix-safe; absent means 0): MOQR_FETCH_* bits naming the
-     * parts of the range stated relative to the track's Largest Object; the
-     * start_* (end_*) fields are ignored for a part a bit names. The range
+    /* Appended after relative_start (absent means 0): MOQR_FETCH_* bits naming
+     * the parts of the range stated relative to the track's Largest Object;
+     * the start_* (end_*) fields are ignored for a part a bit names. The range
      * resolves against the Largest Object when the fetch is opened, and is
-     * then checked against it exactly as an explicit one is: no Largest, or
-     * a start past it, is INVALID_RANGE, and the plan's End is the resolved
-     * end. */
+     * then checked against it exactly as an explicit one is: no Largest, or a
+     * start past it, is INVALID_RANGE, and the plan's End is the resolved end.
+     */
     uint32_t           range_form;
-    /* Appended (prefix-safe; absent means false): report an Object still
-     * arriving at the cursor as a MOQR_FETCH_ITEM_PENDING item instead of
-     * answering MOQR_ERR_WOULD_BLOCK until it is whole. */
+    /* Appended after range_form (absent means false): report an Object
+     * still arriving at the cursor as a MOQR_FETCH_ITEM_PENDING item instead
+     * of answering MOQR_ERR_WOULD_BLOCK until it is whole. */
     bool               report_pending;
 } moqr_fetch_req_t;
 
 /*
- * The symbol clears and stamps the layout through `cookie` -- the struct as a
- * caller built before report_gaps was appended holds it -- so it never writes
- * past such a caller's storage. A caller built against this header reaches
- * the whole struct: the function-like macro below passes its sizeof to
- * moqr_fetch_req_init_sized(), which clears and stamps
- * min(req_size, sizeof current).
+ * Clears and stamps min(req_size, sizeof current) and nothing past it, and
+ * writes nothing when req_size cannot hold struct_size. The macro passes the
+ * caller's sizeof.
  */
-MOQR_CORE_API void moqr_fetch_req_init(moqr_fetch_req_t *req);
 MOQR_CORE_API void moqr_fetch_req_init_sized(moqr_fetch_req_t *req,
                                              size_t req_size);
 #define moqr_fetch_req_init(req) \

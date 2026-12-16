@@ -245,19 +245,16 @@ typedef struct moqr_core_cfg {
 } moqr_core_cfg_t;
 
 /*
- * Size-aware initializer (the only one — there is no unsized variant to
- * outgrow). Clears and stamps min(cfg_size, sizeof current struct); pass
- * sizeof(moqr_core_cfg_t). Fields left zero select library defaults.
- *
- * Prefix-safe: a non-zero default (alloc, shard_count) is written only when
- * the caller's cfg_size fully contains that field — a caller compiled
- * against an older, smaller layout never takes a write past its own sizeof.
- * Bytes beyond cfg_size are never touched. alloc is required by
- * moqr_core_create, so a cfg_size too small to hold it
- * yields a config that create will reject, never a hidden default.
+ * Sized initializer: clears and stamps min(cfg_size, sizeof current struct)
+ * and writes nothing when cfg_size cannot hold struct_size. Fields left zero
+ * select library defaults. A non-zero default (alloc, shard_count) is written
+ * only when cfg_size wholly contains that field, so bytes beyond cfg_size are
+ * never touched. The macro passes the caller's sizeof.
  */
 MOQR_CORE_API void moqr_core_cfg_init_sized(moqr_core_cfg_t *cfg, size_t cfg_size,
                               const moq_alloc_t *alloc);
+#define moqr_core_cfg_init(cfg, alloc) \
+    moqr_core_cfg_init_sized((cfg), sizeof(*(cfg)), (alloc))
 
 #ifdef __cplusplus
 }

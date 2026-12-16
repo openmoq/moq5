@@ -582,8 +582,8 @@ void moqr_cli_build_shards_cfg(const moqr_cli_config_t *cfg,
  * admission cap a multi-lane `serve` builds from a parsed CLI config,
  * EXACTLY as cmd_serve_lanes does — the shared builder output (so admission
  * and the per-lane bind clamp are the production rule) plus the facade
- * max_connections = lanes * usable_bindings_per_shard (the strict per-lane
- * clamp, not the old coarse lanes * max_bindings). Factored so the
+ * max_connections = lanes * usable_bindings_per_shard (each lane admits no
+ * more connections than its shard has usable bindings). Factored so the
  * serve-shaped regression consumes the real builder output and transport
  * mapping, never a hand-authored parallel config. Returns MOQR_ERR_INVAL
  * (no output written) when the config does not resolve.
@@ -656,9 +656,9 @@ uint32_t moqr_cli_verify_session_max_sgs(void);
  * ungated test binaries.
  *
  *   count == 0 : the EXACT-version plan. `exact` is the one negotiated version
- *                and `list` is NULL, matching the managed adapter's legacy
- *                exact-version representation, where a zero list count means
- *                "use cfg.version".
+ *                and `list` is NULL, matching the managed adapter's
+ *                exact-version form, where a zero list count means "use
+ *                cfg.version".
  *   count >  1 : the ordered multi-version plan. `exact` is 0 and `list`
  *                carries `count` versions, most preferred first.
  *   count == 1 is never produced: a single configured version IS the exact

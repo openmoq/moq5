@@ -324,6 +324,130 @@ test_bind_pump_scratch_owned(void)
     return failures;
 }
 
+static bool
+router_block_router(void *ctx, const moqr_intent_t *it, uint64_t now_us)
+{
+    (void)ctx;
+    (void)it;
+    (void)now_us;
+    return true;
+}
+
+/* The intent router (router_cookie_base, router, router_ctx) is read as a
+ * block. A config whose struct_size stops anywhere inside the three installs
+ * no router and keeps no cookie base; one that covers through router_ctx
+ * installs all three, a zero base meaning MOQR_SHARD_COOKIE_BASE. */
+static int
+test_router_block(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_core_relay_cfg_t ccfg;
+    moqr_core_relay_cfg_init(&ccfg, &a.vt);
+    ccfg.log_budget.max_groups = 4;
+    ccfg.log_budget.max_bytes = 1 << 20;
+    moqr_core_t *core = NULL;
+    MOQ_TEST_CHECK(moqr_core_create(&ccfg, &core) == MOQR_OK);
+    const size_t partial[] = {
+        offsetof(moqr_bind_cfg_t, router),
+        offsetof(moqr_bind_cfg_t, router_ctx),
+        offsetof(moqr_bind_cfg_t, router_ctx) + sizeof(void *) - 1,
+    };
+    for (size_t i = 0; core != NULL && i < sizeof(partial) / sizeof(partial[0]);
+         i++) {
+        moqr_bind_cfg_t cfg;
+        moqr_bind_cfg_init(&cfg, &a.vt);
+        cfg.core = core;
+        cfg.max_conns = 1;
+        cfg.router_cookie_base = 7;
+        cfg.router = router_block_router;
+        cfg.router_ctx = &a;
+        cfg.struct_size = (uint32_t)partial[i];
+        moqr_bind_t *b = NULL;
+        MOQ_TEST_CHECK(moqr_bind_create(&cfg, &b) == MOQR_OK);
+        if (b != NULL) {
+            MOQ_TEST_CHECK(b->router == NULL);
+            MOQ_TEST_CHECK(b->router_ctx == NULL);
+            MOQ_TEST_CHECK_EQ_U64(b->router_cookie_base, 0);
+        }
+        moqr_bind_destroy(b);
+    }
+    for (int zero_base = 0; core != NULL && zero_base < 2; zero_base++) {
+        moqr_bind_cfg_t cfg;
+        moqr_bind_cfg_init(&cfg, &a.vt);
+        cfg.core = core;
+        cfg.max_conns = 1;
+        cfg.router_cookie_base = zero_base ? 0 : 7;
+        cfg.router = router_block_router;
+        cfg.router_ctx = &a;
+        cfg.struct_size = (uint32_t)(offsetof(moqr_bind_cfg_t, router_ctx) +
+                                     sizeof(void *));
+        moqr_bind_t *b = NULL;
+        MOQ_TEST_CHECK(moqr_bind_create(&cfg, &b) == MOQR_OK);
+        if (b != NULL) {
+            MOQ_TEST_CHECK(b->router == router_block_router);
+            MOQ_TEST_CHECK(b->router_ctx == (void *)&a);
+            MOQ_TEST_CHECK_EQ_U64(b->router_cookie_base,
+                                  zero_base ? MOQR_SHARD_COOKIE_BASE : 7);
+        }
+        moqr_bind_destroy(b);
+    }
+    moqr_core_destroy(core);
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    MOQ_TEST_PASS("router_block");
+    return failures;
+}
+
+/* The fill-source initializer clears and stamps min(size, sizeof current)
+ * and nothing past it; every entry starts NULL. A size that cannot hold
+ * struct_size writes nothing. */
+static int
+test_fill_source_init(void)
+{
+    int failures = 0;
+    union {
+        moqr_bind_fill_source_t s;
+        unsigned char b[sizeof(moqr_bind_fill_source_t) + 16];
+    } u;
+    memset(&u, 0xA5, sizeof(u));
+    moqr_bind_fill_source_init(&u.s);
+    MOQ_TEST_CHECK_EQ_U64(u.s.struct_size, sizeof(moqr_bind_fill_source_t));
+    MOQ_TEST_CHECK(u.s.ctx == NULL && u.s.open == NULL && u.s.peek == NULL &&
+                   u.s.commit == NULL && u.s.close == NULL &&
+                   u.s.next_deadline_us == NULL);
+    size_t past = 0;
+    for (size_t i = sizeof(moqr_bind_fill_source_t); i < sizeof(u); i++) {
+        past += u.b[i] != 0xA5;
+    }
+    MOQ_TEST_CHECK_EQ_SIZE(past, (size_t)0);
+    const size_t through_close = offsetof(moqr_bind_fill_source_t, close) +
+                                 sizeof(u.s.close);
+    memset(&u, 0xA5, sizeof(u));
+    moqr_bind_fill_source_init_sized(&u.s, through_close);
+    MOQ_TEST_CHECK_EQ_U64(u.s.struct_size, through_close);
+    MOQ_TEST_CHECK(u.s.close == NULL);
+    past = 0;
+    for (size_t i = through_close; i < sizeof(u); i++) {
+        past += u.b[i] != 0xA5;
+    }
+    MOQ_TEST_CHECK_EQ_SIZE(past, (size_t)0);
+    memset(&u, 0xA5, sizeof(u));
+    moqr_bind_fill_source_init_sized(&u.s, sizeof(u));
+    MOQ_TEST_CHECK_EQ_U64(u.s.struct_size, sizeof(moqr_bind_fill_source_t));
+    MOQ_TEST_CHECK_EQ_U64(u.b[sizeof(moqr_bind_fill_source_t)], 0xA5);
+    memset(&u, 0xA5, sizeof(u));
+    moqr_bind_fill_source_init_sized(&u.s, sizeof(uint32_t) - 1);
+    moqr_bind_fill_source_init_sized(NULL, sizeof(u.s));
+    past = 0;
+    for (size_t i = 0; i < sizeof(u); i++) {
+        past += u.b[i] != 0xA5;
+    }
+    MOQ_TEST_CHECK_EQ_SIZE(past, (size_t)0);
+    MOQ_TEST_PASS("fill_source_init");
+    return failures;
+}
+
 static int
 test_terminal_event_identity(void)
 {
@@ -1584,6 +1708,8 @@ main(int argc, char **argv)
     failures += test_bind_word_count();
     failures += test_bind_capacity_slopes();
     failures += test_bind_pump_scratch_owned();
+    failures += test_router_block();
+    failures += test_fill_source_init();
     failures += test_terminal_event_identity();
     failures += test_deferred_event_readiness();
     failures += test_stopped_full_table();

@@ -361,11 +361,13 @@ moqr_bind_create(const moqr_bind_cfg_t *cfg, moqr_bind_t **out)
         return MOQR_ERR_INVAL;
     }
 
-    /* Intent router (multi-shard runtime; absent by default). */
-    b->router_cookie_base =
-        BIND_CFG_HAS(cfg, router_cookie_base) ? cfg->router_cookie_base : 0;
-    b->router = BIND_CFG_HAS(cfg, router) ? cfg->router : NULL;
-    b->router_ctx = BIND_CFG_HAS(cfg, router_ctx) ? cfg->router_ctx : NULL;
+    /* Intent router (multi-shard runtime; absent by default), read as a
+     * block: a struct_size that stops inside the three installs no router. */
+    if (BIND_CFG_HAS(cfg, router_ctx)) {
+        b->router_cookie_base = cfg->router_cookie_base;
+        b->router = cfg->router;
+        b->router_ctx = cfg->router_ctx;
+    }
     /* A router with base 0 would route real connection cookies (1..max_conns)
      * too, starving every session of its intents. Treat 0 as "use the standard
      * reserved range" (the cfg's 0-means-default idiom) so the common case —
@@ -1423,6 +1425,19 @@ moqr_bind_pump(moqr_bind_t *b, uint64_t now_us)
     }
     b->in_pump = false;
     return MOQR_OK;
+}
+
+
+void
+moqr_bind_fill_source_init_sized(moqr_bind_fill_source_t *source,
+                                 size_t source_size)
+{
+    if (source == NULL || source_size < sizeof(uint32_t)) {
+        return;
+    }
+    size_t n = source_size < sizeof(*source) ? source_size : sizeof(*source);
+    memset(source, 0, n);
+    source->struct_size = (uint32_t)n;
 }
 
 

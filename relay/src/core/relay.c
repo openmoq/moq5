@@ -355,13 +355,14 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
         return MOQR_ERR_INVAL;
     }
 
-    /* Shard identity (single-shard default: index 0 / count 1). Validate before
-     * allocating anything: index must be in range and the tag (index + 1)
-     * representable in the 16-bit handle tag field. */
-    uint32_t si = RELAY_CFG_HAS(cfg, shard_index) ? cfg->shard_index : 0;
-    uint32_t sc = (RELAY_CFG_HAS(cfg, shard_count) && cfg->shard_count != 0)
-                      ? cfg->shard_count
-                      : 1;
+    /* Shard identity (single-shard default: index 0 / count 1), read as a
+     * block: a struct_size that stops inside the pair leaves both at their
+     * defaults. Validate before allocating anything: index must be in range
+     * and the tag (index + 1) representable in the 16-bit handle tag field. */
+    const bool shard_pair = RELAY_CFG_HAS(cfg, shard_count);
+    uint32_t si = shard_pair ? cfg->shard_index : 0;
+    uint32_t sc = (shard_pair && cfg->shard_count != 0) ? cfg->shard_count
+                                                        : 1;
     if (si >= sc || si + 1u > 0xFFFFu) {
         return MOQR_ERR_INVAL;
     }
@@ -453,9 +454,12 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     c->warm_idle_us = RELAY_CFG_HAS(cfg, warm_idle_us) && cfg->warm_idle_us != 0
                           ? cfg->warm_idle_us
                           : R_DEF_WARM_IDLE_US;
-    c->authorize = RELAY_CFG_HAS(cfg, authorize) ? cfg->authorize : NULL;
-    c->authorize_ctx =
-        RELAY_CFG_HAS(cfg, authorize_ctx) ? cfg->authorize_ctx : NULL;
+    /* The hook and its context, read as a block: a struct_size that stops
+     * inside the pair installs no hook. */
+    if (RELAY_CFG_HAS(cfg, authorize_ctx)) {
+        c->authorize = cfg->authorize;
+        c->authorize_ctx = cfg->authorize_ctx;
+    }
 
     /* Floor the fetch pin budget to the effective per-track log payload budget
      * (the largest a single retained record can be, log.c rejects bigger), so a

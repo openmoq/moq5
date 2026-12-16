@@ -479,10 +479,14 @@ shards_core_template(moqr_core_relay_cfg_t *dst,
     F(alloc); F(trace); F(max_bindings); F(max_tracks); F(max_subs);
     F(max_ns_nodes); F(max_ns_subs); F(max_intents); F(name_intern_bytes);
     F(log_budget); F(log_max_subgroups); F(log_max_objects_per_group);
-    F(log_max_cursors); F(linger_us); F(warm_idle_us); F(authorize);
-    F(authorize_ctx); F(max_parked); F(parked_bytes); F(max_grants);
-    F(grant_bytes); F(max_fetches); F(fetch_pin_bytes); F(shard_index);
-    F(shard_count); F(max_cancels); F(log_max_chunk_nodes); F(max_sources);
+    F(log_max_cursors); F(linger_us); F(warm_idle_us);
+    SHARDS_TMPL_BLOCK(moqr_core_relay_cfg_t, dst, src, n, authorize,
+                      authorize_ctx);
+    F(max_parked); F(parked_bytes); F(max_grants); F(grant_bytes);
+    F(max_fetches); F(fetch_pin_bytes);
+    SHARDS_TMPL_BLOCK(moqr_core_relay_cfg_t, dst, src, n, shard_index,
+                      shard_count);
+    F(max_cancels); F(log_max_chunk_nodes); F(max_sources);
 #undef F
     return MOQR_OK;
 }
@@ -498,8 +502,10 @@ shards_bind_template(moqr_bind_cfg_t *dst, const moqr_bind_cfg_t *src)
 #define F(f) SHARDS_TMPL_FIELD(moqr_bind_cfg_t, dst, src, n, f)
     F(alloc); F(core); F(max_conns); F(max_downstream_subs);
     F(max_open_subgroups); F(max_upstream_subs); F(max_publishes);
-    F(max_announces); F(request_grant_window); F(router_cookie_base);
-    F(router); F(router_ctx); F(fetch_forward_bytes);
+    F(max_announces); F(request_grant_window);
+    SHARDS_TMPL_BLOCK(moqr_bind_cfg_t, dst, src, n, router_cookie_base,
+                      router_ctx);
+    F(fetch_forward_bytes);
     SHARDS_TMPL_BLOCK(moqr_bind_cfg_t, dst, src, n, fill_timeout_default_ms,
                       fill_timeout_max_ms);
 #undef F
@@ -539,15 +545,19 @@ shards_templates(const moqr_shards_cfg_t *cfg, const moq_alloc_t *a,
 }
 
 
+/* The cluster four, read as a block: a struct_size that stops inside them
+ * leaves cluster mode off. */
 static moqr_cluster_cfg_t
 shards_cluster_cfg(const moqr_shards_cfg_t *cfg)
 {
     moqr_cluster_cfg_t out;
     moqr_cluster_cfg_init_sized(&out, sizeof(out));
-    out.enabled = SHARDS_CFG_HAS(cfg, cluster_enabled) && cfg->cluster_enabled;
-    out.local_hop_id = SHARDS_CFG_HAS(cfg, cluster_hop_id) ? cfg->cluster_hop_id : 0;
-    out.max_routes = SHARDS_CFG_HAS(cfg, max_cluster_routes) ? cfg->max_cluster_routes : 0;
-    out.max_hops = SHARDS_CFG_HAS(cfg, max_cluster_hops) ? cfg->max_cluster_hops : 0;
+    if (SHARDS_CFG_HAS(cfg, max_cluster_hops)) {
+        out.enabled = cfg->cluster_enabled;
+        out.local_hop_id = cfg->cluster_hop_id;
+        out.max_routes = cfg->max_cluster_routes;
+        out.max_hops = cfg->max_cluster_hops;
+    }
     return out;
 }
 
@@ -1100,8 +1110,7 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
             /* Fills over a range that precedes this shard's feed of a
              * remote-owned track are retrieved from the owner. */
             moqr_bind_fill_source_t fsrc;
-            memset(&fsrc, 0, sizeof(fsrc));
-            fsrc.struct_size = (uint32_t)sizeof(fsrc);
+            moqr_bind_fill_source_init(&fsrc);
             fsrc.ctx = sh->mgr;
             fsrc.open = shards_fill_open;
             fsrc.peek = shards_fill_peek;

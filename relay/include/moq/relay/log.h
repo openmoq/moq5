@@ -116,9 +116,12 @@ typedef struct moqr_log_cfg {
 
 /* Prefix-safe sized initializer (same contract as moqr_core_cfg_init_sized:
  * clears+stamps min(cfg_size, sizeof), writes a default only into fields the
- * declared size fully contains, never touches bytes past cfg_size). */
+ * declared size fully contains, never touches bytes past cfg_size). The
+ * macro passes the caller's sizeof. */
 MOQR_CORE_API void moqr_log_cfg_init_sized(moqr_log_cfg_t *cfg, size_t cfg_size,
                              const moq_alloc_t *alloc);
+#define moqr_log_cfg_init(cfg, alloc) \
+    moqr_log_cfg_init_sized((cfg), sizeof(*(cfg)), (alloc))
 
 /* -- Lifecycle --------------------------------------------------------- */
 
@@ -168,36 +171,34 @@ typedef struct moqr_log_append_desc {
      * length known up front. Ignored for COMPLETE appends. */
     moqr_obj_state_t  obj_state;
     uint64_t          declared_len;
-    /* Appended. The upstream subgroup header set FIRST_OBJECT and this record
-     * is the first object its stream carried: the first object ever
-     * published in the subgroup. A downstream stream that begins with this
-     * record sets FIRST_OBJECT (draft-18 and draft-22 §2.2). A descriptor
-     * whose struct_size ends at declared_len is accepted and appends the
-     * record with the mark clear. */
+    /* Appended after declared_len. The upstream subgroup header set
+     * FIRST_OBJECT and this record is the first object its stream carried:
+     * the first object ever published in the subgroup. A downstream stream
+     * that begins with this record sets FIRST_OBJECT (draft-18 and draft-22
+     * §2.2). A descriptor whose struct_size ends at declared_len is accepted
+     * and appends the record with the mark clear. */
     bool              first_object;
-    /* Appended at the descriptor's previous sizeof (the bytes of
-     * _reserved_desc lie inside that sizeof and are never read). The
-     * upstream subgroup header set PROPERTIES: every object of that stream
-     * had a Properties field, and a downstream stream that carries this
-     * record opens with the same form. Read only when struct_size covers it;
-     * otherwise the record is appended with the flag clear. */
+    /* Appended after first_object, at the sizeof of the descriptor through
+     * first_object (the bytes of _reserved_desc lie inside that sizeof and
+     * are never read). The upstream subgroup header set PROPERTIES: every
+     * object of that stream had a Properties field, and a downstream stream
+     * that carries this record opens with the same form. Read only when
+     * struct_size covers it; otherwise the record is appended with the flag
+     * clear. */
     uint8_t           _reserved_desc[7];
     bool              subgroup_properties;
-    /* Never read: the descriptor's tail before properties_codec, which lies
-     * past the size every earlier descriptor was built with. */
+    /* Never read: the tail padding of the descriptor through
+     * subgroup_properties, so properties_codec lies at that sizeof. */
     uint8_t           _reserved_tail[7];
-    /* Appended. The codec of `properties` (MOQR_PROPS_CODEC_*). Read only
-     * when struct_size covers it; otherwise UNKNOWN. Any value other than
-     * the three codecs is MOQR_ERR_INVAL. */
+    /* Appended after subgroup_properties. The codec of `properties`
+     * (MOQR_PROPS_CODEC_*). Read only when struct_size covers it; otherwise
+     * UNKNOWN. Any value other than the three codecs is MOQR_ERR_INVAL. */
     uint8_t           properties_codec;
 } moqr_log_append_desc_t;
 
-/* The symbol clears and stamps the descriptor as a caller built before any
- * field was appended to it holds it (its sizeof through declared_len); the
- * appended fields stay unread. The function-like macro passes the caller's
- * sizeof to moqr_log_append_desc_init_sized(), which clears and stamps
- * min(desc_size, sizeof current). */
-MOQR_CORE_API void moqr_log_append_desc_init(moqr_log_append_desc_t *d);
+/* Clears and stamps min(desc_size, sizeof current) and nothing past it, and
+ * writes nothing when desc_size cannot hold struct_size. The macro passes
+ * the caller's sizeof. */
 MOQR_CORE_API void moqr_log_append_desc_init_sized(moqr_log_append_desc_t *d,
                                                    size_t desc_size);
 #define moqr_log_append_desc_init(d) \

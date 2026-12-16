@@ -109,13 +109,11 @@ moqr_cursor_eq
 moqr_cursor_is_valid
 moqr_fetch_eq
 moqr_fetch_is_valid
-moqr_fetch_req_init
 moqr_fetch_req_init_sized
 moqr_log_abandon_group_open
 moqr_log_abandon_record
 moqr_log_append
 moqr_log_append_chunk
-moqr_log_append_desc_init
 moqr_log_append_desc_init_sized
 moqr_log_capacity_check
 moqr_log_capacity_describe
@@ -177,7 +175,6 @@ moqr_reset_forward
 moqr_strerror
 moqr_sub_eq
 moqr_sub_is_valid
-moqr_subscribe_req_init
 moqr_subscribe_req_init_sized
 moqr_trace_bytes
 moqr_trace_count

@@ -87,13 +87,16 @@ typedef struct moqr_shards_cfg {
      * from. Borrowed only for the call (moqr_shards_create, _cfg_resolve,
      * _capacity_describe), copied before any effects. NULL = the defaults: a
      * template as moqr_core_relay_cfg_init / moqr_bind_cfg_init leave it,
-     * with this config's alloc. A template is read field by field: each
-     * field its struct_size covers whole, every other one at its default; a
-     * struct_size that cannot hold struct_size itself is MOQR_ERR_INVAL.
-     * On each shard's copy the runtime sets the core's trace, shard_index
-     * and shard_count (and, with more than one shard, an unset max_sources:
-     * see moqr_core_relay_cfg_t), and the binding's core and, with more than
-     * one shard, its intent router. */
+     * with this config's alloc. A template is read as its create reads it:
+     * each field its struct_size covers whole, and each block of fields read
+     * together (the core's authorization and shard identity pairs, the
+     * binding's intent router and fill wait) only when it covers the block's
+     * last field; everything else takes its default. A struct_size that
+     * cannot hold struct_size itself is MOQR_ERR_INVAL. On each shard's copy
+     * the runtime sets the core's trace, shard_index and shard_count (and,
+     * with more than one shard, an unset max_sources: see
+     * moqr_core_relay_cfg_t), and the binding's core and, with more than one
+     * shard, its intent router. */
     const moqr_core_relay_cfg_t *core_cfg;
     const moqr_bind_cfg_t       *bind_cfg;
     /* Per directed shard-pair control-mailbox capacity (namespaces in flight);
@@ -168,8 +171,10 @@ typedef struct moqr_shards_cfg {
      * resolved max_open_subgroups (its default when the template leaves it
      * unset). */
     uint32_t           pump_subgroup_slots;
-    /* Cluster mode. Internal mirrors preserve the received path and charged
-     * cost; shards together are one network relay hop. */
+    /* Appended after pump_subgroup_slots: cluster mode. Internal mirrors
+     * preserve the received path and charged cost; shards together are one
+     * network relay hop. The four are read as a block: only when struct_size
+     * covers through max_cluster_hops, else cluster mode is off. */
     bool               cluster_enabled;
     uint64_t           cluster_hop_id;
     uint32_t           max_cluster_routes; /* 0 = core default */

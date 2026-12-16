@@ -32,7 +32,8 @@ moq_result_t result = moqr_core_create_cluster(&core_cfg, &cluster, &core);
 ```
 
 For the shard runtime, set `cluster_enabled`, `cluster_hop_id`, and optional
-`max_cluster_routes`/`max_cluster_hops` on `moqr_shards_cfg_t`. Set
+`max_cluster_routes`/`max_cluster_hops` on `moqr_shards_cfg_t` (read as one
+block when `struct_size` covers through `max_cluster_hops`). Set
 `cluster_enabled` and the same `cluster_hop_id` on each peer's
 `moq_session_cfg_t` before creating its session. The peer must also offer the
 extension. Zero is a valid withheld identity; an explicitly configured relay

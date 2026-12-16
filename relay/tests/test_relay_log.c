@@ -2139,9 +2139,9 @@ test_full_width_allocation_failure(void)
     return failures;
 }
 
-/* The descriptor as a binary built before any field was appended to it
- * declares it: it allocates exactly this sizeof and calls the exported
- * initializer symbol on it. */
+/* The descriptor through declared_len, as a caller whose struct ends there
+ * declares it: it allocates exactly this sizeof and initializes it at that
+ * size. */
 typedef struct old_append_desc {
     uint32_t          struct_size;
     uint64_t          group_id;
@@ -2166,23 +2166,24 @@ _Static_assert(sizeof(old_append_desc_t) ==
 
 #define OLD_DESC_GUARD 16u
 
-/* The exported symbol on that caller's storage stamps the old sizeof and
- * writes nothing past it; the log appends the old caller's record with every
- * appended field clear. The macro gives a current caller the whole struct. */
+/* The sized initializer at that caller's sizeof stamps it and writes nothing
+ * past it; the log appends the old caller's record with every appended field
+ * clear. The macro gives a current caller the whole struct. */
 static int
 test_append_desc_old_caller(void)
 {
     int failures = 0;
     struct { old_append_desc_t d; unsigned char guard[OLD_DESC_GUARD]; } w;
     memset(&w, 0xA5, sizeof(w));
-    (moqr_log_append_desc_init)((moqr_log_append_desc_t *)(void *)&w.d);
+    moqr_log_append_desc_init_sized((moqr_log_append_desc_t *)(void *)&w.d,
+                                    sizeof(w.d));
     MOQ_TEST_CHECK_EQ_U64(w.d.struct_size, sizeof(old_append_desc_t));
     size_t past = 0;
     for (size_t i = 0; i < OLD_DESC_GUARD; i++)
         if (w.guard[i] != 0xA5) past = i + 1;
     if (past) {
-        fprintf(stderr, "FAIL: moqr_log_append_desc_init wrote %zu byte(s) "
-                "past the caller's descriptor\n", past);
+        fprintf(stderr, "FAIL: moqr_log_append_desc_init_sized wrote %zu "
+                "byte(s) past the caller's descriptor\n", past);
         failures++;
     }
 
@@ -2193,7 +2194,8 @@ test_append_desc_old_caller(void)
     old_append_desc_t *old = malloc(sizeof(*old));
     MOQ_TEST_CHECK(old != NULL);
     if (log && old) {
-        (moqr_log_append_desc_init)((moqr_log_append_desc_t *)(void *)old);
+        moqr_log_append_desc_init_sized((moqr_log_append_desc_t *)(void *)old,
+                                        sizeof(*old));
         old->group_id = 3;
         old->publisher_priority = 128;
         old->now_us = 1;

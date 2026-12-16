@@ -447,11 +447,68 @@ static int test_withdrawal_wakes(void)
     return failures;
 }
 
+/* The shard config's cluster four are read as a block. A config whose
+ * struct_size stops anywhere inside them leaves cluster mode off: every
+ * shard's core reports cluster mode disabled, and the capacity description
+ * equals the one for the same config with cluster mode off. A config that
+ * covers through max_cluster_hops turns it on with all four values. */
+static int test_cluster_block(void)
+{
+    int failures = 0;
+    const size_t partial[] = {
+        offsetof(moqr_shards_cfg_t, cluster_hop_id),
+        offsetof(moqr_shards_cfg_t, max_cluster_routes),
+        offsetof(moqr_shards_cfg_t, max_cluster_hops),
+        offsetof(moqr_shards_cfg_t, max_cluster_hops) + sizeof(uint32_t) - 1,
+    };
+    for (size_t i = 0; i <= sizeof(partial) / sizeof(partial[0]); i++) {
+        const bool whole = i == sizeof(partial) / sizeof(partial[0]);
+        size_t live_before = memory.live;
+        moqr_shards_cfg_t cfg;
+        moqr_shards_cfg_init(&cfg, &alloc);
+        cfg.shards = 2;
+        cfg.cluster_enabled = true;
+        cfg.cluster_hop_id = 100;
+        cfg.max_cluster_routes = 16;
+        cfg.max_cluster_hops = 8;
+        if (!whole) cfg.struct_size = (uint32_t)partial[i];
+        moqr_shards_cfg_t off;
+        moqr_shards_cfg_init(&off, &alloc);
+        off.shards = 2;
+        moqr_shards_capacity_t got, ref;
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(&cfg, &got) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(&off, &ref) == MOQR_OK);
+        if (whole) {
+            MOQ_TEST_CHECK(got.relay_alloc_ceiling != ref.relay_alloc_ceiling);
+        } else {
+            MOQ_TEST_CHECK(memcmp(&got, &ref, sizeof(got)) == 0);
+        }
+        moqr_shards_t *s = NULL;
+        MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
+        for (uint16_t k = 0; s != NULL && k < 2; k++) {
+            moqr_cluster_info_t info;
+            MOQ_TEST_CHECK(moqr_core_cluster_info(moqr_shards_core(s, k), &info,
+                                                  sizeof(info)) == MOQ_OK);
+            MOQ_TEST_CHECK(info.enabled == whole);
+            if (whole) {
+                MOQ_TEST_CHECK_EQ_U64(info.local_hop_id, 100);
+                MOQ_TEST_CHECK_EQ_U64(info.max_routes, 16);
+                MOQ_TEST_CHECK_EQ_U64(info.max_hops, 8);
+            }
+        }
+        moqr_shards_destroy(s);
+        MOQ_TEST_CHECK_EQ_U64(memory.live, live_before);
+    }
+    MOQ_TEST_PASS("cluster_block");
+    return failures;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "withdrawal_wakes") == 0) return test_withdrawal_wakes() ? EXIT_FAILURE : EXIT_SUCCESS;
     if (argc != 1) return 2;
     int failures = test_withdrawal_wakes();
+    failures += test_cluster_block();
     failures += test_cluster_shard_snapshots(false);
     failures += test_cluster_shard_snapshots(true);
     failures += test_cluster_stale_queued_object(false);

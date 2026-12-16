@@ -56,23 +56,6 @@ moqr_fetch_eq(moqr_fetch_t a, moqr_fetch_t b)
 }
 
 
-/* The sizeof of the layout through `cookie`: what a caller built before
- * report_gaps was appended allocates and passes. */
-#define MOQR_FETCH_REQ_SIZE_THROUGH_COOKIE                                    \
-    ((offsetof(moqr_fetch_req_t, cookie) +                                    \
-      sizeof(((moqr_fetch_req_t *)0)->cookie) +                               \
-      (_Alignof(moqr_fetch_req_t) - 1)) &                                     \
-     ~(_Alignof(moqr_fetch_req_t) - 1))
-
-
-/* Parenthesized: defines the symbol, not the header's sized macro. */
-void
-(moqr_fetch_req_init)(moqr_fetch_req_t *req)
-{
-    moqr_fetch_req_init_sized(req, MOQR_FETCH_REQ_SIZE_THROUGH_COOKIE);
-}
-
-
 void
 moqr_fetch_req_init_sized(moqr_fetch_req_t *req, size_t req_size)
 {

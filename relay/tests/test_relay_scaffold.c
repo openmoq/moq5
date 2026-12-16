@@ -4,7 +4,9 @@
  * this proves the skeleton, not behavior.
  */
 
+#include <moq/relay/log.h>
 #include <moq/relay/placement.h>
+#include <moq/relay/relay.h>
 #include <moq/relay/types.h>
 
 #include <stddef.h>
@@ -132,6 +134,49 @@ main(void)
         }
     }
     MOQ_TEST_CHECK(canary_ok); /* shard_count default not written past size */
+
+    /* Each sized initializer has a same-name macro that passes the caller's
+     * sizeof: the macro writes exactly what the sized form writes at that
+     * size, and stamps it. */
+    {
+        moqr_core_cfg_t m, z;
+        memset(&m, 0xA5, sizeof(m));
+        memset(&z, 0xA5, sizeof(z));
+        moqr_core_cfg_init(&m, moq_alloc_default());
+        moqr_core_cfg_init_sized(&z, sizeof(z), moq_alloc_default());
+        MOQ_TEST_CHECK_EQ_U64(m.struct_size, sizeof(moqr_core_cfg_t));
+        MOQ_TEST_CHECK(memcmp(&m, &z, sizeof(m)) == 0);
+    }
+    {
+        moqr_log_cfg_t m, z;
+        memset(&m, 0xA5, sizeof(m));
+        memset(&z, 0xA5, sizeof(z));
+        moqr_log_cfg_init(&m, moq_alloc_default());
+        moqr_log_cfg_init_sized(&z, sizeof(z), moq_alloc_default());
+        MOQ_TEST_CHECK_EQ_U64(m.struct_size, sizeof(moqr_log_cfg_t));
+        MOQ_TEST_CHECK(m.alloc == moq_alloc_default());
+        MOQ_TEST_CHECK(memcmp(&m, &z, sizeof(m)) == 0);
+    }
+    {
+        moqr_binding_options_t m, z;
+        memset(&m, 0xA5, sizeof(m));
+        memset(&z, 0xA5, sizeof(z));
+        moqr_binding_options_init(&m);
+        moqr_binding_options_init_sized(&z, sizeof(z));
+        MOQ_TEST_CHECK_EQ_U64(m.struct_size, sizeof(moqr_binding_options_t));
+        MOQ_TEST_CHECK_EQ_U64(m.flags, 0);
+        MOQ_TEST_CHECK(memcmp(&m, &z, sizeof(m)) == 0);
+    }
+    {
+        moqr_tracks_req_t m, z;
+        memset(&m, 0xA5, sizeof(m));
+        memset(&z, 0xA5, sizeof(z));
+        moqr_tracks_req_init(&m);
+        moqr_tracks_req_init_sized(&z, sizeof(z));
+        MOQ_TEST_CHECK_EQ_U64(m.struct_size, sizeof(moqr_tracks_req_t));
+        MOQ_TEST_CHECK(m.forward && m.include_properties && !m.held);
+        MOQ_TEST_CHECK(memcmp(&m, &z, sizeof(m)) == 0);
+    }
 
     /* Epoch triple initializes to generation zero. */
     moqr_epochs_t epochs = MOQR_EPOCHS_INIT;

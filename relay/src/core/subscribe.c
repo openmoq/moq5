@@ -44,8 +44,8 @@ sub_resolve(moqr_core_t *c, moqr_sub_t h, uint32_t *out_slot)
 
 /* -- ops: subscribe ------------------------------------------------------------------------------- */
 
-/* The sizeof of the layout through `forward`: what a caller built before
- * range_end_holds was appended allocates and passes. */
+/* The sizeof of the layout through `forward`: the smallest size that holds
+ * every default. */
 #define MOQR_SUBSCRIBE_REQ_SIZE_THROUGH_FORWARD                               \
     ((offsetof(moqr_subscribe_req_t, forward) +                               \
       sizeof(((moqr_subscribe_req_t *)0)->forward) +                          \
@@ -63,14 +63,6 @@ subscribe_req_clear(moqr_subscribe_req_t *req, size_t n)
     req->filter.type = MOQR_FILTER_LARGEST_OBJECT;
     req->forward = true;   /* deliver unless the request explicitly pauses */
     req->subscriber_priority = 128;
-}
-
-
-/* Parenthesized: defines the symbol, not the header's sized macro. */
-void
-(moqr_subscribe_req_init)(moqr_subscribe_req_t *req)
-{
-    moqr_subscribe_req_init_sized(req, MOQR_SUBSCRIBE_REQ_SIZE_THROUGH_FORWARD);
 }
 
 
