@@ -164,10 +164,13 @@ _Static_assert(sizeof(r_sub_t) == sizeof(r_sub_baseline_t) +
                "track links and per-request cluster identity have bounded cost");
 /* subs_head fits former padding. Reclaim bookkeeping costs two words;
  * cluster source lifetime, origin, requester identity/correlation and the
- * aligned group-boundary guard cost six additional words. */
+ * aligned group-boundary guard cost six additional words; the source
+ * generation released at linger (a FETCH past the cache asks the origin)
+ * costs one more. */
 _Static_assert(sizeof(r_track_t) == sizeof(r_track_baseline_t) +
-                                        8 * sizeof(uint64_t),
-               "r_track_t adds two reclaim and six cluster ownership words");
+                                        9 * sizeof(uint64_t),
+               "r_track_t adds two reclaim, six cluster ownership and one "
+               "idle-release words");
 
 /* -- The oracle ------------------------------------------------------------ */
 

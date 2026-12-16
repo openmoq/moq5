@@ -46,6 +46,20 @@ typedef struct moqr_core_retrieve_plan {
      * answer, and the error code is the one a request this relay cannot route
      * gets. */
     uint64_t     remote_cookie;
+    /* The cookie of the binding this relay retrieves the track from (its
+     * upstream, else the publisher of its namespace), or 0 when there is
+     * none here. Set on ACCEPT, and with needs_origin. */
+    uint64_t     origin_cookie;
+    /* REJECT only, from moqr_core_internal_retrieve_open_asking: this relay
+     * cannot state the End Location itself -- it does not follow the track
+     * (or never held it) and the range reaches past what it holds. The part it does not hold, both ends inclusive (an
+     * end_object of UINT64_MAX is the whole end group), is to be fetched
+     * from origin_cookie's connection, and the request admitted with
+     * moqr_core_internal_retrieve_open_origin once that FETCH_OK states the
+     * End (draft-16 9.17; draft-16 and draft-18 8.4). */
+    bool         needs_origin;
+    uint64_t     tail_start_group, tail_start_object;
+    uint64_t     tail_end_group, tail_end_object;
 } moqr_core_retrieve_plan_t;
 
 /*
@@ -64,6 +78,39 @@ typedef struct moqr_core_retrieve_plan {
 MOQR_CORE_API moqr_result_t moqr_core_internal_retrieve_open(
     moqr_core_t *core, moqr_binding_t binding, const moqr_fetch_req_t *req,
     uint64_t now_us, moqr_fetch_t *owner, moqr_core_retrieve_plan_t *plan);
+
+/*
+ * moqr_core_internal_retrieve_open for a caller that can ask the track's
+ * origin itself: instead of bounding the range by a Largest Object this core
+ * no longer follows (its upstream lingered out), or refusing a track it never
+ * held whose namespace a connection here publishes, it answers REJECT with
+ * needs_origin. Only for an absolute range, and never for a track another
+ * shard owns.
+ */
+MOQR_CORE_API moqr_result_t moqr_core_internal_retrieve_open_asking(
+    moqr_core_t *core, moqr_binding_t binding, const moqr_fetch_req_t *req,
+    uint64_t now_us, moqr_fetch_t *owner, moqr_core_retrieve_plan_t *plan);
+
+/*
+ * Admit a request moqr_core_internal_retrieve_open_asking answered with
+ * needs_origin, now that the origin's FETCH_OK stated its End Location
+ * (raw wire: last + 1, or 0 for the whole group) and End Of Track. The range
+ * is the request's, ending there rather than at this core's Largest Object.
+ * A track this core does not hold is created for it, with nothing cached,
+ * and freed like any other once unused. Returns as
+ * moqr_core_internal_retrieve_open does; an End before the start is refused
+ * INVALID_RANGE.
+ */
+MOQR_CORE_API moqr_result_t moqr_core_internal_retrieve_open_origin(
+    moqr_core_t *core, moqr_binding_t binding, const moqr_fetch_req_t *req,
+    uint64_t end_group, uint64_t end_object, bool end_of_track,
+    uint64_t now_us, moqr_fetch_t *owner, moqr_core_retrieve_plan_t *plan);
+
+/* Whether a retrieval owner still reads the source it was admitted against:
+ * the same source generation, or a later one from the same origin connection
+ * (the upstream lingering out, or subscribed again there). Pure. */
+MOQR_CORE_API bool moqr_core_internal_retrieve_current(moqr_core_t *core,
+                                                      moqr_fetch_t owner);
 
 /* Same admission with original source generation and requester identity pinned
  * across a shard mailbox. Never admits cached data from another publisher. */

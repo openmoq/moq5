@@ -47,7 +47,7 @@ fwd_conn(moqr_bind_t *b, uint64_t cookie, moqr_binding_t binding)
 bool
 fwd_bytes_charge(moqr_bind_t *b, uint64_t *charged, uint64_t n)
 {
-    if (n > b->fwd_bytes_cap - b->fwd_bytes_used) {
+    if (n > b->fwd_bytes_cap - b->fwd_bytes_used - b->fwd_bytes_granted) {
         return false;
     }
     b->fwd_bytes_used += n;
@@ -141,6 +141,7 @@ fwd_release(moqr_bind_t *b, b_fwd_t *t)
     }
     /* Invariant: every charge was matched by its release. */
     b->fwd_bytes_used -= t->charged;
+    b->fwd_bytes_granted -= t->grant_reserve;
     memset(t, 0, sizeof(*t));
 #ifdef MOQR_BIND_TESTING
     b->dbg_fwd.live--;
@@ -452,7 +453,14 @@ retrieve_response_position(const b_fwd_t *t, uint64_t group, uint64_t object)
         (t->ok_seen && retrieve_loc_cmp(at, retrieve_inclusive_end(
              t->ok_end_group, t->ok_end_object)) > 0)) return false;
     if (t->n_items != 0) {
+        /* Each next item comes after the last in the response's order:
+         * descending responses visit newer groups first, Objects ascending
+         * inside each. */
         const b_fwd_item_t *last = &t->items[t->n_items - 1u];
+        if (t->retrieval.group_order == MOQR_GROUP_ORDER_DESCENDING &&
+            group != last->group) {
+            return group < last->group;
+        }
         if (retrieve_loc_cmp(at, retrieve_loc(last->group, last->object)) <= 0) {
             return false;
         }
@@ -562,6 +570,10 @@ fwd_on_up_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev, uint64_t now_us)
             fwd_mismatch(b, t);
             return true;
         }
+        if (t->consumer == FW_CONSUMER_FILL) {
+            retrieve_fwd_compact(t);
+            retrieve_fwd_received(t, o->payload, o->properties);
+        }
         if (t->n_items >= BF_FWD_MAX_ITEMS || t->n_objects >= BF_FWD_MAX_OBJECTS) {
             fwd_overflow(b, t);
             return true;
@@ -611,6 +623,10 @@ fwd_on_up_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev, uint64_t now_us)
               g->range_kind != MOQ_FETCH_RANGE_TIMED_OUT))) {
             fwd_mismatch(b, t);
             return true;
+        }
+        if (t->consumer == FW_CONSUMER_FILL) {
+            retrieve_fwd_compact(t);
+            retrieve_fwd_received(t, NULL, NULL);
         }
         if (t->n_items >= BF_FWD_MAX_ITEMS || t->n_gaps >= BF_FWD_MAX_GAPS) {
             fwd_overflow(b, t);
@@ -767,6 +783,9 @@ bind_fwd_pump(moqr_bind_t *b, uint64_t now_us)
                 if (rc == MOQ_OK) {
                     t->ufetch_live = true;
                     t->u = FW_U_PENDING;
+                    if (t->consumer == FW_CONSUMER_FILL) {
+                        retrieve_fwd_window(b, t, ucn, now_us);
+                    }
                 } else if (rc == MOQ_ERR_WOULD_BLOCK ||
                            rc == MOQ_ERR_REQUEST_BLOCKED) {
                     FWD_DBG(b, retried_send);   /* HOLD */
@@ -820,6 +839,9 @@ bind_fwd_pump(moqr_bind_t *b, uint64_t now_us)
         if (t->consumer == FW_CONSUMER_FILL) {
             if (t->u == FW_U_TERMINAL && t->d == FW_D_TERMINAL) {
                 fwd_release(b, t);
+            } else {
+                retrieve_fwd_window(b, t, fwd_conn(b, t->u_cookie, t->u_binding),
+                                    now_us);
             }
             continue; /* the private cursor owns replay, not a session FETCH */
         }

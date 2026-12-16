@@ -2183,7 +2183,9 @@ retrieval_live_frontier(bool gap)
     const uint8_t *held_properties = moq_rcbuf_data(held.object.properties);
 
     /* Both copies arrive after object 1 committed, while cached object 2 is
-     * borrowed. No FIN yet: neither the original timer nor the borrow moves. */
+     * borrowed. No FIN yet: the borrow does not move, and the wait budget is
+     * paused while the collector holds what its consumer has not taken (the
+     * relay, not the origin, is the one waiting): no wake at the deadline. */
     RF_REQUIRE(retrieval_frontier_write(&rig, &peers[0], 1, 0xc3, 0x23));
     RF_REQUIRE(retrieval_frontier_write(&rig, &peers[0], 2, 0xc3, 0x23));
     if (gap) {
@@ -2196,7 +2198,7 @@ retrieval_live_frontier(bool gap)
     moqr_bind_debug_fwd_stats(rig.bind, &fwd);
     RF_REQUIRE(rig.failures == 0 && fwd.admitted == 1 && fwd.live == 1 &&
                fwd.completed == 0 && fwd.bytes_used != 0 && peers[0].cancelled == 0 &&
-               moqr_bind_next_deadline_us(rig.bind) == deadline);
+               moqr_bind_next_deadline_us(rig.bind) > deadline);
     RF_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &again) == MOQR_OK &&
                retrieval_frontier_object(&again, 2, true, 0xc3, 0x23) &&
                again.object.payload == held.object.payload &&
@@ -2205,13 +2207,10 @@ retrieval_live_frontier(bool gap)
                moq_rcbuf_data(again.object.properties) == held_properties);
     RF_REQUIRE(moqr_bind_retrieve_commit(rig.bind, &cursor) == MOQR_OK);
     committed++;
-    RF_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) ==
-               MOQR_ERR_WOULD_BLOCK);
-    RF_REQUIRE(rig.now < deadline && moqr_bind_next_deadline_us(rig.bind) == deadline);
-    RF_REQUIRE(moq_session_end_fetch(peers[0].cn->peer, peers[0].fetch, rig.now) == MOQ_OK);
-    retrieval_push_pump(&rig, peers, 6);
-    moqr_bind_debug_fwd_stats(rig.bind, &fwd);
-    RF_REQUIRE(fwd.completed == 1 && fwd.live == 1 && peers[0].cancelled == 0);
+    /* The tail the origin delivered after its FETCH_OK is final: it is
+     * served without waiting for the FIN, so a collector holds only what
+     * its consumer has not taken yet. */
+    RF_REQUIRE(rig.now < deadline && moqr_bind_next_deadline_us(rig.bind) > deadline);
     RF_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) == MOQR_OK);
     if (gap) {
         RF_REQUIRE(item.kind == MOQR_RETRIEVE_GAP &&
@@ -2223,8 +2222,11 @@ retrieval_live_frontier(bool gap)
     }
     RF_REQUIRE(moqr_bind_retrieve_commit(rig.bind, &cursor) == MOQR_OK);
     committed++;
+    RF_REQUIRE(moq_session_end_fetch(peers[0].cn->peer, peers[0].fetch, rig.now) == MOQ_OK);
+    retrieval_push_pump(&rig, peers, 6);
     moqr_bind_debug_fwd_stats(rig.bind, &fwd);
-    RF_REQUIRE(fwd.live == 0 && fwd.bytes_used == 0);
+    RF_REQUIRE(fwd.completed == 1 && fwd.live == 0 && fwd.bytes_used == 0 &&
+               peers[0].cancelled == 0);
     RF_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) == MOQR_OK &&
                retrieval_frontier_object(&item, 4, true, 0xc3, 0x23));
     RF_REQUIRE(moqr_bind_retrieve_commit(rig.bind, &cursor) == MOQR_OK);

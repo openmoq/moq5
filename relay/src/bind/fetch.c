@@ -89,7 +89,7 @@ static bool
 retrieve_parent_current(moqr_bind_t *b, const moqr_retrieve_request_t *r)
 {
     if (r->standalone) {
-        return bind_track_gen_current(b, r->track, r->track_gen);
+        return moqr_core_internal_retrieve_current(b->core, r->owner);
     }
     moqr_track_t track = MOQR_TRACK_INVALID;
     uint64_t gen = 0;
@@ -145,6 +145,18 @@ retrieve_source(moqr_bind_t *b, const moqr_retrieve_request_t *r,
             }
         }
     }
+    /* No subscription or publication of the track to retrieve through (or
+     * no longer the one a retrieval was bound to): a standalone FETCH asks
+     * its origin, the connection that publishes the namespace. */
+    if (r->standalone && r->origin != 0 && (!pinned || cookie == r->origin)) {
+        b_conn_t *cn = conn_by_cookie(b, r->origin);
+        if (cn != NULL && !cn->closed && cn->session != NULL &&
+            (!pinned || moqr_binding_eq(cn->binding, binding))) {
+            out->conn = cn;
+            if (pinned) out->parent = parent;
+            return true;
+        }
+    }
     return false;
 }
 
@@ -152,6 +164,7 @@ retrieve_source(moqr_bind_t *b, const moqr_retrieve_request_t *r,
 bool
 retrieve_fwd_current(moqr_bind_t *b, const b_fwd_t *t)
 {
+    if (t->probe) return fwd_conn(b, t->u_cookie, t->u_binding) != NULL;
     b_retrieve_source_t source;
     return retrieve_parent_current(b, &t->retrieval) &&
            retrieve_source(b, &t->retrieval, true, t->u_cookie, t->u_binding,
@@ -159,11 +172,33 @@ retrieve_fwd_current(moqr_bind_t *b, const b_fwd_t *t)
 }
 
 
+bool
+retrieve_fwd_held(const b_fwd_t *t)
+{
+    return t->consumer == FW_CONSUMER_FILL && t->u == FW_U_PENDING &&
+           t->end == FW_END_NONE &&
+           ((t->ok_seen && t->next_write < t->n_items) ||
+            t->grant_items == 0 || t->grant_bytes == 0);
+}
+
+
 void
 retrieve_fwd_expire(b_fwd_t *t, uint64_t now_us)
 {
-    if (t->consumer == FW_CONSUMER_FILL && t->end == FW_END_NONE &&
-        now_us >= t->retrieval.deadline_us) {
+    if (t->consumer != FW_CONSUMER_FILL || t->end != FW_END_NONE) return;
+    /* The budget is paused while the relay holds the FETCH for its
+     * subscriber, and resumes with the deadline moved on by that time. */
+    if (retrieve_fwd_held(t)) {
+        if (t->held_since_us == 0) t->held_since_us = now_us != 0 ? now_us : 1;
+        return;
+    }
+    if (t->held_since_us != 0) {
+        uint64_t held = now_us > t->held_since_us ? now_us - t->held_since_us : 0;
+        t->retrieval.deadline_us = t->retrieval.deadline_us > UINT64_MAX - held
+                                       ? UINT64_MAX : t->retrieval.deadline_us + held;
+        t->held_since_us = 0;
+    }
+    if (now_us >= t->retrieval.deadline_us) {
         fwd_end_up(t, FW_END_TIMEOUT);
     }
 }
@@ -201,6 +236,10 @@ retrieve_copy_object(moqr_bind_t *b, b_fwd_t *t, b_fwd_item_t *it,
     uint64_t bytes;
     moqr_result_t rc = retrieve_object_bytes(o->payload, o->properties, &bytes);
     if (rc != MOQR_OK) return rc;
+    /* The window it arrived in reserved its room. */
+    uint64_t own = bytes < t->grant_reserve ? bytes : t->grant_reserve;
+    t->grant_reserve -= own;
+    b->fwd_bytes_granted -= own;
     if (!fwd_charge(b, t, bytes)) return MOQR_ERR_CAPACITY;
     it->charged = bytes;
     if ((o->payload != NULL &&
@@ -211,6 +250,98 @@ retrieve_copy_object(moqr_bind_t *b, b_fwd_t *t, b_fwd_item_t *it,
         return MOQR_ERR_NOMEM;
     }
     return MOQR_OK;
+}
+
+
+/* What one item can cost the pool beyond its raw bytes: the payload's and
+ * the properties' rcbuf headers (retrieve_object_bytes). */
+static uint64_t
+retrieve_item_overhead(void)
+{
+    size_t one = 0;
+    if (moq_rcbuf_allocation_size(1, &one) != MOQ_OK) return 1024u;
+    return 2u * (uint64_t)one;
+}
+
+
+static void
+retrieve_fwd_unreserve(moqr_bind_t *b, b_fwd_t *t)
+{
+    b->fwd_bytes_granted -= t->grant_reserve;
+    t->grant_reserve = 0;
+    t->grant_items = 0;
+    t->grant_bytes = 0;
+}
+
+
+void
+retrieve_fwd_compact(b_fwd_t *t)
+{
+    /* Keep the last consumed item: the next must still come after it. */
+    if (t->next_write < 2u) return;
+    uint32_t drop = t->next_write - 1u;
+    for (uint32_t i = 0; i < drop; i++) {
+        if (t->items[i].is_gap) t->n_gaps--;
+        else t->n_objects--;
+    }
+    memmove(&t->items[0], &t->items[drop],
+            (size_t)(t->n_items - drop) * sizeof(t->items[0]));
+    t->n_items -= drop;
+    t->next_write -= drop;
+}
+
+
+void
+retrieve_fwd_received(b_fwd_t *t, const moq_rcbuf_t *payload,
+                      const moq_rcbuf_t *properties)
+{
+    uint64_t raw = (payload != NULL ? moq_rcbuf_len(payload) : 0) +
+                   (properties != NULL ? moq_rcbuf_len(properties) : 0);
+    if (t->grant_items > 0) t->grant_items--;
+    t->grant_bytes = raw < t->grant_bytes ? t->grant_bytes - raw : 0;
+}
+
+
+void
+retrieve_fwd_window(moqr_bind_t *b, b_fwd_t *t, b_conn_t *ucn, uint64_t now_us)
+{
+    if (t->consumer != FW_CONSUMER_FILL) return;
+    if (ucn == NULL || t->u != FW_U_PENDING || !t->ufetch_live ||
+        t->end != FW_END_NONE) {
+        retrieve_fwd_unreserve(b, t);
+        return;
+    }
+    retrieve_fwd_compact(t);
+    /* Room in the slots: every item kind's own bound. */
+    uint32_t items = BF_FWD_MAX_ITEMS - t->n_items;
+    if (BF_FWD_MAX_OBJECTS - t->n_objects < items) items = BF_FWD_MAX_OBJECTS - t->n_objects;
+    if (BF_FWD_MAX_GAPS - t->n_gaps < items) items = BF_FWD_MAX_GAPS - t->n_gaps;
+    /* Room in the pool: this collector holds and reserves at most half of
+     * what the others leave, so other collectors and cached copies always
+     * find some. */
+    uint64_t others = (b->fwd_bytes_used - t->charged) +
+                      (b->fwd_bytes_granted - t->grant_reserve);
+    uint64_t share = (b->fwd_bytes_cap - others) / 2u;
+    uint64_t reserve = share > t->charged ? share - t->charged : 0;
+    uint64_t per_item = retrieve_item_overhead();
+    if ((uint64_t)items * per_item > reserve) items = (uint32_t)(reserve / per_item);
+    uint64_t bytes = items == 0 ? 0 : reserve - (uint64_t)items * per_item;
+    if (items == 0 || bytes == 0) {
+        items = 0;
+        bytes = 0;
+        reserve = 0;
+    }
+    if (items == t->grant_items && bytes == t->grant_bytes &&
+        reserve == t->grant_reserve) return;
+    moq_result_t rc = moq_session_set_fetch_receive_window(ucn->session, t->ufetch,
+                                                           items, bytes, now_us);
+    if (rc != MOQ_OK) return;   /* the FETCH's own terminal follows */
+    b->fwd_bytes_granted = b->fwd_bytes_granted - t->grant_reserve + reserve;
+    t->grant_reserve = reserve;
+    t->grant_items = items;
+    t->grant_bytes = bytes;
+    /* What the wider window let through surfaces on the next drain. */
+    b->budget_pending = true;
 }
 
 
@@ -242,34 +373,76 @@ retrieve_detach_collector(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
 }
 
 
-/* No authorization call here: the still-live parent/grant authorizes this
- * child. The request is narrowed to this frozen hole, not a synthetic inbound
- * FETCH and not an unconditional pull of a track's history. */
-static moqr_result_t
-retrieve_admit(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
+static b_fwd_t *
+retrieve_fwd_slot(moqr_bind_t *b, uint32_t slot, uint64_t generation)
 {
-    b_retrieve_source_t source;
-    if (!retrieve_source(b, &c->request, c->source_bound,
-                          c->source_cookie, c->source_binding,
-                          c->source_parent, &source)) {
-        return c->source_bound ? MOQR_ERR_STALE_HANDLE : MOQR_ERR_WOULD_BLOCK;
-    }
-    moq_bytes_t parts[32], name;
-    moqr_ns_t ns;
-    if (source.subscription != NULL && source.subscription->has_key) {
-        const b_usub_t *us = source.subscription;
-        ns = (moqr_ns_t){ .parts = us->parts, .count = us->ns_count };
-        name = us->name;
+    if (slot == 0 || slot > b->n_fwd) return NULL;
+    b_fwd_t *t = &b->fwd[slot - 1u];
+    return t->used && t->consumer == FW_CONSUMER_FILL &&
+           t->generation == generation ? t : NULL;
+}
+
+
+/* Give up a collector nothing will read: cancel its upstream FETCH. */
+static void
+retrieve_fwd_drop(moqr_bind_t *b, b_fwd_t *t)
+{
+    if (t == NULL) return;
+    t->d = FW_D_TERMINAL;
+    fwd_end_up(t, FW_END_CANCELLED);
+    if (t->u == FW_U_TERMINAL) {
+        fwd_release(b, t);
     } else {
-        /* An accepted PUBLISH, or an upstream subscription that could not keep
-         * its own copy of the key, names the full retained-track identity
-         * through the core. Copy that core-owned key now; never keep those
-         * borrowed views in a transaction or infer source validity from a
-         * live connection alone. */
-        moqr_result_t rc = moqr_core_track_key(b->core, c->request.track,
-            c->request.track_gen, parts, 32, &ns, &name);
-        if (rc != MOQR_OK) return rc;
+        b->budget_pending = true;
     }
+}
+
+
+/* Take the upstream FETCH already under way (adopt_slot) as the collector of
+ * the run starting at the cursor's next Location, when it covers that
+ * Location. One the cursor has gone past is cancelled; one it has not yet
+ * reached (ascending) waits. */
+static b_fwd_t *
+retrieve_adopt(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
+{
+    b_fwd_t *t = retrieve_fwd_slot(b, c->adopt_slot, c->adopt_generation);
+    if (t == NULL) {
+        c->adopt_slot = 0;
+        c->adopt_generation = 0;
+        return NULL;
+    }
+    moqr_retrieve_location_t start = retrieve_loc(t->start_group, t->start_object);
+    moqr_retrieve_location_t end = retrieve_inclusive_end(t->end_group, t->end_object);
+    if (retrieve_loc_cmp(c->next, start) < 0 &&
+        c->request.group_order != MOQR_GROUP_ORDER_DESCENDING) {
+        return NULL;
+    }
+    c->adopt_slot = 0;
+    c->adopt_generation = 0;
+    if (retrieve_loc_cmp(c->next, start) < 0 || retrieve_loc_cmp(c->next, end) > 0 ||
+        retrieve_loc_cmp(c->span_end, end) > 0) {
+        retrieve_fwd_drop(b, t);
+        return NULL;
+    }
+    c->collector_slot = (uint32_t)(t - b->fwd) + 1u;
+    c->collector_generation = t->generation;
+    c->source_bound = true;
+    c->source_cookie = t->u_cookie;
+    c->source_binding = t->u_binding;
+    c->source_parent = t->source_parent;
+    return t;
+}
+
+
+/* A collector for an upstream FETCH of [start .. end] (inclusive) of the
+ * track named by ns/name, sent to `source` on the next pump. */
+static moqr_result_t
+retrieve_collector_open(moqr_bind_t *b, const moqr_retrieve_request_t *r,
+                        moqr_ns_t ns, moq_bytes_t name,
+                        const b_retrieve_source_t *source,
+                        moqr_retrieve_location_t start,
+                        moqr_retrieve_location_t end, b_fwd_t **out)
+{
     size_t key_len = name.len;
     if (ns.count > 32 || key_len > BF_FWD_KEY_MAX ||
         (name.len != 0 && name.data == NULL)) return MOQR_ERR_CAPACITY;
@@ -312,32 +485,74 @@ retrieve_admit(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
     }
     if (name.len != 0) memcpy(t->key + off, name.data, name.len);
     t->name = (moq_bytes_t){ t->key != NULL ? t->key + off : NULL, name.len };
-    t->retrieval = c->request;
-    t->d_binding = c->request.binding;
-    t->d_cookie = c->request.source;
-    t->u_cookie = conn_cookie(b, source.conn);
-    t->u_binding = source.conn->binding;
-    t->source_parent = source.parent;
-    t->track = c->request.track;
-    t->track_gen = c->request.track_gen;
-    t->start_group = c->next.group;
-    t->start_object = c->next.object;
-    t->end_group = c->span_end.group;
-    t->end_object = retrieve_raw_end(c->span_end);
+    t->retrieval = *r;
+    t->d_binding = r->binding;
+    t->d_cookie = r->source;
+    t->u_cookie = conn_cookie(b, source->conn);
+    t->u_binding = source->conn->binding;
+    t->source_parent = source->parent;
+    t->track = r->track;
+    t->track_gen = r->track_gen;
+    t->start_group = start.group;
+    t->start_object = start.object;
+    t->end_group = end.group;
+    t->end_object = retrieve_raw_end(end);
     t->has_prio = true;
-    t->prio = c->request.subscriber_priority;
+    t->prio = r->subscriber_priority;
     t->u = FW_U_UNSENT;
     t->d = FW_D_PENDING;
+    /* Local fill replay runs after bind_fwd_pump. Signal its existing bounded
+     * self-wake rather than leave an UNSENT request asleep until its deadline. */
+    b->budget_pending = true;
+    FWD_DBG(b, admitted);
+    *out = t;
+    return MOQR_OK;
+}
+
+
+/* No authorization call here: the still-live parent/grant authorizes this
+ * child. The request is narrowed to this frozen hole, not a synthetic inbound
+ * FETCH and not an unconditional pull of a track's history. */
+static moqr_result_t
+retrieve_admit(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
+{
+    b_retrieve_source_t source;
+    if (!retrieve_source(b, &c->request, c->source_bound,
+                          c->source_cookie, c->source_binding,
+                          c->source_parent, &source)) {
+        return c->source_bound ? MOQR_ERR_STALE_HANDLE : MOQR_ERR_WOULD_BLOCK;
+    }
+    moq_bytes_t parts[32], name;
+    moqr_ns_t ns;
+    if (source.subscription != NULL && source.subscription->has_key) {
+        const b_usub_t *us = source.subscription;
+        ns = (moqr_ns_t){ .parts = us->parts, .count = us->ns_count };
+        name = us->name;
+    } else {
+        /* An accepted PUBLISH, or an upstream subscription that could not keep
+         * its own copy of the key, names the full retained-track identity
+         * through the core. Copy that core-owned key now; never keep those
+         * borrowed views in a transaction or infer source validity from a
+         * live connection alone. A standalone FETCH's track may have moved
+         * on to a later source generation from its origin. */
+        uint64_t gen = c->request.track_gen;
+        if (c->request.standalone &&
+            moqr_core_track_current_generation(b->core, c->request.track, &gen) != MOQR_OK)
+            return MOQR_ERR_STALE_HANDLE;
+        moqr_result_t rc = moqr_core_track_key(b->core, c->request.track,
+            gen, parts, 32, &ns, &name);
+        if (rc != MOQR_OK) return rc;
+    }
+    b_fwd_t *t = NULL;
+    moqr_result_t rc = retrieve_collector_open(b, &c->request, ns, name, &source,
+                                               c->next, c->span_end, &t);
+    if (rc != MOQR_OK) return rc;
     c->collector_slot = (uint32_t)(t - b->fwd) + 1u;
     c->collector_generation = t->generation;
     c->source_bound = true;
     c->source_cookie = t->u_cookie;
     c->source_binding = t->u_binding;
     c->source_parent = t->source_parent;
-    /* Local fill replay runs after bind_fwd_pump. Signal its existing bounded
-     * self-wake rather than leave an UNSENT request asleep until its deadline. */
-    b->budget_pending = true;
-    FWD_DBG(b, admitted);
     return MOQR_OK;
 }
 
@@ -682,7 +897,9 @@ retrieve_collection_front(moqr_retrieve_cursor_t *c, const b_fwd_t *t)
         moqr_retrieve_location_t end = retrieve_inclusive_end(t->ok_end_group,
                                                                t->ok_end_object);
         if (retrieve_loc_cmp(c->next, end) <= 0) {
-            retrieve_gap(c, end, MOQ_FETCH_RANGE_NON_EXISTENT);
+            /* A collector may cover more than this run (descending windows). */
+            retrieve_gap(c, retrieve_loc_min(end, c->span_end),
+                         MOQ_FETCH_RANGE_NON_EXISTENT);
         } else {
             retrieve_gap(c, c->span_end, MOQ_FETCH_RANGE_UNKNOWN);
         }
@@ -769,6 +986,9 @@ moqr_bind_retrieve_peek(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
         if (c->pending) { *out = c->item; return MOQR_OK; }
     }
     t = retrieve_collector(b, c);
+    if (t == NULL && c->collector_slot == 0 && c->adopt_slot != 0) {
+        t = retrieve_adopt(b, c);
+    }
     if (t == NULL && c->collector_slot != 0) {
         retrieve_error(c, MOQR_RETRIEVE_SOURCE_LOST, MOQR_ERR_STALE_HANDLE);
     } else if (t == NULL && now_us < c->request.deadline_us) {
@@ -796,6 +1016,21 @@ moqr_bind_retrieve_peek(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
     }
     if (c->pending) { *out = c->item; return MOQR_OK; }
     if (t != NULL) {
+        /* The request's budget is the collector's: paused while held. */
+        retrieve_fwd_expire(t, now_us);
+        if (t->retrieval.deadline_us > c->request.deadline_us) {
+            c->request.deadline_us = t->retrieval.deadline_us;
+        }
+        /* Descending, one group at a time: an item of an older group means
+         * the response has left this one, so the rest of it does not exist
+         * (the collector's range covers the whole window). */
+        if (c->request.group_order == MOQR_GROUP_ORDER_DESCENDING &&
+            t->next_write < t->n_items && !t->items[t->next_write].is_gap &&
+            t->items[t->next_write].group < c->next.group) {
+            retrieve_gap(c, c->span_end, MOQ_FETCH_RANGE_NON_EXISTENT);
+            *out = c->item;
+            return MOQR_OK;
+        }
         /* Live coverage can commit before this FETCH delivers its copy. */
         while (t->next_write < t->n_items) {
             b_fwd_item_t *it = &t->items[t->next_write];
@@ -809,9 +1044,15 @@ moqr_bind_retrieve_peek(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
         if (before != FW_U_CANCELLING && t->u == FW_U_CANCELLING) {
             b->budget_pending = true;
         }
+        /* Once the origin's FETCH_OK has bounded its response, an item it
+         * has delivered is final, and so is the gap before it (Objects
+         * arrive in order): it is served while the rest still arrives, so
+         * the collector holds only what its subscriber has not taken yet. */
+        bool streaming = t->end == FW_END_NONE && t->ok_seen &&
+                         t->next_write < t->n_items;
         if (t->end == FW_END_NONE) {
-            /* No item is held here. Reopen the unresolved cache view at the
-             * committed frontier without changing the admitted FETCH span. */
+            /* Reopen the unresolved cache view at the committed frontier
+             * without changing the admitted FETCH span. */
             retrieve_cache_close(b, c);
             retrieve_cache_kind_t kind;
             moqr_retrieve_location_t end;
@@ -824,13 +1065,16 @@ moqr_bind_retrieve_peek(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
             } else if (kind == RETRIEVE_CACHE_ABSENT) {
                 retrieve_gap(c, retrieve_loc_min(end, c->span_end),
                               MOQ_FETCH_RANGE_NON_EXISTENT);
-            } else {
+            } else if (!streaming) {
                 return MOQR_ERR_WOULD_BLOCK;
             }
-            *out = c->item;
-            return MOQR_OK;
+            if (c->pending) {
+                *out = c->item;
+                return MOQR_OK;
+            }
         }
-        if (t->end != FW_END_COMPLETE && t->end != FW_END_TIMEOUT) {
+        if (t->end != FW_END_NONE && t->end != FW_END_COMPLETE &&
+            t->end != FW_END_TIMEOUT) {
             retrieve_fwd_error(c, t);
             *out = c->item;
             return MOQR_OK;
@@ -918,23 +1162,41 @@ moqr_bind_retrieve_commit(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
         return rc;
     }
     if (t != NULL && t->next_write < t->n_items) {
+        /* Only an item inside the committed run (in descending order, the
+         * next item may belong to an older group). */
         b_fwd_item_t *it = &t->items[t->next_write];
-        if (retrieve_loc_cmp(retrieve_loc(it->group, it->object), end) <= 0) {
+        moqr_retrieve_location_t at = retrieve_loc(it->group, it->object);
+        if (retrieve_loc_cmp(at, end) <= 0 &&
+            retrieve_loc_cmp(at, c->item.start) >= 0) {
             fwd_item_release(b, t, it);
             t->next_write++;
+            /* Its room goes back into the window on the next pump. */
+            if (t->u == FW_U_PENDING) b->budget_pending = true;
         }
     }
     retrieve_cached_release(b, c);
     c->pending = false;
+    moqr_retrieve_location_t next;
+    bool more = moqr_retrieve_after(c->request.start, c->request.end,
+                                    c->request.group_order, end, &next);
     if (c->span_active && retrieve_loc_cmp(c->span_end, end) <= 0) {
-        retrieve_detach_collector(b, c);
+        /* Descending, a run is one group: a collector that also covers the
+         * next one is kept for it rather than cancelled. */
+        if (t != NULL && more && c->adopt_slot == 0 &&
+            c->request.group_order == MOQR_GROUP_ORDER_DESCENDING &&
+            retrieve_loc_cmp(next, retrieve_loc(t->start_group, t->start_object)) >= 0) {
+            c->adopt_slot = c->collector_slot;
+            c->adopt_generation = c->collector_generation;
+            c->collector_slot = 0;
+            c->collector_generation = 0;
+        } else {
+            retrieve_detach_collector(b, c);
+        }
         c->span_active = false;
         c->span_refreshed = false;
         c->cache_absent = false;
     }
-    moqr_retrieve_location_t next;
-    if (moqr_retrieve_after(c->request.start, c->request.end,
-                            c->request.group_order, end, &next)) {
+    if (more) {
         c->next = next;
     } else {
         c->done = true;
@@ -948,6 +1210,7 @@ void
 moqr_bind_retrieve_close(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
 {
     if (b == NULL || c == NULL || !c->live) return;
+    retrieve_fwd_drop(b, retrieve_fwd_slot(b, c->adopt_slot, c->adopt_generation));
     retrieve_detach_collector(b, c);
     retrieve_cache_close(b, c);
     retrieve_cached_release(b, c);
@@ -975,7 +1238,11 @@ moqr_bind_retrieve_next_deadline(const moqr_retrieve_cursor_t *c)
 /* -- standalone FETCH --------------------------------------------------------- *
  * A standalone FETCH, on every draft, is admitted once, by this core's
  * retrieval owner or by the shard that owns the track, and answered with
- * FETCH_OK at once: its End Location is known at admission. Its range is then
+ * FETCH_OK at once when its End Location is known at admission. When this
+ * relay cannot state it -- it does not follow the track, or never held it,
+ * and the range reaches past what it holds -- FETCH_OK waits for the origin's
+ * (BF_FETCH_NEEDS_ORIGIN; draft-16 9.17, draft-16 and draft-18 8.4), and the
+ * upstream FETCH sent for it serves the run it covers. Its range is then
  * covered in the requested group order through the shared retrieval cursor:
  * Objects this relay holds are served from its cache, and every run it does
  * not hold is retrieved with an upstream FETCH for exactly that run (draft-22
@@ -1004,6 +1271,149 @@ bind_fetch_free_slot(moqr_bind_t *b, b_conn_t *cn)
         if (!cn->fetches[i].used) return &cn->fetches[i];
     }
     return NULL;
+}
+
+
+/* A standalone FETCH its core retrieval owner admitted: its FETCH_OK fields,
+ * its response bounds and its retrieval cursor. bf carries the request's
+ * sfetch, deadline, order and priority. False when the cursor cannot start. */
+static bool
+bind_standalone_admitted(moqr_bind_t *b, b_conn_t *cn, b_fetch_t *bf,
+                         moqr_fetch_t owner, const moqr_core_retrieve_plan_t *plan)
+{
+    bf->state = BF_NEEDS_OK;
+    bf->cfetch = owner;
+    bf->eot = plan->wire.end_of_track;
+    bf->end_group = plan->wire.end_group;
+    bf->end_object = plan->wire.end_object;
+    bf->response_start = retrieve_loc(plan->start_group, plan->start_object);
+    bf->response_end = retrieve_loc(plan->end_group, plan->end_object);
+    bf->response_next = moqr_retrieve_first(bf->response_start, bf->response_end,
+                                            bf->response_order);
+    moqr_retrieve_request_t r;
+    memset(&r, 0, sizeof(r));
+    r.binding = cn->binding;
+    r.standalone = true;
+    r.owner = owner;
+    r.track = plan->track;
+    r.track_gen = plan->track_gen;
+    r.source = conn_cookie(b, cn);
+    r.child = bf->sfetch._opaque;
+    r.start = bf->response_start;
+    r.end = bf->response_end;
+    r.group_order = bf->response_order;
+    r.subscriber_priority = bf->req_priority;
+    r.deadline_us = bf->fill_deadline_us;
+    r.origin = plan->origin_cookie;
+    return moqr_bind_retrieve_init(b, &bf->retrieval, &r) == MOQR_OK;
+}
+
+
+/* The origin answered (or failed to answer) the FETCH a request in
+ * BF_FETCH_NEEDS_ORIGIN sent for the part this relay does not hold. Its
+ * FETCH_OK End is the response's: the request is admitted against it and the
+ * cursor takes that FETCH as the collector of the run it covers. An origin
+ * with nothing past this relay's Largest Object (INVALID_RANGE), or none
+ * answering within the wait, leaves the response bounded by what this relay
+ * holds, as when it follows the track; any other refusal is the response's
+ * (draft-16 9.16: "the relay sends a REQUEST_ERROR"). False means HOLD. */
+static bool
+bind_standalone_origin(moqr_bind_t *b, b_conn_t *cn, b_fetch_t *bf, uint64_t now_us)
+{
+    b_fwd_t *t = retrieve_fwd_slot(b, bf->probe_slot, bf->probe_generation);
+    moq_fetch_t fetch = bf->sfetch;
+    if (t == NULL) {
+        bind_fill_release(b, bf);
+        bind_fetch_refuse(b, cn, fetch, MOQ_REQUEST_ERROR_INTERNAL_ERROR, now_us);
+        return true;
+    }
+    bool use_origin = t->ok_seen && t->end != FW_END_MISMATCH &&
+                      t->end != FW_END_OVERFLOW;
+    bool use_cache = !t->ok_seen && bf->probe_cached &&
+        (t->end == FW_END_TIMEOUT ||
+         (t->end == FW_END_ERROR &&
+          t->err_code == MOQ_REQUEST_ERROR_INVALID_RANGE));
+    if (!use_origin && !use_cache && t->end == FW_END_NONE) return false;
+    if (!use_origin && !use_cache) {
+        uint64_t code = !t->ok_seen && t->end == FW_END_ERROR
+                            ? (uint64_t)t->err_code : MOQ_REQUEST_ERROR_INTERNAL_ERROR;
+        bind_fill_release(b, bf);
+        bind_fetch_refuse(b, cn, fetch, code, now_us);
+        return true;
+    }
+    moqr_fetch_req_t req;
+    moqr_fetch_req_init(&req);
+    req.ns = (moqr_ns_t){ .parts = t->parts, .count = t->ns_count };
+    req.name = t->name;
+    req.start_group = bf->req_start_group;
+    req.start_object = bf->req_start_object;
+    req.end_group = bf->req_end_group;
+    req.end_object = bf->req_end_object;
+    req.group_order = bf->response_order;
+    req.subscriber_priority = bf->req_priority;
+    req.cookie = fetch._opaque;
+    uint64_t eg = t->ok_end_group, eo = t->ok_end_object;
+    if (use_cache) {
+        /* The Location before the part asked of the origin: this relay's
+         * Largest Object, as raw wire (last + 1, 0 for a whole group). */
+        moqr_retrieve_location_t last = retrieve_previous(bf->probe_start);
+        eg = last.group;
+        eo = retrieve_raw_end(last);
+    }
+    moqr_fetch_t owner = MOQR_FETCH_INVALID;
+    moqr_core_retrieve_plan_t plan;
+    moqr_result_t rc = moqr_core_internal_retrieve_open_origin(
+        b->core, cn->binding, &req, eg, eo, use_origin && t->ok_eot, now_us,
+        &owner, &plan);
+    if (rc != MOQR_OK || plan.wire.admit != MOQR_FETCH_ACCEPT) {
+        uint64_t code = rc == MOQR_OK ? plan.wire.error_code
+                                      : MOQ_REQUEST_ERROR_INTERNAL_ERROR;
+        bind_fill_release(b, bf);
+        if (rc == MOQR_ERR_CAPACITY) {
+            bind_reject_admission(b, cn, MOQR_AUTH_FETCH, fetch._opaque,
+                                  MOQR_ERR_CAPACITY, now_us);
+        } else {
+            bind_fetch_refuse(b, cn, fetch, code, now_us);
+        }
+        return true;
+    }
+    uint32_t slot = bf->probe_slot;
+    uint64_t generation = bf->probe_generation;
+    bf->probe_slot = 0;
+    bf->probe_generation = 0;
+    /* The wait budget paused while the FETCH was held stays paused. */
+    if (t->retrieval.deadline_us > bf->fill_deadline_us) {
+        bf->fill_deadline_us = t->retrieval.deadline_us;
+    }
+    if (!bind_standalone_admitted(b, cn, bf, owner, &plan)) {
+        retrieve_fwd_drop(b, t);
+        bind_fill_release(b, bf);
+        bind_fetch_refuse(b, cn, fetch, MOQ_REQUEST_ERROR_INTERNAL_ERROR, now_us);
+        return true;
+    }
+    if (use_cache) {
+        retrieve_fwd_drop(b, t);
+    } else {
+        /* From here the FETCH is the cursor's: current while its track's
+         * source is the one admitted. */
+        t->probe = false;
+        t->retrieval = bf->retrieval.request;
+        t->track = plan.track;
+        t->track_gen = plan.track_gen;
+        bf->retrieval.adopt_slot = slot;
+        bf->retrieval.adopt_generation = generation;
+    }
+    return true;
+}
+
+
+void
+bind_standalone_probe_release(moqr_bind_t *b, b_fetch_t *bf)
+{
+    if (bf->probe_slot == 0) return;
+    retrieve_fwd_drop(b, retrieve_fwd_slot(b, bf->probe_slot, bf->probe_generation));
+    bf->probe_slot = 0;
+    bf->probe_generation = 0;
 }
 
 
@@ -1037,7 +1447,7 @@ bind_standalone_request(moqr_bind_t *b, b_conn_t *cn,
     req.group_order = order;
     moqr_fetch_t owner = MOQR_FETCH_INVALID;
     moqr_core_retrieve_plan_t plan;
-    moqr_result_t rc = moqr_core_internal_retrieve_open(b->core, cn->binding, &req,
+    moqr_result_t rc = moqr_core_internal_retrieve_open_asking(b->core, cn->binding, &req,
                                                         now_us, &owner, &plan);
     if (rc != MOQR_OK) {
         /* The FETCH pool is full (or the request cannot be planned): this
@@ -1049,6 +1459,63 @@ bind_standalone_request(moqr_bind_t *b, b_conn_t *cn,
             return;
         }
         bind_fetch_refuse(b, cn, fq->fetch, MOQ_REQUEST_ERROR_INTERNAL_ERROR, now_us);
+        return;
+    }
+    if (plan.wire.admit != MOQR_FETCH_ACCEPT && plan.needs_origin) {
+        /* This relay cannot state the End itself: ask the origin for the
+         * part it does not hold, and answer once that FETCH_OK states the
+         * End (draft-16 9.17; draft-16 and draft-18 8.4). */
+        memset(bf, 0, sizeof(*bf));
+        bf->standalone = true;
+        bf->sfetch = fq->fetch;
+        bf->fill_deadline_us = deadline;
+        bf->response_order = order;
+        bf->req_priority = req.subscriber_priority;
+        bf->req_start_group = req.start_group;
+        bf->req_start_object = req.start_object;
+        bf->req_end_group = req.end_group;
+        bf->req_end_object = req.end_object;
+        bf->probe_start = retrieve_loc(plan.tail_start_group, plan.tail_start_object);
+        bf->probe_cached =
+            retrieve_loc_cmp(bf->probe_start,
+                             retrieve_loc(req.start_group, req.start_object)) > 0;
+        moqr_retrieve_request_t r;
+        memset(&r, 0, sizeof(r));
+        r.binding = cn->binding;
+        r.standalone = true;
+        r.source = conn_cookie(b, cn);
+        r.child = fq->fetch._opaque;
+        r.start = bf->probe_start;
+        r.end = retrieve_loc(plan.tail_end_group, plan.tail_end_object);
+        r.group_order = order;
+        r.subscriber_priority = req.subscriber_priority;
+        r.deadline_us = deadline;
+        r.origin = plan.origin_cookie;
+        b_retrieve_source_t source;
+        memset(&source, 0, sizeof(source));
+        source.conn = conn_by_cookie(b, plan.origin_cookie);
+        b_fwd_t *t = NULL;
+        moqr_result_t orc = source.conn == NULL || source.conn->closed ||
+                                    source.conn->session == NULL
+            ? MOQR_ERR_STALE_HANDLE
+            : retrieve_collector_open(b, &r, req.ns, req.name, &source, r.start,
+                                      r.end, &t);
+        if (orc != MOQR_OK) {
+            memset(bf, 0, sizeof(*bf));
+            if (orc == MOQR_ERR_CAPACITY) {
+                bind_reject_admission(b, cn, MOQR_AUTH_FETCH, fq->fetch._opaque,
+                                      MOQR_ERR_CAPACITY, now_us);
+            } else {
+                bind_fetch_refuse(b, cn, fq->fetch, MOQ_REQUEST_ERROR_INTERNAL_ERROR,
+                                  now_us);
+            }
+            return;
+        }
+        t->probe = true;
+        bf->probe_slot = (uint32_t)(t - b->fwd) + 1u;
+        bf->probe_generation = t->generation;
+        bf->state = BF_FETCH_NEEDS_ORIGIN;
+        bind_fetch_mark_used(cn, bf);
         return;
     }
     if (plan.wire.admit != MOQR_FETCH_ACCEPT) {
@@ -1117,32 +1584,11 @@ bind_standalone_request(moqr_bind_t *b, b_conn_t *cn,
     }
     memset(bf, 0, sizeof(*bf));
     bf->standalone = true;
-    bf->state = BF_NEEDS_OK;
     bf->sfetch = fq->fetch;
-    bf->cfetch = owner;
-    bf->eot = plan.wire.end_of_track;
-    bf->end_group = plan.wire.end_group;
-    bf->end_object = plan.wire.end_object;
     bf->fill_deadline_us = deadline;
     bf->response_order = order;
-    bf->response_start = retrieve_loc(plan.start_group, plan.start_object);
-    bf->response_end = retrieve_loc(plan.end_group, plan.end_object);
-    bf->response_next = moqr_retrieve_first(bf->response_start, bf->response_end, order);
-    moqr_retrieve_request_t r;
-    memset(&r, 0, sizeof(r));
-    r.binding = cn->binding;
-    r.standalone = true;
-    r.owner = owner;
-    r.track = plan.track;
-    r.track_gen = plan.track_gen;
-    r.source = conn_cookie(b, cn);
-    r.child = fq->fetch._opaque;
-    r.start = bf->response_start;
-    r.end = bf->response_end;
-    r.group_order = order;
-    r.subscriber_priority = req.subscriber_priority;
-    r.deadline_us = deadline;
-    if (moqr_bind_retrieve_init(b, &bf->retrieval, &r) != MOQR_OK) {
+    bf->req_priority = req.subscriber_priority;
+    if (!bind_standalone_admitted(b, cn, bf, owner, &plan)) {
         (void)moqr_core_fetch_close(b->core, owner);
         memset(bf, 0, sizeof(*bf));
         bind_fetch_refuse(b, cn, fq->fetch, MOQ_REQUEST_ERROR_INTERNAL_ERROR, now_us);
@@ -1364,6 +1810,8 @@ bind_standalone_step(moqr_bind_t *b, b_conn_t *cn, b_fetch_t *bf, uint64_t now_u
         bf->state = BF_NEEDS_OK;
         return true;
     }
+    case BF_FETCH_NEEDS_ORIGIN:
+        return bind_standalone_origin(b, cn, bf, now_us);
     case BF_NEEDS_OK: {
         /* The track's properties are stated (§7.7): a local track's from its
          * reply pin, one another shard owns from the snapshot its owner took
@@ -1506,6 +1954,11 @@ bind_fetch_pump(moqr_bind_t *b, b_conn_t *cn, uint64_t now_us)
         b_fetch_t *bf = &cn->fetches[fi];
         if (!bf->used) {
             continue;
+        }
+        /* A wait budget its retrieval paused is the response's too. */
+        if (bf->retrieval.live &&
+            bf->retrieval.request.deadline_us > bf->fill_deadline_us) {
+            bf->fill_deadline_us = bf->retrieval.request.deadline_us;
         }
         if (bf->fill) {
             uint32_t guard = 0;

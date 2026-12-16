@@ -6699,6 +6699,17 @@ unsafe extern "C" {
         now_us: u64,
     ) -> moq_result_t;
 }
+unsafe extern "C" {
+    #[must_use]
+    #[doc = " Bound what of a fetch's response this side takes in (fetcher side).\n Advancing call. Until it is called the response surfaces as it arrives.\n Once it is, MOQ_EVENT_FETCH_OBJECT and MOQ_EVENT_FETCH_GAP events surface\n only within the window: at most `items` more of them, and objects whose\n payload plus properties fit the `bytes` left. Each one surfaced uses up its\n part of the window. An item outside it is held, with the rest of the\n response stream, as on a full event queue: the session keeps what it has\n received (within its receive buffer budget) and the transport holds the\n rest, so the publisher is flow-controlled. Each call replaces the window;\n one that widens it surfaces what it now admits at once. The fetch's\n completion and terminal events are not held. MOQ_ERR_STALE_HANDLE for an\n unknown fetch, MOQ_ERR_WRONG_STATE for a fetch this side answers,\n MOQ_ERR_CLOSED once the session is closed."]
+    pub fn moq_session_set_fetch_receive_window(
+        s: *mut moq_session_t,
+        fetch: moq_fetch_t,
+        items: u32,
+        bytes: u64,
+        now_us: u64,
+    ) -> moq_result_t;
+}
 #[doc = " Update a fetch this side requested (draft-22 §9.5: the sender of a request\n may later update it; a fetch update carries authorization tokens and the\n subscriber priority). Fetcher side. Advancing call. Consumes request\n capacity like any request.\n\n has_subscriber_priority / subscriber_priority: the new priority of the\n fetch's data stream at the publisher. auth_tokens: USE_VALUE tokens, each\n borrowed for the call. At least one of the two is required (MOQ_ERR_INVAL\n otherwise). struct_size must cover the whole struct.\n\n One update may be outstanding per fetch: a second before the first is\n answered is MOQ_ERR_WRONG_STATE. The publisher answers once it has accepted\n the fetch; its acknowledgement completes the update without an event, and\n no query reports it either: the only sign is that a further update is no\n longer MOQ_ERR_WRONG_STATE. A refusal ends the\n fetch (§9.5.1: the publisher resets the FETCH data stream): the session\n stops the data stream and the request stream and surfaces FETCH_ERROR with\n the refusal's code; objects already polled stay valid and the handle is\n retired. MOQ_ERR_UNSUPPORTED on a profile without fetcher updates\n (draft-16 and draft-18 send none); MOQ_ERR_WRONG_STATE for a publisher-role\n handle or a fetch that has ended or whose request stream this side has\n closed; MOQ_ERR_REQUEST_BLOCKED without request capacity;\n MOQ_ERR_WOULD_BLOCK when the action queue is full (nothing changed)."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
