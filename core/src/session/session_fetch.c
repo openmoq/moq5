@@ -2446,6 +2446,7 @@ moq_result_t moq_session_fetch(moq_session_t *s,
 
     *out_handle = entry->handle;
     s->profile->commit_request(s, &req_ep);
+    s->fetch_sent_id_end = req_ep.request_id + 1;
     return MOQ_OK;
 }
 
