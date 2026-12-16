@@ -19,6 +19,7 @@
 
 #include "../../tests/unit/test_support.h"
 #include "../src/core/retrieve_internal.h"
+#include "../src/bind/bind_internal.h"
 
 /* Counting allocator (same shape as the other relay tests), with an
  * injection hook: fail_at > 0 fails the Nth allocation from now (counting
@@ -113,16 +114,21 @@ static void ca_init(ca_t *a)
     a->vt.free = ca_f;
 }
 
-/* Build a shards config with K shards and a small per-shard log budget. */
+/* The runtime config most rows start from: K shards, and the core template
+ * it points at with a small per-shard log budget. The runtime borrows `core`
+ * for each call it is passed to, so a row edits it before then. */
 static void
-shards_cfg(moqr_shards_cfg_t *cfg, ca_t *a, uint16_t k, uint64_t permute_seed)
+shards_cfg(moqr_shards_cfg_t *cfg, moqr_core_relay_cfg_t *core, ca_t *a,
+           uint16_t k, uint64_t permute_seed)
 {
+    moqr_core_relay_cfg_init(core, &a->vt);
+    core->log_budget.max_groups = 4;
+    core->log_budget.max_bytes = 1u << 20;
+    core->linger_us = 1000;
     moqr_shards_cfg_init_sized(cfg, sizeof(*cfg), &a->vt);
+    cfg->core_cfg = core;
     cfg->shards = k;
     cfg->permute_seed = permute_seed;
-    cfg->core_cfg.log_budget.max_groups = 4;
-    cfg->core_cfg.log_budget.max_bytes = 1u << 20;
-    cfg->core_cfg.linger_us = 1000;
 }
 
 /* A core of several shards keeps one source per track (its fan-out stops at
@@ -142,9 +148,10 @@ test_shards_pool_one_per_track(void)
             ca_t a;
             ca_init(&a);
             moqr_shards_cfg_t cfg;
-            shards_cfg(&cfg, &a, k, 0);
-            cfg.core_cfg.max_tracks = 4;
-            cfg.core_cfg.max_sources = set ? 12u : 0u;
+            moqr_core_relay_cfg_t cfg_core;
+            shards_cfg(&cfg, &cfg_core, &a, k, 0);
+            cfg_core.max_tracks = 4;
+            cfg_core.max_sources = set ? 12u : 0u;
             cfg.cluster_enabled = cluster;
             cfg.cluster_hop_id = cluster ? 50u : 0u;
             uint32_t want = set ? 12u : (k > 1 || cluster ? 4u : 16u);
@@ -156,8 +163,10 @@ test_shards_pool_one_per_track(void)
                 MOQ_TEST_CHECK_EQ_U64(lim.max_sources, want);
             }
             moqr_shards_destroy(s);
+            moqr_core_relay_cfg_t exact_core = cfg_core;
+            exact_core.max_sources = want;
             moqr_shards_cfg_t exact = cfg;
-            exact.core_cfg.max_sources = want;
+            exact.core_cfg = &exact_core;
             moqr_shards_capacity_t got, ref;
             MOQ_TEST_CHECK(moqr_shards_capacity_describe(&cfg, &got) == MOQR_OK);
             MOQ_TEST_CHECK(moqr_shards_capacity_describe(&exact, &ref) == MOQR_OK);
@@ -181,7 +190,8 @@ test_shards_lifecycle_k1(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 1, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 1, 0);
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     MOQ_TEST_CHECK_EQ_U64(moqr_shards_count(s), 1);
@@ -207,7 +217,8 @@ test_shards_k3_isolation(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 3, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 3, 0);
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     MOQ_TEST_CHECK_EQ_U64(moqr_shards_count(s), 3);
@@ -246,7 +257,8 @@ shards_capture(uint64_t permute_seed, uint64_t *hash, uint64_t *count,
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 3, permute_seed);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 3, permute_seed);
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     /* Shard i announces i+1 distinct namespaces, so per-shard route_epoch/count
@@ -318,7 +330,8 @@ test_shards_placement(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 4, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 4, 0);
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     int seen[4] = { 0, 0, 0, 0 };
@@ -348,7 +361,8 @@ static moqr_shards_t *
 mk_shards(ca_t *a, uint16_t k, uint32_t mbox, uint64_t seed)
 {
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, a, k, seed);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, a, k, seed);
     if (mbox != 0) {
         cfg.mailbox_entries = mbox;
     }
@@ -649,8 +663,9 @@ test_shards_remote_vs_remote(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 3, 0);
-    cfg.core_cfg.max_cancels = 1;   /* one enforcement lands per round */
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 3, 0);
+    cfg_core.max_cancels = 1;   /* one enforcement lands per round */
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     char h0[24], h1[24], h2[24];
@@ -948,8 +963,9 @@ test_shards_loser_would_block_retry(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
-    cfg.core_cfg.max_cancels = 1;
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
+    cfg_core.max_cancels = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     char h0[24], h1[24];
@@ -1112,12 +1128,13 @@ test_shards_reconcile_would_block(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 3, 0);
-    cfg.core_cfg.max_intents = 6;
-    cfg.core_cfg.max_ns_nodes = 6;
-    cfg.core_cfg.max_ns_subs = 3;
-    cfg.core_cfg.max_subs = 3;
-    cfg.core_cfg.max_cancels = 1;
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 3, 0);
+    cfg_core.max_intents = 6;
+    cfg_core.max_ns_nodes = 6;
+    cfg_core.max_ns_subs = 3;
+    cfg_core.max_subs = 3;
+    cfg_core.max_cancels = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     char h[5][24];
@@ -1188,7 +1205,8 @@ test_shards_inbound_saturation_durable(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.journal_entries = 1;   /* one namespace fills a shard's journal */
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -1231,7 +1249,8 @@ test_shards_local_drop_failstops(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.journal_entries = 2;   /* the local shard saturates at 2 namespaces */
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -1264,7 +1283,8 @@ test_shards_mailbox_coalesce(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.journal_entries = 1;   /* shard 0's own slot stays full */
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -1293,9 +1313,9 @@ test_shards_mailbox_coalesce(void)
 }
 
 /* Prefix-safe config: a caller that fills only the leading {struct_size, alloc,
- * shards, ...} prefix (stopping before the nested core/bind templates) creates a
- * default runtime. The whole config is poisoned first, so if create read the
- * uninitialized nested templates it would fault on garbage struct_sizes. */
+ * shards, ...} prefix (stopping before the core/bind template pointers)
+ * creates a default runtime. The whole config is poisoned first, so if create
+ * read the uninitialized template pointers it would fault on them. */
 static int
 test_shards_prefix_safe(void)
 {
@@ -1318,48 +1338,242 @@ test_shards_prefix_safe(void)
     return failures;
 }
 
-/* -- a caller built against the layout through pump_subgroup_slots ---------- */
+/* The core and binding templates are borrowed only for the call and copied
+ * before any effects. NULL builds every shard from the defaults, exactly as
+ * explicit default templates do. A template reaches every shard, and its
+ * storage may be poisoned and freed once create returns. A template is read
+ * field by field: a struct_size that stops early, or inside a field, leaves
+ * every field it does not cover whole at its default, and one past the
+ * current size reads only the current fields. One whose struct_size cannot
+ * hold struct_size is refused by resolve, describe and create alike, with
+ * nothing allocated. */
+static int
+test_shards_cfg_templates(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_core_limits_t def;
+    {
+        moqr_core_relay_cfg_t core;
+        moqr_core_relay_cfg_init(&core, &a.vt);
+        MOQ_TEST_CHECK(moqr_core_limits_resolve(&core, &def) == MOQR_OK);
+    }
+    moqr_shards_cfg_t cfg;
+    moqr_shards_cfg_init(&cfg, &a.vt);
+    MOQ_TEST_CHECK(cfg.core_cfg == NULL && cfg.bind_cfg == NULL);
+    cfg.shards = 2;
 
-/* The bind template ending at fetch_forward_bytes and the shards config
- * ending at pump_subgroup_slots, declared here so the caller below writes its
- * fields where a binary built against that layout does, whatever the current
- * header says. */
-typedef struct {
-    uint32_t                   struct_size;
-    const moq_alloc_t         *alloc;
-    moqr_core_t               *core;
-    uint32_t                   max_conns;
-    uint32_t                   max_downstream_subs;
-    uint32_t                   max_open_subgroups;
-    uint32_t                   max_upstream_subs;
-    uint32_t                   max_publishes;
-    uint32_t                   max_announces;
-    uint32_t                   request_grant_window;
-    uint64_t                   router_cookie_base;
-    moqr_bind_intent_router_fn router;
-    void                      *router_ctx;
-    uint64_t                   fetch_forward_bytes;
-} old_bind_cfg_t;
+    /* NULL: the defaults. */
+    moqr_shards_capacity_t null_cap, explicit_cap;
+    MOQ_TEST_CHECK(moqr_shards_capacity_describe(&cfg, &null_cap) == MOQR_OK);
+    {
+        moqr_core_relay_cfg_t core;
+        moqr_core_relay_cfg_init(&core, &a.vt);
+        moqr_bind_cfg_t bind;
+        moqr_bind_cfg_init(&bind, &a.vt);
+        moqr_shards_cfg_t ex = cfg;
+        ex.core_cfg = &core;
+        ex.bind_cfg = &bind;
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(&ex, &explicit_cap) ==
+                       MOQR_OK);
+    }
+    MOQ_TEST_CHECK(memcmp(&null_cap, &explicit_cap, sizeof(null_cap)) == 0);
+    moqr_shards_t *s = NULL;
+    MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
+    for (uint16_t i = 0; s != NULL && i < 2; i++) {
+        moqr_core_limits_t lim;
+        moqr_core_get_limits(moqr_shards_core(s, i), &lim);
+        MOQ_TEST_CHECK_EQ_U64(lim.max_tracks, def.max_tracks);
+        MOQ_TEST_CHECK_EQ_U64(lim.max_subs, def.max_subs);
+        MOQ_TEST_CHECK_EQ_U64(moqr_shards_bind(s, i)->max_conns,
+                              def.max_bindings);
+    }
+    moqr_shards_destroy(s);
+    s = NULL;
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
 
+    /* Templates on the heap, poisoned and freed as soon as create returns:
+     * every shard keeps what it was given. */
+    moqr_core_relay_cfg_t *hcore = malloc(sizeof(*hcore));
+    moqr_bind_cfg_t *hbind = malloc(sizeof(*hbind));
+    MOQ_TEST_CHECK(hcore != NULL && hbind != NULL);
+    if (hcore == NULL || hbind == NULL) {
+        free(hcore);
+        free(hbind);
+        return failures;
+    }
+    moqr_core_relay_cfg_init(hcore, &a.vt);
+    hcore->max_tracks = 8;
+    hcore->max_bindings = 12;
+    moqr_bind_cfg_init(hbind, &a.vt);
+    hbind->max_conns = 5;
+    cfg.core_cfg = hcore;
+    cfg.bind_cfg = hbind;
+    moqr_shards_limits_t slim;
+    MOQ_TEST_CHECK(moqr_shards_cfg_resolve(&cfg, &slim) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(slim.usable_bindings, 5);
+    MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
+    memset(hcore, 0xA5, sizeof(*hcore));
+    memset(hbind, 0xA5, sizeof(*hbind));
+    free(hcore);
+    free(hbind);
+    cfg.core_cfg = NULL;
+    cfg.bind_cfg = NULL;
+    for (uint16_t i = 0; s != NULL && i < 2; i++) {
+        moqr_core_limits_t lim;
+        moqr_core_get_limits(moqr_shards_core(s, i), &lim);
+        MOQ_TEST_CHECK_EQ_U64(lim.max_tracks, 8);
+        MOQ_TEST_CHECK_EQ_U64(lim.max_bindings, 12);
+        MOQ_TEST_CHECK_EQ_U64(moqr_shards_bind(s, i)->max_conns, 5);
+    }
+    for (int r = 0; s != NULL && r < 4; r++) {
+        MOQ_TEST_CHECK(moqr_shards_step(s, 1000) == MOQR_OK);
+    }
+    moqr_shards_destroy(s);
+    s = NULL;
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+
+    /* A core template whose struct_size stops after max_tracks, poisoned
+     * past it: only max_tracks is read. */
+    {
+        moqr_core_relay_cfg_t sc;
+        memset(&sc, 0xA5, sizeof(sc));
+        moqr_core_relay_cfg_init_sized(
+            &sc, offsetof(moqr_core_relay_cfg_t, max_tracks) +
+                     sizeof(sc.max_tracks), &a.vt);
+        sc.max_tracks = 8;
+        moqr_core_relay_cfg_t full;
+        moqr_core_relay_cfg_init(&full, &a.vt);
+        full.max_tracks = 8;
+        moqr_shards_cfg_t short_cfg = cfg, full_cfg = cfg;
+        short_cfg.core_cfg = &sc;
+        full_cfg.core_cfg = &full;
+        moqr_shards_capacity_t got, want;
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(&short_cfg, &got) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(&full_cfg, &want) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(memcmp(&got, &want, sizeof(got)) == 0);
+        MOQ_TEST_CHECK(moqr_shards_create(&short_cfg, &s) == MOQR_OK);
+        for (uint16_t i = 0; s != NULL && i < 2; i++) {
+            moqr_core_limits_t lim;
+            moqr_core_get_limits(moqr_shards_core(s, i), &lim);
+            MOQ_TEST_CHECK_EQ_U64(lim.max_tracks, 8);
+            MOQ_TEST_CHECK_EQ_U64(lim.max_subs, def.max_subs);
+        }
+        moqr_shards_destroy(s);
+        s = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+
+    /* A struct_size that ends inside a field: that field keeps its default.
+     * Half of max_tracks is not max_tracks; half of alloc is not an
+     * allocator, so the shard config's is used. */
+    for (int field = 0; field < 2; field++) {
+        moqr_core_relay_cfg_t mid;
+        moqr_core_relay_cfg_init(&mid, &a.vt);
+        mid.max_bindings = 12;
+        mid.max_tracks = 8;
+        if (field == 0) {
+            mid.struct_size = (uint32_t)(offsetof(moqr_core_relay_cfg_t,
+                                                  max_tracks) + 2);
+        } else {
+            mid.alloc = NULL;
+            mid.struct_size = (uint32_t)(offsetof(moqr_core_relay_cfg_t,
+                                                  alloc) + sizeof(void *) / 2);
+        }
+        moqr_shards_cfg_t mid_cfg = cfg;
+        mid_cfg.core_cfg = &mid;
+        MOQ_TEST_CHECK(moqr_shards_create(&mid_cfg, &s) == MOQR_OK);
+        for (uint16_t i = 0; s != NULL && i < 2; i++) {
+            moqr_core_limits_t lim;
+            moqr_core_get_limits(moqr_shards_core(s, i), &lim);
+            MOQ_TEST_CHECK_EQ_U64(lim.max_tracks, def.max_tracks);
+            MOQ_TEST_CHECK_EQ_U64(lim.max_bindings,
+                                  field == 0 ? 12u : def.max_bindings);
+        }
+        moqr_shards_destroy(s);
+        s = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+
+    /* A struct_size past the current size, as a later build's would be:
+     * the current fields are read, and nothing past them. */
+    {
+        unsigned char big[sizeof(moqr_core_relay_cfg_t) + 32];
+        memset(big, 0xA5, sizeof(big));
+        moqr_core_relay_cfg_t cur;
+        moqr_core_relay_cfg_init(&cur, &a.vt);
+        cur.max_tracks = 8;
+        cur.struct_size = (uint32_t)sizeof(big);
+        memcpy(big, &cur, sizeof(cur));
+        moqr_shards_cfg_t big_cfg = cfg;
+        big_cfg.core_cfg = (const moqr_core_relay_cfg_t *)(const void *)big;
+        MOQ_TEST_CHECK(moqr_shards_create(&big_cfg, &s) == MOQR_OK);
+        for (uint16_t i = 0; s != NULL && i < 2; i++) {
+            moqr_core_limits_t lim;
+            moqr_core_get_limits(moqr_shards_core(s, i), &lim);
+            MOQ_TEST_CHECK_EQ_U64(lim.max_tracks, 8);
+        }
+        moqr_shards_destroy(s);
+        s = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+
+    /* A template too short to hold struct_size: refused everywhere. */
+    for (int which = 0; which < 2; which++) {
+        moqr_core_relay_cfg_t bad_core;
+        moqr_core_relay_cfg_init(&bad_core, &a.vt);
+        moqr_bind_cfg_t bad_bind;
+        moqr_bind_cfg_init(&bad_bind, &a.vt);
+        moqr_shards_cfg_t bad = cfg;
+        if (which == 0) {
+            bad_core.struct_size = 0;
+            bad.core_cfg = &bad_core;
+        } else {
+            bad_bind.struct_size = 3;
+            bad.bind_cfg = &bad_bind;
+        }
+        moqr_shards_limits_t bl;
+        moqr_shards_capacity_t bc;
+        const long allocs = a.allocs;
+        MOQ_TEST_CHECK(moqr_shards_cfg_resolve(&bad, &bl) == MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(&bad, &bc) ==
+                       MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK(moqr_shards_create(&bad, &s) == MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK(s == NULL);
+        MOQ_TEST_CHECK_EQ_U64((uint64_t)a.allocs, (uint64_t)allocs);
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+    MOQ_TEST_PASS("shards_cfg_templates");
+    return failures;
+}
+
+/* -- a caller whose config ends at pump_subgroup_slots ---------------------- */
+
+/* The shards config ending at pump_subgroup_slots, declared here so the
+ * caller below writes its fields at that struct's offsets, whatever the
+ * current header says. */
 typedef struct {
-    uint32_t              struct_size;
-    const moq_alloc_t    *alloc;
-    uint16_t              shards;
-    uint32_t              trace_ring_records;
-    moqr_place_fn         placement;
-    uint64_t              permute_seed;
-    moqr_core_relay_cfg_t core_cfg;
-    old_bind_cfg_t       bind_cfg;
-    uint32_t              mailbox_entries;
-    uint32_t              journal_entries;
-    uint32_t              pending_demand_entries;
-    bool                  live_visibility;
-    uint32_t              demand_channel_entries;
-    bool                  admit_remote_demand;
-    uint64_t              demand_channel_bytes;
-    uint32_t              pump_turn_messages;
-    uint64_t              pump_turn_bytes;
-    uint32_t              pump_subgroup_slots;
+    uint32_t                     struct_size;
+    const moq_alloc_t           *alloc;
+    uint16_t                     shards;
+    uint32_t                     trace_ring_records;
+    moqr_place_fn                placement;
+    uint64_t                     permute_seed;
+    const moqr_core_relay_cfg_t *core_cfg;
+    const moqr_bind_cfg_t       *bind_cfg;
+    uint32_t                     mailbox_entries;
+    uint32_t                     journal_entries;
+    uint32_t                     pending_demand_entries;
+    bool                         live_visibility;
+    uint32_t                     demand_channel_entries;
+    bool                         admit_remote_demand;
+    uint64_t                     demand_channel_bytes;
+    uint32_t                     pump_turn_messages;
+    uint64_t                     pump_turn_bytes;
+    uint32_t                     pump_subgroup_slots;
 } old_shards_cfg_t;
 
 /* The current layout keeps every one of those fields where it was. */
@@ -1376,17 +1590,16 @@ OLD_AT(admit_remote_demand); OLD_AT(demand_channel_bytes);
 OLD_AT(pump_turn_messages); OLD_AT(pump_turn_bytes);
 OLD_AT(pump_subgroup_slots);
 #undef OLD_AT
-_Static_assert(sizeof(moqr_bind_cfg_t) == sizeof(old_bind_cfg_t),
-               "the embedded bind template keeps its size");
 
-/* A caller built against that layout: its config ends at
- * pump_subgroup_slots, it lets the library init exactly that many bytes, sets
- * every field the layout has (at its offsets) and passes that sizeof as
- * struct_size. Every value it set is the
- * value the runtime resolves, the bind template it initialised is used, and
- * the fields appended since -- poisoned past its struct with a fill-wait pair
- * create would refuse -- are never read, in place and in an exact heap block
- * that ends where the caller's struct does. */
+/* A caller whose config ends at pump_subgroup_slots lets the library init
+ * exactly that many bytes, sets every field through pump_subgroup_slots (at
+ * its offsets), points at a binding template of its own and passes that
+ * sizeof as struct_size. Every value it set is the value the runtime
+ * resolves, its binding template is used, and the fields after
+ * pump_subgroup_slots -- poisoned past its struct -- are never read, in place
+ * and in an exact heap block that ends where the caller's struct does: the
+ * runtime describes it exactly as it describes the same config with those
+ * fields unset. */
 static int
 test_shards_cfg_old_caller(void)
 {
@@ -1419,13 +1632,14 @@ test_shards_cfg_old_caller(void)
         memcpy(&mc, buf, old);
         MOQ_TEST_CHECK_EQ_U64(mc.struct_size, old);
         MOQ_TEST_CHECK(mc.alloc == &a.vt);
-        /* the nested templates the library initialised are whole, so the
-         * runtime takes them rather than its own defaults */
-        MOQ_TEST_CHECK_EQ_U64(mc.bind_cfg.struct_size, sizeof(old_bind_cfg_t));
-        MOQ_TEST_CHECK(mc.bind_cfg.alloc == &a.vt);
+        /* the templates start NULL: the defaults */
+        MOQ_TEST_CHECK(mc.core_cfg == NULL && mc.bind_cfg == NULL);
+        moqr_bind_cfg_t bind;
+        moqr_bind_cfg_init(&bind, &a.vt);
+        bind.max_conns = 9;
+        mc.bind_cfg = &bind;
         mc.shards = 2;
         mc.admit_remote_demand = true;
-        mc.bind_cfg.max_conns = 9;
         mc.mailbox_entries = 3;
         mc.journal_entries = 5;
         mc.pending_demand_entries = 7;
@@ -1462,7 +1676,19 @@ test_shards_cfg_old_caller(void)
         /* the bind template's max_conns, under the core's external cap */
         MOQ_TEST_CHECK_EQ_U64(lim.usable_bindings, 9);
 
-        /* the poisoned fill-wait pair would be refused if it were read */
+        /* The same config in the current layout, every appended field
+         * unset: the description is the same, field for field. */
+        moqr_shards_cfg_t clean;
+        moqr_shards_cfg_init(&clean, &a.vt);
+        memcpy(&clean, &mc, old);
+        clean.struct_size = (uint32_t)sizeof(clean);
+        moqr_shards_capacity_t got, want;
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(cfg, &got) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(&clean, &want) ==
+                       MOQR_OK);
+        MOQ_TEST_CHECK(memcmp(&got, &want, sizeof(got)) == 0);
+
+        /* and create reads none of them either */
         moqr_shards_t *s = NULL;
         MOQ_TEST_CHECK(moqr_shards_create(cfg, &s) == MOQR_OK);
         MOQ_TEST_CHECK(s != NULL);
@@ -1627,7 +1853,8 @@ test_shards_demand_failstop(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.pending_demand_entries = 1;   /* one pending demand fills the array */
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -1665,11 +1892,12 @@ static moqr_shards_t *
 wb_setup(ca_t *a, moqr_sub_t *sa, moqr_sub_t *sb, moqr_sub_t *sc)
 {
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, a, 3, 0);
-    cfg.core_cfg.max_intents = 3;
-    cfg.core_cfg.max_ns_nodes = 4;
-    cfg.core_cfg.max_ns_subs = 3;
-    cfg.core_cfg.max_subs = 3;
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, a, 3, 0);
+    cfg_core.max_intents = 3;
+    cfg_core.max_ns_nodes = 4;
+    cfg_core.max_ns_subs = 3;
+    cfg_core.max_subs = 3;
     moqr_shards_t *s = NULL;
     if (moqr_shards_create(&cfg, &s) != MOQR_OK) {
         return NULL;
@@ -1845,7 +2073,8 @@ test_shards_demand_channel_full(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.demand_channel_entries = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -1891,7 +2120,8 @@ test_shards_demand_mailbox_isolated(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.demand_channel_entries = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -1926,7 +2156,8 @@ static moqr_shards_t *
 mk_shards_admit(ca_t *a, uint16_t k, uint32_t dch)
 {
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, a, k, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, a, k, 0);
     cfg.admit_remote_demand = true;
     if (dch != 0) {
         cfg.demand_channel_entries = dch;
@@ -2491,16 +2722,17 @@ test_shards_admit_undemand_staged_retry(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
     /* The intent ring's floor is max(max_subs + 1, max_ns_subs,
      * max_ns_nodes): pin the terms so the ring is exactly 4 — one mirror
      * install with four matching watchers (the manager's plus three test
      * wildcards) fills it completely. */
-    cfg.core_cfg.max_intents = 4;
-    cfg.core_cfg.max_ns_nodes = 4;
-    cfg.core_cfg.max_ns_subs = 4;
-    cfg.core_cfg.max_subs = 3;
+    cfg_core.max_intents = 4;
+    cfg_core.max_ns_nodes = 4;
+    cfg_core.max_ns_subs = 4;
+    cfg_core.max_subs = 3;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     moqr_binding_t p0 = pub_open(s, 0);
@@ -3074,7 +3306,8 @@ test_shards_data_byte_cap_cfg(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);   /* log_budget.max_bytes = 1 << 20 */
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);   /* log_budget.max_bytes = 1 << 20 */
     cfg.admit_remote_demand = true;
     cfg.demand_channel_bytes = 1024;   /* below the resolved log budget */
     moqr_shards_t *s = NULL;
@@ -3101,9 +3334,10 @@ test_shards_data_clone_survives_evict(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 1;   /* next group evicts the last */
+    cfg_core.log_budget.max_groups = 1;   /* next group evicts the last */
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     moqr_binding_t p0 = pub_open(s, 0);
@@ -3258,7 +3492,8 @@ test_shards_data_turn_budget(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
     cfg.pump_turn_messages = 2;
     moqr_shards_t *s = NULL;
@@ -3314,7 +3549,8 @@ test_shards_turn_outcomes(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
     cfg.pump_turn_messages = 2;
     moqr_shards_t *s = NULL;
@@ -3368,7 +3604,8 @@ test_shards_turn_outcome_precedence(void)
     ca_init(&a);
     {
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 2, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 2, 0);
         cfg.admit_remote_demand = true;
         cfg.pump_turn_messages = 1;
         cfg.pump_turn_bytes = 8;
@@ -3398,7 +3635,8 @@ test_shards_turn_outcome_precedence(void)
     }
     {
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 2, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 2, 0);
         cfg.admit_remote_demand = true;
         cfg.pump_turn_bytes = 8;
         moqr_shards_t *s = NULL;
@@ -3443,7 +3681,8 @@ test_shards_pair_refusal_split(void)
     ca_init(&a);
     {
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 2, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 2, 0);
         cfg.admit_remote_demand = true;
         cfg.demand_channel_entries = 1;
         moqr_shards_t *s = NULL;
@@ -3484,7 +3723,8 @@ test_shards_pair_refusal_split(void)
     }
     {
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 2, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 2, 0);
         cfg.admit_remote_demand = true;
         cfg.pump_turn_bytes = 8u << 20;
         moqr_shards_t *s = NULL;
@@ -3535,7 +3775,8 @@ test_shards_pair_identities(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 3, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 3, 0);
     cfg.admit_remote_demand = true;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -3639,7 +3880,8 @@ test_shards_data_oversize_first(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
     cfg.pump_turn_bytes = 8;   /* smaller than any test payload */
     moqr_shards_t *s = NULL;
@@ -3824,7 +4066,8 @@ test_shards_data_byte_gate(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);   /* log max_bytes = 1 << 20 */
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);   /* log max_bytes = 1 << 20 */
     cfg.admit_remote_demand = true;
     /* A turn budget far above the channel cap, so the CHANNEL byte gate —
      * not the per-turn budget — is what holds the second object. */
@@ -3879,9 +4122,10 @@ test_shards_data_capacity_terminal(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_max_objects_per_group = 2;
+    cfg_core.log_max_objects_per_group = 2;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     moqr_binding_t p0 = pub_open(s, 0);
@@ -4077,8 +4321,9 @@ test_shards_cap_binding_guard(void)
     /* K>1 with max_bindings == K: refused before any allocation. */
     {
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 3, 0);
-        cfg.core_cfg.max_bindings = 3;
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 3, 0);
+        cfg_core.max_bindings = 3;
         moqr_shards_t *s = NULL;
         MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_ERR_INVAL);
         MOQ_TEST_CHECK(s == NULL);
@@ -4090,8 +4335,9 @@ test_shards_cap_binding_guard(void)
     /* K>1 with max_bindings == K+1: creates; exactly one external slot. */
     {
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 3, 0);
-        cfg.core_cfg.max_bindings = 4;
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 3, 0);
+        cfg_core.max_bindings = 4;
         moqr_shards_limits_t lim;
         MOQ_TEST_CHECK(moqr_shards_cfg_resolve(&cfg, &lim) == MOQR_OK);
         MOQ_TEST_CHECK_EQ_U64(lim.usable_bindings, 1);
@@ -4109,8 +4355,9 @@ test_shards_cap_binding_guard(void)
     /* K=1 reserves nothing: max_bindings == 1 stays valid, usable = 1. */
     {
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 1, 0);
-        cfg.core_cfg.max_bindings = 1;
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 1, 0);
+        cfg_core.max_bindings = 1;
         moqr_shards_limits_t lim;
         MOQ_TEST_CHECK(moqr_shards_cfg_resolve(&cfg, &lim) == MOQR_OK);
         MOQ_TEST_CHECK_EQ_U64(lim.usable_bindings, 1);
@@ -4122,9 +4369,13 @@ test_shards_cap_binding_guard(void)
     /* K=1 with an explicitly SMALL bind max_conns: the min wins. */
     {
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 1, 0);
-        cfg.core_cfg.max_bindings = 8;
-        cfg.bind_cfg.max_conns = 3;
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 1, 0);
+        cfg_core.max_bindings = 8;
+        moqr_bind_cfg_t cfg_bind;
+        moqr_bind_cfg_init(&cfg_bind, &a.vt);
+        cfg_bind.max_conns = 3;
+        cfg.bind_cfg = &cfg_bind;
         moqr_shards_limits_t lim;
         MOQ_TEST_CHECK(moqr_shards_cfg_resolve(&cfg, &lim) == MOQR_OK);
         MOQ_TEST_CHECK_EQ_U64(lim.usable_bindings, 3);
@@ -4143,9 +4394,10 @@ test_shards_cap_k1_admission_inert(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t on, off;
-    shards_cfg(&on, &a, 1, 0);
+    moqr_core_relay_cfg_t on_core, off_core;
+    shards_cfg(&on, &on_core, &a, 1, 0);
     on.admit_remote_demand = true;
-    shards_cfg(&off, &a, 1, 0);
+    shards_cfg(&off, &off_core, &a, 1, 0);
     moqr_shards_capacity_t con, coff;
     MOQ_TEST_CHECK(moqr_shards_capacity_describe(&on, &con) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_shards_capacity_describe(&off, &coff) == MOQR_OK);
@@ -4181,9 +4433,10 @@ test_shards_cap_admission_delta(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t on, off;
-    shards_cfg(&on, &a, 2, 0);
+    moqr_core_relay_cfg_t on_core, off_core;
+    shards_cfg(&on, &on_core, &a, 2, 0);
     on.admit_remote_demand = true;
-    shards_cfg(&off, &a, 2, 0);
+    shards_cfg(&off, &off_core, &a, 2, 0);
     moqr_shards_capacity_t con, coff;
     MOQ_TEST_CHECK(moqr_shards_capacity_describe(&on, &con) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_shards_capacity_describe(&off, &coff) == MOQR_OK);
@@ -4195,7 +4448,7 @@ test_shards_cap_admission_delta(void)
      * scales exactly with K — pinning it as K x (progress tables + row
      * bitmap + retrieval tables), with no other term able to absorb it. */
     moqr_core_limits_t cl;
-    MOQ_TEST_CHECK(moqr_core_limits_resolve(&on.core_cfg, &cl) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_limits_resolve(on.core_cfg, &cl) == MOQR_OK);
     /* And each retrieval slot, owner and requester side, may hold one
      * Track Properties copy of a full set (2^16 bytes) plus its header. */
     size_t hdr = 0;
@@ -4212,9 +4465,10 @@ test_shards_cap_admission_delta(void)
     MOQ_TEST_CHECK_EQ_U64(con.relay_alloc_ceiling - coff.relay_alloc_ceiling,
                           d2 + keys);
     moqr_shards_cfg_t on3, off3;
-    shards_cfg(&on3, &a, 3, 0);
+    moqr_core_relay_cfg_t on3_core, off3_core;
+    shards_cfg(&on3, &on3_core, &a, 3, 0);
     on3.admit_remote_demand = true;
-    shards_cfg(&off3, &a, 3, 0);
+    shards_cfg(&off3, &off3_core, &a, 3, 0);
     moqr_shards_capacity_t con3, coff3;
     MOQ_TEST_CHECK(moqr_shards_capacity_describe(&on3, &con3) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_shards_capacity_describe(&off3, &coff3) == MOQR_OK);
@@ -4238,7 +4492,8 @@ test_shards_cap_peak_oracle(void)
         ca_t a;
         ca_init(&a);
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 2, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 2, 0);
         cfg.admit_remote_demand = true;
         cfg.demand_channel_entries = 2;
         moqr_shards_capacity_t cap;
@@ -4283,7 +4538,8 @@ test_shards_cap_peak_oracle(void)
         ca_t a;
         ca_init(&a);
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 2, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 2, 0);
         cfg.admit_remote_demand = true;
         cfg.mailbox_entries = 2;
         cfg.journal_entries = 3;
@@ -4420,7 +4676,8 @@ test_shards_cap_peak_oracle(void)
         ca_t a;
         ca_init(&a);
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 1, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 1, 0);
         moqr_shards_capacity_t cap;
         MOQ_TEST_CHECK(moqr_shards_capacity_describe(&cfg, &cap) == MOQR_OK);
         moqr_shards_t *s = NULL;
@@ -4456,7 +4713,8 @@ test_shards_cap_term_deltas(void)
     size_t hdr = 0;
     MOQ_TEST_CHECK(moq_rcbuf_allocation_size(0, &hdr) == MOQ_OK);
     moqr_shards_cfg_t base;
-    shards_cfg(&base, &a, 2, 0);
+    moqr_core_relay_cfg_t base_core;
+    shards_cfg(&base, &base_core, &a, 2, 0);
     base.admit_remote_demand = true;
     moqr_shards_capacity_t cb;
     MOQ_TEST_CHECK(moqr_shards_capacity_describe(&base, &cb) == MOQR_OK);
@@ -4595,23 +4853,27 @@ test_shards_cap_term_deltas(void)
     }
     {
         moqr_shards_cfg_t c1;
-        shards_cfg(&c1, &a, 1, 0);
-        c1.core_cfg.max_tracks = 1048576;
-        c1.core_cfg.log_budget.max_groups = 1048576;
-        c1.core_cfg.log_budget.max_bytes = (uint64_t)1 << 40;
-        c1.core_cfg.log_max_subgroups = 1048576;
-        c1.core_cfg.log_max_objects_per_group = 1048576;
-        c1.core_cfg.log_max_cursors = 1048576;
+        moqr_core_relay_cfg_t c1_core;
+        shards_cfg(&c1, &c1_core, &a, 1, 0);
+        c1_core.max_tracks = 1048576;
+        c1_core.log_budget.max_groups = 1048576;
+        c1_core.log_budget.max_bytes = (uint64_t)1 << 40;
+        c1_core.log_max_subgroups = 1048576;
+        c1_core.log_max_objects_per_group = 1048576;
+        c1_core.log_max_cursors = 1048576;
         moqr_shards_capacity_t d1;
         MOQ_TEST_CHECK(moqr_shards_capacity_describe(&c1, &d1) ==
                        MOQR_ERR_INVAL);
         MOQ_TEST_CHECK_EQ_U64(d1.relay_alloc_ceiling, 0);
     }
     {
+        moqr_bind_cfg_t c1_bind;
+        moqr_bind_cfg_init(&c1_bind, &a.vt);
+        c1_bind.max_conns = UINT32_MAX;
+        c1_bind.max_announces = UINT32_MAX;
+        c1_bind.max_downstream_subs = UINT32_MAX;
         moqr_shards_cfg_t c1 = base;
-        c1.bind_cfg.max_conns = UINT32_MAX;
-        c1.bind_cfg.max_announces = UINT32_MAX;
-        c1.bind_cfg.max_downstream_subs = UINT32_MAX;
+        c1.bind_cfg = &c1_bind;
         moqr_shards_capacity_t d1;
         MOQ_TEST_CHECK(moqr_shards_capacity_describe(&c1, &d1) ==
                        MOQR_ERR_INVAL);
@@ -4815,7 +5077,8 @@ test_shards_chunk_turn_budget(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
     cfg.pump_turn_messages = 2;
     moqr_shards_t *s = NULL;
@@ -4961,7 +5224,8 @@ test_shards_chunk_slot_exhaust(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
     cfg.pump_subgroup_slots = 1;
     moqr_shards_t *s = NULL;
@@ -5020,9 +5284,10 @@ test_shards_chunk_requester_abandon(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_max_objects_per_group = 2;
+    cfg_core.log_max_objects_per_group = 2;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     moqr_binding_t p0 = pub_open(s, 0);
@@ -5079,16 +5344,17 @@ test_shards_chunk_terminal_staged_wb(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_max_objects_per_group = 2;
+    cfg_core.log_max_objects_per_group = 2;
     /* Ring floor pinned at 4 (max_subs + 1 is one of the floor terms):
      * one mirror install fans NS_FOUND to the manager's watcher plus three
      * test wildcards and fills it. */
-    cfg.core_cfg.max_intents = 4;
-    cfg.core_cfg.max_ns_nodes = 4;
-    cfg.core_cfg.max_ns_subs = 4;
-    cfg.core_cfg.max_subs = 3;
+    cfg_core.max_intents = 4;
+    cfg_core.max_ns_nodes = 4;
+    cfg_core.max_ns_subs = 4;
+    cfg_core.max_subs = 3;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     moqr_binding_t p0 = pub_open(s, 0);
@@ -5173,13 +5439,14 @@ test_shards_chunk_done_behind_trigger(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_max_objects_per_group = 2;
-    cfg.core_cfg.max_intents = 4;
-    cfg.core_cfg.max_ns_nodes = 4;
-    cfg.core_cfg.max_ns_subs = 4;
-    cfg.core_cfg.max_subs = 4;
+    cfg_core.log_max_objects_per_group = 2;
+    cfg_core.max_intents = 4;
+    cfg_core.max_ns_nodes = 4;
+    cfg_core.max_ns_subs = 4;
+    cfg_core.max_subs = 4;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     moqr_binding_t p0 = pub_open(s, 0);
@@ -5287,9 +5554,10 @@ test_shards_chunk_too_old_discard(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 2;
+    cfg_core.log_budget.max_groups = 2;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     moqr_binding_t p0 = pub_open(s, 0);
@@ -5486,9 +5754,10 @@ test_shards_term_evict_watermark(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 1;
+    cfg_core.log_budget.max_groups = 1;
     cfg.demand_channel_entries = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -5676,9 +5945,10 @@ test_shards_term_group_evict_reset(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 2;
+    cfg_core.log_budget.max_groups = 2;
     cfg.demand_channel_entries = 1;   /* one message per round: the reset's
                                        * own effect is observable before the
                                        * watermark could mask a partial one */
@@ -5746,9 +6016,10 @@ test_shards_term_group_reset_mixed(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 2;
+    cfg_core.log_budget.max_groups = 2;
     cfg.demand_channel_entries = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -5841,9 +6112,10 @@ test_shards_term_evict_whole(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 1;
+    cfg_core.log_budget.max_groups = 1;
     cfg.demand_channel_entries = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -5917,9 +6189,10 @@ test_shards_term_evict_abandoned_unbegun(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 1;
+    cfg_core.log_budget.max_groups = 1;
     cfg.demand_channel_entries = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -5985,9 +6258,10 @@ test_shards_term_evict_mixed(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 2;
+    cfg_core.log_budget.max_groups = 2;
     cfg.demand_channel_entries = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -6096,7 +6370,8 @@ test_shards_term_zero_byte_budget(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
     cfg.pump_turn_messages = 2;
     moqr_shards_t *s = NULL;
@@ -6372,8 +6647,9 @@ test_shards_term_parity_reorder(void)
     ca_t ca;
     ca_init(&ca);
     moqr_shards_cfg_t ccfg;
-    shards_cfg(&ccfg, &ca, 1, 0);
-    ccfg.core_cfg.log_budget.max_groups = 2;
+    moqr_core_relay_cfg_t ccfg_core;
+    shards_cfg(&ccfg, &ccfg_core, &ca, 1, 0);
+    ccfg_core.log_budget.max_groups = 2;
     moqr_shards_t *cs = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&ccfg, &cs) == MOQR_OK);
     moqr_binding_t cp = pub_open(cs, 0);
@@ -6414,9 +6690,10 @@ test_shards_term_parity_reorder(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 2;
+    cfg_core.log_budget.max_groups = 2;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     moqr_binding_t p0 = pub_open(s, 0);
@@ -6549,7 +6826,8 @@ test_shards_cfg_progress_overflow(void)
         ca_t a;
         ca_init(&a);
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, 2, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, 2, 0);
         moq_alloc_t gvt = a.vt;
         gvt.alloc = ca_a_guard;
         cfg.alloc = &gvt;
@@ -6568,7 +6846,8 @@ test_shards_cfg_progress_overflow(void)
         ca_t a;
         ca_init(&a);
         moqr_shards_cfg_t cfg;
-        shards_cfg(&cfg, &a, k, 0);
+        moqr_core_relay_cfg_t cfg_core;
+        shards_cfg(&cfg, &cfg_core, &a, k, 0);
         moq_alloc_t gvt = a.vt;
         gvt.alloc = ca_a_guard;
         cfg.alloc = &gvt;
@@ -7376,11 +7655,12 @@ test_shards_reclaim_mirror_interest(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.max_tracks = 2;
-    cfg.core_cfg.linger_us = 0;
-    cfg.core_cfg.warm_idle_us = UINT64_MAX;
+    cfg_core.max_tracks = 2;
+    cfg_core.linger_us = 0;
+    cfg_core.warm_idle_us = UINT64_MAX;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     MOQ_TEST_CHECK(s != NULL);
@@ -7477,9 +7757,10 @@ test_shards_ns_reclaim_mirrors(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.max_ns_nodes = 6;   /* root + 5 */
+    cfg_core.max_ns_nodes = 6;   /* root + 5 */
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     MOQ_TEST_CHECK(s != NULL);
@@ -7527,11 +7808,12 @@ test_shards_requester_copy_reclaimable(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.max_tracks = 1;
-    cfg.core_cfg.linger_us = 0;
-    cfg.core_cfg.warm_idle_us = UINT64_MAX;
+    cfg_core.max_tracks = 1;
+    cfg_core.linger_us = 0;
+    cfg_core.warm_idle_us = UINT64_MAX;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     MOQ_TEST_CHECK(s != NULL);
@@ -7591,9 +7873,10 @@ test_shards_remote_capacity_code(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.max_tracks = 1;
+    cfg_core.max_tracks = 1;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
     MOQ_TEST_CHECK(s != NULL);
@@ -7642,8 +7925,9 @@ test_shards_mirror_capacity_recovers(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 2, 0);
-    cfg.core_cfg.max_ns_nodes = 2;   /* root + one namespace */
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 2, 0);
+    cfg_core.max_ns_nodes = 2;   /* root + one namespace */
     cfg.journal_entries = 8;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -7713,9 +7997,10 @@ test_shards_mirror_capacity_changes_during_reconcile(void)
     ca_t a;
     ca_init(&a);
     moqr_shards_cfg_t cfg;
-    shards_cfg(&cfg, &a, 3, 0);
+    moqr_core_relay_cfg_t cfg_core;
+    shards_cfg(&cfg, &cfg_core, &a, 3, 0);
     cfg.live_visibility = true;
-    cfg.core_cfg.max_ns_nodes = 3;   /* root + two parts */
+    cfg_core.max_ns_nodes = 3;   /* root + two parts */
     cfg.journal_entries = 8;
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
@@ -7782,6 +8067,7 @@ main(void)
     int failures = 0;
     failures += test_shards_lifecycle_k1();
     failures += test_shards_prefix_safe();
+    failures += test_shards_cfg_templates();
     failures += test_shards_cfg_old_caller();
     failures += test_shards_cfg_fill_timeouts();
     failures += test_shards_k3_isolation();

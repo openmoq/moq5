@@ -195,13 +195,16 @@ nprig_create_ex(nprig_t *r, ca_t *a, uint16_t shards, bool earned)
     r->now = 1;
     r->shards = shards;
     r->earned = earned;
+    moqr_core_relay_cfg_t core;
+    moqr_core_relay_cfg_init(&core, &a->vt);
+    core.log_budget.max_groups = 4;
+    core.log_budget.max_bytes = 1u << 20;
+    core.linger_us = 500;
     moqr_shards_cfg_t cfg;
     moqr_shards_cfg_init_sized(&cfg, sizeof(cfg), &a->vt);
+    cfg.core_cfg = &core;
     cfg.shards = shards;
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 4;
-    cfg.core_cfg.log_budget.max_bytes = 1u << 20;
-    cfg.core_cfg.linger_us = 500;
     cfg.live_visibility = earned;
     return moqr_shards_create(&cfg, &r->s);
 }

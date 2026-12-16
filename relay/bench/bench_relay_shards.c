@@ -197,16 +197,19 @@ br_build(br_rig_t *r, ca_t *a, uint16_t k, uint32_t log_max_groups)
     r->k = k;
     r->req_shard = (uint16_t)(k > 1 ? 1 : 0);
     r->now = 1;
+    moqr_core_relay_cfg_t core;
+    moqr_core_relay_cfg_init(&core, &a->vt);
     moqr_shards_cfg_t cfg;
     moqr_shards_cfg_init_sized(&cfg, sizeof(cfg), &a->vt);
+    cfg.core_cfg = &core;
     cfg.shards = k;
     cfg.admit_remote_demand = true;   /* test-owned; inert at K == 1 */
     cfg.demand_channel_entries = BR_DCH_ENTRIES;
     cfg.pump_turn_messages = BR_TURN_MSGS;
     cfg.pump_turn_bytes = 1u << 20;   /* bytes never bind these workloads */
-    cfg.core_cfg.log_budget.max_groups = log_max_groups;
-    cfg.core_cfg.log_budget.max_bytes = 1 << 20;
-    cfg.core_cfg.linger_us = 500;
+    core.log_budget.max_groups = log_max_groups;
+    core.log_budget.max_bytes = 1 << 20;
+    core.linger_us = 500;
     if (moqr_shards_create(&cfg, &r->s) != MOQR_OK) {
         return false;
     }

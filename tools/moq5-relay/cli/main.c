@@ -1074,7 +1074,7 @@ admin_owner_render_info(admin_owner_t *o, const moqr_cli_config_t *cfg,
 {
     moqr_cli_shard_plan_t plan;
     char perr[192] = { 0 };
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_shards_limits_t lim;
     moqr_cli_capacity_t cap;
     moqr_cli_info_inputs_t in;
@@ -1085,7 +1085,7 @@ admin_owner_render_info(admin_owner_t *o, const moqr_cli_config_t *cfg,
         return MOQR_ERR_INVAL;
     }
     moqr_cli_build_shards_cfg(cfg, moq_alloc_default(), &scfg);
-    if (moqr_shards_cfg_resolve(&scfg, &lim) != MOQR_OK) {
+    if (moqr_shards_cfg_resolve(&scfg.shards, &lim) != MOQR_OK) {
         return MOQR_ERR_INVAL;
     }
     if (moqr_cli_describe_capacity(cfg, moq_alloc_default(), serve_ctx_bytes,
@@ -1918,12 +1918,12 @@ cmd_serve(const moqr_cli_config_t *cfg)
     {
         /* lanes = 1 composes no shard runtime; report the same resolved
          * operating point the multi-lane path would have used */
-        moqr_shards_cfg_t rc_cfg;
+        moqr_cli_shards_cfg_t rc_cfg;
         moqr_cli_build_shards_cfg(cfg, moq_alloc_default(), &rc_cfg);
         moqr_cli_serve_log_readiness(&log, cfg, MOQR_CLI_LOG_COMP_K1,
                             admin_l != NULL ? moqr_admin_listen_port(admin_l)
                                             : -1,
-                            0u, &rc_cfg);
+                            0u, &rc_cfg.shards);
     }
     /* A server facade outlives any single accepted connection: only our own
      * stop (SIGINT/SIGTERM -> g_stop -> the lane pump returns nonzero) is a
@@ -3148,7 +3148,7 @@ cmd_serve_lanes(const moqr_cli_config_t *cfg)
         return serve_done(&log, 2);
     }
 
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     uint32_t serve_max_conns = 0;
     uint32_t raw_max_conns = 0, wt_max_conns = 0;
     if (moqr_cli_facade_caps(cfg, moq_alloc_default(), &raw_max_conns,
@@ -3163,7 +3163,7 @@ cmd_serve_lanes(const moqr_cli_config_t *cfg)
     }
 
     moqr_shards_t *shards = NULL;
-    if (moqr_shards_create(&scfg, &shards) != MOQR_OK) {
+    if (moqr_shards_create(&scfg.shards, &shards) != MOQR_OK) {
         fprintf(stderr, "relay shard runtime create failed\n");
         return serve_done(&log, 1);
     }
@@ -3436,7 +3436,7 @@ cmd_serve_lanes(const moqr_cli_config_t *cfg)
     }
     moqr_cli_serve_log_readiness(&log, cfg, MOQR_CLI_LOG_COMP_LANES,
                         admin_l != NULL ? moqr_admin_listen_port(admin_l) : -1,
-                        plan.wt_count, &scfg);
+                        plan.wt_count, &scfg.shards);
     /* The coordinator loop: between waits, service any outstanding metrics
      * epoch by copying the lanes' published rows (their dump-only mutexes
      * are the ONLY lane state touched — never a live lane's core, bind,

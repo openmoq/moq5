@@ -1396,10 +1396,10 @@ moqr_cli_facade_caps(const moqr_cli_config_t *cfg, const moq_alloc_t *alloc,
     if (cfg == NULL || out_raw_cap == NULL || out_wt_cap == NULL) {
         return MOQR_ERR_INVAL;
     }
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_cli_build_shards_cfg(cfg, alloc, &scfg);
     moqr_shards_limits_t slim;
-    if (moqr_shards_cfg_resolve(&scfg, &slim) != MOQR_OK) {
+    if (moqr_shards_cfg_resolve(&scfg.shards, &slim) != MOQR_OK) {
         return MOQR_ERR_INVAL;
     }
     /* Each facade admits against the shards it owns, from the same
@@ -1755,21 +1755,25 @@ moqr_cli_verify_session_max_sgs(void)
 
 void
 moqr_cli_build_shards_cfg(const moqr_cli_config_t *cfg,
-                          const moq_alloc_t *alloc, moqr_shards_cfg_t *out)
+                          const moq_alloc_t *alloc, moqr_cli_shards_cfg_t *out)
 {
-    moqr_shards_cfg_init_sized(out, sizeof(*out), alloc);
-    out->shards = (uint16_t)moqr_cli_total_lanes(cfg);
-    out->trace_ring_records = cfg->telemetry.trace_ring_records;
-    out->live_visibility = true;
-    moqr_cli_core_cfg_from(cfg, alloc, &out->core_cfg);
+    moqr_shards_cfg_t *scfg = &out->shards;
+    moqr_shards_cfg_init_sized(scfg, sizeof(*scfg), alloc);
+    moqr_cli_core_cfg_from(cfg, alloc, &out->core);
+    moqr_bind_cfg_init_sized(&out->bind, sizeof(out->bind), alloc);
+    scfg->core_cfg = &out->core;
+    scfg->bind_cfg = &out->bind;
+    scfg->shards = (uint16_t)moqr_cli_total_lanes(cfg);
+    scfg->trace_ring_records = cfg->telemetry.trace_ring_records;
+    scfg->live_visibility = true;
     /* budgets.cross_shard, zero = library default (the shared shard
      * resolver stays authoritative for defaults and cross-field rules). */
-    out->journal_entries = cfg->cross_shard.journal_entries;
-    out->mailbox_entries = cfg->cross_shard.mailbox_entries;
-    out->demand_channel_entries = cfg->cross_shard.demand_channel_entries;
-    out->demand_channel_bytes = cfg->cross_shard.demand_channel_bytes;
-    out->pending_demand_entries = cfg->cross_shard.pending_demands;
-    out->pump_subgroup_slots = cfg->cross_shard.subgroup_slots;
+    scfg->journal_entries = cfg->cross_shard.journal_entries;
+    scfg->mailbox_entries = cfg->cross_shard.mailbox_entries;
+    scfg->demand_channel_entries = cfg->cross_shard.demand_channel_entries;
+    scfg->demand_channel_bytes = cfg->cross_shard.demand_channel_bytes;
+    scfg->pending_demand_entries = cfg->cross_shard.pending_demands;
+    scfg->pump_subgroup_slots = cfg->cross_shard.subgroup_slots;
     /* Strict per-lane clamp: at lanes > 1 every shard's manager consumes
      * `lanes` core binding slots, so each lane's binding admits only the
      * external remainder — the shard boundary then fails closed exactly
@@ -1777,9 +1781,9 @@ moqr_cli_build_shards_cfg(const moqr_cli_config_t *cfg,
     const uint32_t total_lanes = moqr_cli_total_lanes(cfg);
     if (total_lanes > 1) {
         moqr_core_limits_t clim;
-        if (moqr_core_limits_resolve(&out->core_cfg, &clim) == MOQR_OK &&
+        if (moqr_core_limits_resolve(&out->core, &clim) == MOQR_OK &&
             clim.max_bindings > total_lanes) {
-            out->bind_cfg.max_conns = clim.max_bindings - total_lanes;
+            out->bind.max_conns = clim.max_bindings - total_lanes;
         }
     }
     /* Production admission is automatically ON exactly when the relay runs
@@ -1792,29 +1796,29 @@ moqr_cli_build_shards_cfg(const moqr_cli_config_t *cfg,
     /* Across BOTH listeners: a WebTransport subscriber reaching a raw
      * publisher crosses shards exactly as a cross-lane subscriber does, so a
      * one-lane-each dual config still needs owner-side admission. */
-    out->admit_remote_demand = moqr_cli_total_lanes(cfg) > 1;
+    scfg->admit_remote_demand = moqr_cli_total_lanes(cfg) > 1;
 #ifdef MOQR_VERIFY_SEAM
     /* Blocked-scenario seam: constrain every shard's bind subgroup slot
      * pool. Applied in THIS builder so describe and serve stay one config —
      * the printed ceiling is the constrained pool, never the default. */
     if (moqr_cli_verify_bind_max_sgs() != 0) {
-        out->bind_cfg.max_open_subgroups = moqr_cli_verify_bind_max_sgs();
+        out->bind.max_open_subgroups = moqr_cli_verify_bind_max_sgs();
     }
 #endif
 }
 
 moqr_result_t
 moqr_cli_serve_compose(const moqr_cli_config_t *cfg, const moq_alloc_t *alloc,
-                       moqr_shards_cfg_t *out_scfg,
+                       moqr_cli_shards_cfg_t *out_scfg,
                        uint32_t *out_max_connections)
 {
     if (cfg == NULL || out_scfg == NULL || out_max_connections == NULL) {
         return MOQR_ERR_INVAL;
     }
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_cli_build_shards_cfg(cfg, alloc, &scfg);
     moqr_shards_limits_t slim;
-    if (moqr_shards_cfg_resolve(&scfg, &slim) != MOQR_OK) {
+    if (moqr_shards_cfg_resolve(&scfg.shards, &slim) != MOQR_OK) {
         return MOQR_ERR_INVAL;
     }
     /* Facade admission cap from the SAME rule the capacity model reports:
@@ -1824,6 +1828,8 @@ moqr_cli_serve_compose(const moqr_cli_config_t *cfg, const moq_alloc_t *alloc,
     *out_max_connections =
         cap64 > UINT32_MAX ? UINT32_MAX : (uint32_t)cap64;
     *out_scfg = scfg;
+    out_scfg->shards.core_cfg = &out_scfg->core;
+    out_scfg->shards.bind_cfg = &out_scfg->bind;
     return MOQR_OK;
 }
 
@@ -1834,11 +1840,12 @@ moqr_cli_config_validate(const moqr_cli_config_t *cfg,
     if (cfg == NULL) {
         return MOQR_ERR_INVAL;
     }
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_cli_build_shards_cfg(cfg, alloc, &scfg);
     moqr_shards_limits_t lim;
-    return moqr_shards_cfg_resolve(&scfg, &lim) == MOQR_OK ? MOQR_OK
-                                                           : MOQR_ERR_INVAL;
+    return moqr_shards_cfg_resolve(&scfg.shards, &lim) == MOQR_OK
+               ? MOQR_OK
+               : MOQR_ERR_INVAL;
 }
 
 /* The admin endpoint's allocator-owned footprint.
@@ -1964,10 +1971,10 @@ moqr_cli_describe_capacity(const moqr_cli_config_t *cfg,
     }
     /* The shard runtime: the SAME builder serve consumes, described whole,
      * plus the CLI's own multi-lane context and snapshot rows. */
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_cli_build_shards_cfg(cfg, alloc, &scfg);
     moqr_shards_capacity_t sc;
-    moqr_result_t rc = moqr_shards_capacity_describe(&scfg, &sc);
+    moqr_result_t rc = moqr_shards_capacity_describe(&scfg.shards, &sc);
     if (rc != MOQR_OK) {
         return rc;
     }

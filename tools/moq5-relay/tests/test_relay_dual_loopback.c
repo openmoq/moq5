@@ -217,14 +217,15 @@ run_cross(const char *cert, const char *key, bool raw_publishes)
     CHECK(plan.raw_count == 1);
     CHECK(plan.wt_count == 1);
 
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_shards_t *shards = NULL;
     uint32_t serve_max_conns = 0;
     CHECK(moqr_cli_serve_compose(&ccfg, moq_alloc_default(), &scfg,
                                  &serve_max_conns) == MOQR_OK);
-    scfg.live_visibility = true;   /* lanes step independently, no barrier */
-    CHECK(scfg.shards == 2);
-    CHECK(moqr_shards_create(&scfg, &shards) == MOQR_OK);
+    /* lanes step independently, no barrier */
+    scfg.shards.live_visibility = true;
+    CHECK(scfg.shards.shards == 2);
+    CHECK(moqr_shards_create(&scfg.shards, &shards) == MOQR_OK);
     if (shards == NULL) {
         return g_failures - before;
     }

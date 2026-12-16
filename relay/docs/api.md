@@ -9,7 +9,7 @@ or distro release is assigned by this extraction.
 
 The relay libraries have no released ABI yet. Public value types (stats,
 handles, intents, record/delivery views, limits, capacity descriptions,
-callback tables, configuration and nested configuration templates) follow the
+callback tables, configuration and configuration templates) follow the
 headers of the build they ship with, and may change layout between versions:
 rebuild embedders against the installed headers. A size field alone is not an
 extension contract.
@@ -18,12 +18,13 @@ Configuration entry points ending in `_init_sized` accept caller byte sizes.
 They clear and initialize only the known, fully present fields. Pass the actual
 allocation size, keep the resulting `struct_size`, and follow each resolver's
 minimum-prefix rules. Do not claim a larger allocation or use packed structs.
-Nested core/binding templates in the shard config must be initialized in full
-with the shipped initializer; they are not independently extensible tails.
-Because the binding config is embedded that way, binding settings added after
-it are setters, never fields: the fill wait is `moqr_bind_set_fill_timeouts`,
-which the shard runtime applies to every shard's binding from the shard
-config's own appended `fill_timeout_default_ms` / `fill_timeout_max_ms`.
+The shard config borrows `const` pointers to its per-shard core and binding
+templates (`core_cfg` and `bind_cfg`; `NULL` uses the defaults). They are
+copied before any effects and read by their own `struct_size` as their
+respective `create` functions read them. The fill wait is configured per
+binding with `moqr_bind_set_fill_timeouts`, which the shard runtime applies to
+every shard's binding from the shard config's own appended
+`fill_timeout_default_ms` / `fill_timeout_max_ms`.
 Existing enum and capacity validation continues to apply before construction.
 
 The four `_get_stats_sized` functions require space for the complete record.
@@ -47,8 +48,7 @@ identity and negotiation with `moq_session_cluster_info`. Zero withholds an
 identity and is valid; use one configured local identity across relay peers.
 
 Use `moqr_cluster_cfg_init_sized` and `moqr_core_create_cluster` for a standalone
-core. The separate record preserves the layout of embedded core configurations.
-For the shard runtime, use its appended `cluster_enabled`, `cluster_hop_id`,
+core. For the shard runtime, use its appended `cluster_enabled`, `cluster_hop_id`,
 `max_cluster_routes` and `max_cluster_hops` fields. A binding refuses a
 cluster-enabled session whose local identity differs from its core, or whose
 core has clustering disabled. Ordinary sessions can attach to a cluster core.

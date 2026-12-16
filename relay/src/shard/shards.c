@@ -417,21 +417,9 @@ moqr_shards_cfg_init_sized(moqr_shards_cfg_t *cfg, size_t cfg_size,
             sizeof(((moqr_shards_cfg_t *)0)->alloc) <= n) {
         cfg->alloc = alloc;
     }
-    if (offsetof(moqr_shards_cfg_t, core_cfg) +
-            sizeof(((moqr_shards_cfg_t *)0)->core_cfg) <= n) {
-        moqr_core_relay_cfg_init_sized(&cfg->core_cfg, sizeof(cfg->core_cfg),
-                                       alloc);
-    }
-    if (offsetof(moqr_shards_cfg_t, bind_cfg) +
-            sizeof(((moqr_shards_cfg_t *)0)->bind_cfg) <= n) {
-        moqr_bind_cfg_init_sized(&cfg->bind_cfg, sizeof(cfg->bind_cfg), alloc);
-    }
 }
 
 
-/* Per-shard core/bind templates: the caller's nested config only when the
- * outer prefix reaches it AND it is fully initialized; else a library
- * default. Shared by create, the resolver, and the capacity describe. */
 /* Fill-retrieval slots per shard and role: the resolved core fetch-cursor
  * pool, which bounds the fills a shard can serve at once and the cursors an
  * owner can lend to retrievals. Zero without admission. */
@@ -443,16 +431,87 @@ shards_fill_slots(const moqr_shards_limits_t *lim,
 }
 
 
-static void
+/* A borrowed template is read field by field into a default template (`dst`,
+ * initialized by the caller at the current size, so the runtime's own
+ * per-shard settings are read): each field the caller's struct_size covers
+ * whole is copied -- half a field is not a field -- and every other one keeps
+ * its default. Each list names every field of its template, and the asserts
+ * below fail the build when a field is appended without its line. */
+#define SHARDS_TMPL_FIELD(T, dst, src, n, f)                               \
+    do {                                                                   \
+        const size_t at_ = offsetof(T, f);                                 \
+        if ((n) >= at_ + sizeof(((T *)0)->f)) {                             \
+            memcpy((uint8_t *)(dst) + at_, (const uint8_t *)(src) + at_,   \
+                   sizeof(((T *)0)->f));                                   \
+        }                                                                  \
+    } while (0)
+
+#define SHARDS_TMPL_ENDS_AT(T, f)                                          \
+    _Static_assert(sizeof(T) ==                                            \
+                       (offsetof(T, f) + sizeof(((T *)0)->f) +             \
+                        _Alignof(T) - 1) / _Alignof(T) * _Alignof(T),      \
+                   #T " has a field after " #f ": add it to its list")
+SHARDS_TMPL_ENDS_AT(moqr_core_relay_cfg_t, max_sources);
+SHARDS_TMPL_ENDS_AT(moqr_bind_cfg_t, fetch_forward_bytes);
+
+static moqr_result_t
+shards_core_template(moqr_core_relay_cfg_t *dst,
+                     const moqr_core_relay_cfg_t *src)
+{
+    uint32_t n;
+    memcpy(&n, src, sizeof(n));
+    if (n < sizeof(uint32_t)) {
+        return MOQR_ERR_INVAL;
+    }
+#define F(f) SHARDS_TMPL_FIELD(moqr_core_relay_cfg_t, dst, src, n, f)
+    F(alloc); F(trace); F(max_bindings); F(max_tracks); F(max_subs);
+    F(max_ns_nodes); F(max_ns_subs); F(max_intents); F(name_intern_bytes);
+    F(log_budget); F(log_max_subgroups); F(log_max_objects_per_group);
+    F(log_max_cursors); F(linger_us); F(warm_idle_us); F(authorize);
+    F(authorize_ctx); F(max_parked); F(parked_bytes); F(max_grants);
+    F(grant_bytes); F(max_fetches); F(fetch_pin_bytes); F(shard_index);
+    F(shard_count); F(max_cancels); F(log_max_chunk_nodes); F(max_sources);
+#undef F
+    return MOQR_OK;
+}
+
+static moqr_result_t
+shards_bind_template(moqr_bind_cfg_t *dst, const moqr_bind_cfg_t *src)
+{
+    uint32_t n;
+    memcpy(&n, src, sizeof(n));
+    if (n < sizeof(uint32_t)) {
+        return MOQR_ERR_INVAL;
+    }
+#define F(f) SHARDS_TMPL_FIELD(moqr_bind_cfg_t, dst, src, n, f)
+    F(alloc); F(core); F(max_conns); F(max_downstream_subs);
+    F(max_open_subgroups); F(max_upstream_subs); F(max_publishes);
+    F(max_announces); F(request_grant_window); F(router_cookie_base);
+    F(router); F(router_ctx); F(fetch_forward_bytes);
+#undef F
+    return MOQR_OK;
+}
+
+
+/* Per-shard core/bind templates, copied from the caller's borrowed configs
+ * (NULL = the defaults, with the shard config's alloc). Shared by create,
+ * the resolver, and the capacity describe. */
+static moqr_result_t
 shards_templates(const moqr_shards_cfg_t *cfg, const moq_alloc_t *a,
                  uint32_t k, moqr_core_relay_cfg_t *core_tmpl,
                  moqr_bind_cfg_t *bind_tmpl)
 {
-    if (SHARDS_CFG_HAS(cfg, core_cfg) &&
-        cfg->core_cfg.struct_size == sizeof(cfg->core_cfg)) {
-        *core_tmpl = cfg->core_cfg;
-    } else {
-        moqr_core_relay_cfg_init_sized(core_tmpl, sizeof(*core_tmpl), a);
+    const moqr_core_relay_cfg_t *core_src =
+        SHARDS_CFG_HAS(cfg, core_cfg) ? cfg->core_cfg : NULL;
+    const moqr_bind_cfg_t *bind_src =
+        SHARDS_CFG_HAS(cfg, bind_cfg) ? cfg->bind_cfg : NULL;
+    moqr_core_relay_cfg_init_sized(core_tmpl, sizeof(*core_tmpl), a);
+    moqr_bind_cfg_init_sized(bind_tmpl, sizeof(*bind_tmpl), a);
+    if ((core_src != NULL &&
+         shards_core_template(core_tmpl, core_src) != MOQR_OK) ||
+        (bind_src != NULL &&
+         shards_bind_template(bind_tmpl, bind_src) != MOQR_OK)) {
+        return MOQR_ERR_INVAL;
     }
     /* A core of several shards keeps one source per track (its fan-out
      * stops at the longest match), so an unset max_sources gives each core
@@ -462,12 +521,7 @@ shards_templates(const moqr_shards_cfg_t *cfg, const moq_alloc_t *a,
         moqr_core_limits_resolve(core_tmpl, &clim) == MOQR_OK) {
         core_tmpl->max_sources = clim.max_tracks;
     }
-    if (SHARDS_CFG_HAS(cfg, bind_cfg) &&
-        cfg->bind_cfg.struct_size == sizeof(cfg->bind_cfg)) {
-        *bind_tmpl = cfg->bind_cfg;
-    } else {
-        moqr_bind_cfg_init_sized(bind_tmpl, sizeof(*bind_tmpl), a);
-    }
+    return MOQR_OK;
 }
 
 
@@ -522,7 +576,9 @@ moqr_shards_cfg_resolve(const moqr_shards_cfg_t *cfg,
 
     moqr_core_relay_cfg_t core_tmpl;
     moqr_bind_cfg_t bind_tmpl;
-    shards_templates(cfg, a, k, &core_tmpl, &bind_tmpl);
+    if (shards_templates(cfg, a, k, &core_tmpl, &bind_tmpl) != MOQR_OK) {
+        return MOQR_ERR_INVAL;
+    }
 
     moqr_cluster_cfg_t cluster_cfg = shards_cluster_cfg(cfg);
     if (cluster_cfg.enabled) {
@@ -630,7 +686,10 @@ moqr_shards_capacity_describe(const moqr_shards_cfg_t *cfg,
         (SHARDS_CFG_HAS(cfg, alloc) && cfg->alloc != NULL) ? cfg->alloc : NULL;
     moqr_core_relay_cfg_t core_tmpl;
     moqr_bind_cfg_t bind_tmpl;
-    shards_templates(cfg, a, lim.shards, &core_tmpl, &bind_tmpl);
+    if (shards_templates(cfg, a, lim.shards, &core_tmpl, &bind_tmpl) !=
+        MOQR_OK) {
+        return MOQR_ERR_INVAL;   /* unreachable: the resolve above copied it */
+    }
     moqr_core_limits_t clim;
     (void)moqr_core_limits_resolve(&core_tmpl, &clim);
 
@@ -806,6 +865,13 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
         }
     }
     uint32_t k = lim.shards;
+    /* The borrowed templates are copied before anything is allocated; the
+     * resolve above has already accepted them. */
+    moqr_core_relay_cfg_t core_tmpl;
+    moqr_bind_cfg_t bind_tmpl;
+    if (shards_templates(cfg, a, k, &core_tmpl, &bind_tmpl) != MOQR_OK) {
+        return MOQR_ERR_INVAL;
+    }
 
     moqr_shards_t *s = a->alloc(sizeof(*s), a->ctx);
     if (s == NULL) {
@@ -832,10 +898,6 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
     memset(s->shards, 0, (size_t)k * sizeof(*s->shards));
 
     uint32_t trace_ring = lim.trace_ring;
-
-    moqr_core_relay_cfg_t core_tmpl;
-    moqr_bind_cfg_t bind_tmpl;
-    shards_templates(cfg, a, k, &core_tmpl, &bind_tmpl);
 
     /* Journal bound (per shard): one entry per tracked namespace. Explicit knob if
      * given, else sized off the core's namespace-node budget. Self-echo suppression
@@ -1020,8 +1082,7 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
             moqr_shards_destroy(s);
             return MOQR_ERR_INVAL;
         }
-        /* The fill wait: carried by this config's own appended fields, never
-         * by the embedded bind template, whose size is fixed. */
+        /* The fill wait, from this config's pair. */
         if (moqr_bind_set_fill_timeouts(
                 sh->bind,
                 SHARDS_CFG_HAS(cfg, fill_timeout_default_ms)

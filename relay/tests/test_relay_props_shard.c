@@ -311,7 +311,8 @@ spx_ceiling(void)
     goto cleanup; } } while (0)
 #define SPX_NEED(e, label) do { if (!(e) && missing == NULL) missing = label; } while (0)
     moqr_shards_cfg_t cfg;
-    sfrig_cfg(&cfg, &ra, true, 2, 4);
+    moqr_core_relay_cfg_t core;
+    sfrig_cfg(&cfg, &core, &ra, true, 2, 4);
     moqr_shards_capacity_t cap;
     SPX_FIX(moqr_shards_capacity_describe(&cfg, &cap) == MOQR_OK);
     SPX_FIX(sfrig_create_ex(&r, &ra, true, 2, 4) == MOQR_OK);

@@ -255,26 +255,32 @@ rig_create(rig_t *r, uint16_t shards, bool with_policy, uint32_t max_dsubs)
     memset(r, 0, sizeof(*r));
     r->now = 1000;
     r->shards = shards;
+    const moq_alloc_t *alloc =
+        g_rig_alloc != NULL ? g_rig_alloc : moq_alloc_default();
+    moqr_core_relay_cfg_t core;
+    moqr_core_relay_cfg_init(&core, alloc);
+    moqr_bind_cfg_t bind;
+    moqr_bind_cfg_init(&bind, alloc);
     moqr_shards_cfg_t cfg;
-    moqr_shards_cfg_init_sized(&cfg, sizeof(cfg),
-                               g_rig_alloc != NULL ? g_rig_alloc
-                                                   : moq_alloc_default());
+    moqr_shards_cfg_init_sized(&cfg, sizeof(cfg), alloc);
+    cfg.core_cfg = &core;
+    cfg.bind_cfg = &bind;
     cfg.shards = shards;
     cfg.admit_remote_demand = true;
-    cfg.core_cfg.log_budget.max_groups = 4;
-    cfg.core_cfg.log_budget.max_bytes = 1u << 20;
+    core.log_budget.max_groups = 4;
+    core.log_budget.max_bytes = 1u << 20;
     if (with_policy) {
-        cfg.core_cfg.authorize = policy_hook;
-        cfg.core_cfg.authorize_ctx = &r->policy;
+        core.authorize = policy_hook;
+        core.authorize_ctx = &r->policy;
     }
     if (max_dsubs != 0) {
-        cfg.bind_cfg.max_downstream_subs = max_dsubs;
+        bind.max_downstream_subs = max_dsubs;
     }
     if (g_rig_max_subs != 0) {
-        cfg.core_cfg.max_subs = g_rig_max_subs;
+        core.max_subs = g_rig_max_subs;
     }
     if (g_rig_max_grants != 0) {
-        cfg.core_cfg.max_grants = g_rig_max_grants;
+        core.max_grants = g_rig_max_grants;
     }
     return moqr_shards_create(&cfg, &r->s) == MOQR_OK;
 }

@@ -88,10 +88,13 @@ static bool node_create(node_t *n, uint64_t id, bool sharded, bool deny)
                                  .free = test_alloc_free,
                                  .ctx = &n->alloc};
     if (sharded) {
+        moqr_core_relay_cfg_t core;
+        moqr_core_relay_cfg_init(&core, &n->alloc.api);
+        if (deny)
+            core.authorize = deny_namespace;
         moqr_shards_cfg_t s;
         moqr_shards_cfg_init_sized(&s, sizeof(s), &n->alloc.api);
-        if (deny)
-            s.core_cfg.authorize = deny_namespace;
+        s.core_cfg = &core;
         s.shards = 2;
         s.cluster_enabled = true;
         s.cluster_hop_id = id;

@@ -90,8 +90,8 @@ typedef struct moqr_bind_limits {
  * duplicate its charge. Replacement overlap counts, so sixteen full 64 KiB
  * sets plus headers cannot fit. Eager directory/staging/pin tables are in
  * structure_bytes. So total_bytes >= structure_bytes + announce_bytes, with
- * the difference being exactly those three terms. These private limits do
- * not change the embedded config layout or the Joining FETCH byte budget. */
+ * the difference being exactly those three terms. These private limits add
+ * no config field and do not change the Joining FETCH byte budget. */
 typedef struct moqr_bind_capacity {
     uint32_t struct_size, _reserved;
     uint64_t structure_bytes;
@@ -147,12 +147,6 @@ typedef struct moqr_bind_cfg {
      * fails only the affected fill stream. Counts/key limits are unchanged.
      * Values above UINT32_MAX are rejected at create/describe, not truncated. */
     uint64_t                    fetch_forward_bytes;
-
-    /* No field may be appended here: moqr_shards_cfg_t embeds this struct
-     * by value, ahead of its own appended fields, so growing it would move
-     * every one of those. Later binding settings are setters (the fill wait,
-     * moqr_bind_set_fill_timeouts) and, for the sharded runtime, fields
-     * appended to moqr_shards_cfg_t. */
 } moqr_bind_cfg_t;
 
 #define MOQR_BIND_DEF_FETCH_FORWARD_BYTES (1u << 20)
@@ -161,6 +155,8 @@ typedef struct moqr_bind_cfg {
 
 MOQR_API void moqr_bind_cfg_init_sized(moqr_bind_cfg_t *cfg, size_t cfg_size,
                               const moq_alloc_t *alloc);
+#define moqr_bind_cfg_init(cfg, alloc) \
+    moqr_bind_cfg_init_sized((cfg), sizeof(*(cfg)), (alloc))
 
 MOQR_API moqr_result_t moqr_bind_cfg_resolve(const moqr_bind_cfg_t *cfg,
                                     const moqr_core_limits_t *core_limits,

@@ -83,13 +83,19 @@ typedef struct moqr_shards_cfg {
     /* Deterministic per-round shard visitation order: 0 = ascending; nonzero
      * seeds a permutation (schedule search in simulation). */
     uint64_t           permute_seed;
-    /* Per-shard templates. Init both (moqr_shards_cfg_init_sized does so); the
-     * runtime copies each per shard and overrides trace + shard_index/count on
-     * the core, and core on the bind. */
-    moqr_core_relay_cfg_t core_cfg;
-    moqr_bind_cfg_t       bind_cfg;
-    /* -- fields appended after the original core/bind templates (struct-size /
-     * prefix discipline: new config always grows at the tail). -- */
+    /* Per-shard templates: the core and binding config every shard is built
+     * from. Borrowed only for the call (moqr_shards_create, _cfg_resolve,
+     * _capacity_describe), copied before any effects. NULL = the defaults: a
+     * template as moqr_core_relay_cfg_init / moqr_bind_cfg_init leave it,
+     * with this config's alloc. A template is read field by field: each
+     * field its struct_size covers whole, every other one at its default; a
+     * struct_size that cannot hold struct_size itself is MOQR_ERR_INVAL.
+     * On each shard's copy the runtime sets the core's trace, shard_index
+     * and shard_count (and, with more than one shard, an unset max_sources:
+     * see moqr_core_relay_cfg_t), and the binding's core and, with more than
+     * one shard, its intent router. */
+    const moqr_core_relay_cfg_t *core_cfg;
+    const moqr_bind_cfg_t       *bind_cfg;
     /* Per directed shard-pair control-mailbox capacity (namespaces in flight);
      * 0 = default. A full mailbox is cursor lag, never loss — the journal holds
      * the durable state and the sender re-exports when space frees. Tests set this
@@ -169,13 +175,11 @@ typedef struct moqr_shards_cfg {
      * (fill_timeout_default_ms) and at most with it (fill_timeout_max_ms).
      * Milliseconds; 0 (or a struct_size that does not reach the field)
      * selects the named default. A pair the binding refuses (a default above
-     * the maximum) fails create with MOQR_ERR_INVAL. They live here rather
-     * than in bind_cfg because bind_cfg is embedded above at a fixed size. */
+     * the maximum) fails create with MOQR_ERR_INVAL. */
     uint64_t           fill_timeout_default_ms;
     uint64_t           fill_timeout_max_ms;
-    /* Cluster configuration grows only at this tail: embedded templates are
-     * fixed ABI prefixes. Internal mirrors preserve the received path and
-     * charged cost; shards together are one network relay hop. */
+    /* Cluster mode. Internal mirrors preserve the received path and charged
+     * cost; shards together are one network relay hop. */
     bool               cluster_enabled;
     uint64_t           cluster_hop_id;
     uint32_t           max_cluster_routes; /* 0 = core default */
@@ -239,10 +243,12 @@ typedef struct moqr_shards_capacity {
 MOQR_API moqr_result_t moqr_shards_capacity_describe(const moqr_shards_cfg_t *cfg,
                                             moqr_shards_capacity_t *out);
 
-/* Zero + set struct_size and alloc, and init the nested core/bind templates
- * with the same alloc. The caller then sets shards + per-shard budgets. */
+/* Zero + set struct_size and alloc; the templates are left NULL (the
+ * defaults). The caller then sets shards + per-shard budgets. */
 MOQR_API void moqr_shards_cfg_init_sized(moqr_shards_cfg_t *cfg, size_t cfg_size,
                                 const moq_alloc_t *alloc);
+#define moqr_shards_cfg_init(cfg, alloc) \
+    moqr_shards_cfg_init_sized((cfg), sizeof(*(cfg)), (alloc))
 
 MOQR_API moqr_result_t moqr_shards_create(const moqr_shards_cfg_t *cfg,
                                  moqr_shards_t **out);

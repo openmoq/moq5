@@ -293,6 +293,8 @@ typedef struct moqr_core_relay_cfg {
 MOQR_CORE_API void moqr_core_relay_cfg_init_sized(moqr_core_relay_cfg_t *cfg,
                                     size_t cfg_size,
                                     const moq_alloc_t *alloc);
+#define moqr_core_relay_cfg_init(cfg, alloc) \
+    moqr_core_relay_cfg_init_sized((cfg), sizeof(*(cfg)), (alloc))
 
 /* -- Lifecycle -------------------------------------------------------------- */
 
@@ -380,7 +382,7 @@ MOQR_CORE_API moqr_result_t moqr_core_binding_open_with_options(
 MOQR_CORE_API moqr_result_t moqr_core_binding_close(moqr_core_t *core, moqr_binding_t b,
                                       uint64_t now_us);
 
-/* Cluster configuration is separate from the embedded relay templates. */
+/* Cluster configuration is separate from moqr_core_relay_cfg_t. */
 typedef struct moqr_cluster_cfg {
     uint32_t struct_size;
     bool enabled;

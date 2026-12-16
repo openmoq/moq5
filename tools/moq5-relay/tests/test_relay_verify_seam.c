@@ -96,9 +96,9 @@ test_bind_override_reaches_builder(void)
     unsetenv(ENV_BIND);
     unsetenv(ENV_SESS);
     MOQ_TEST_CHECK(load() == MOQR_OK);
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_cli_build_shards_cfg(&cfg, moq_alloc_default(), &scfg);
-    MOQ_TEST_CHECK(scfg.bind_cfg.max_open_subgroups == 0);
+    MOQ_TEST_CHECK(scfg.bind.max_open_subgroups == 0);
     moqr_cli_capacity_t cap_default;
     MOQ_TEST_CHECK(moqr_cli_describe_capacity(&cfg, moq_alloc_default(), 0,
                                               &cap_default) == MOQR_OK);
@@ -110,7 +110,7 @@ test_bind_override_reaches_builder(void)
     setenv(ENV_BIND, "1", 1);
     MOQ_TEST_CHECK(load() == MOQR_OK);
     moqr_cli_build_shards_cfg(&cfg, moq_alloc_default(), &scfg);
-    MOQ_TEST_CHECK(scfg.bind_cfg.max_open_subgroups == 1);
+    MOQ_TEST_CHECK(scfg.bind.max_open_subgroups == 1);
     moqr_cli_capacity_t cap_small;
     MOQ_TEST_CHECK(moqr_cli_describe_capacity(&cfg, moq_alloc_default(), 0,
                                               &cap_small) == MOQR_OK);
@@ -124,7 +124,7 @@ test_bind_override_reaches_builder(void)
     MOQ_TEST_CHECK(load() == MOQR_OK);
     MOQ_TEST_CHECK(moqr_cli_verify_session_max_sgs() == 1);
     moqr_cli_build_shards_cfg(&cfg, moq_alloc_default(), &scfg);
-    MOQ_TEST_CHECK(scfg.bind_cfg.max_open_subgroups == 0);
+    MOQ_TEST_CHECK(scfg.bind.max_open_subgroups == 0);
 
     unsetenv(ENV_BIND);
     unsetenv(ENV_SESS);

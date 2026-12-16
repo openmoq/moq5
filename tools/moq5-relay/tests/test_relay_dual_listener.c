@@ -248,7 +248,7 @@ t_facade_caps_partition_the_total(void)
                  shapes[i][0], shapes[i][1]);
         MOQ_TEST_CHECK(parse(json, &cfg, err, sizeof(err)) == MOQR_OK);
 
-        moqr_shards_cfg_t scfg;
+        moqr_cli_shards_cfg_t scfg;
         uint32_t combined = 0;
         MOQ_TEST_CHECK(moqr_cli_serve_compose(&cfg, moq_alloc_default(), &scfg,
                                               &combined) == MOQR_OK);
@@ -266,7 +266,7 @@ t_facade_caps_partition_the_total(void)
         moqr_cli_config_t cfg;
         char err[256] = { 0 };
         MOQ_TEST_CHECK(parse(kLegacy, &cfg, err, sizeof(err)) == MOQR_OK);
-        moqr_shards_cfg_t scfg;
+        moqr_cli_shards_cfg_t scfg;
         uint32_t combined = 0, raw_cap = 0, wt_cap = 0;
         MOQ_TEST_CHECK(moqr_cli_serve_compose(&cfg, moq_alloc_default(), &scfg,
                                               &combined) == MOQR_OK);

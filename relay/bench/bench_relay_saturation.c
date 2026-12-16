@@ -300,6 +300,7 @@ typedef struct sat_rig {
     sat_shard_binding_t sb[SAT_MAX_SHARDS];   /* one binding per shard w/ subs */
     uint16_t            payload_alloc;         /* moq_rcbuf_allocation_size(P)  */
     moqr_shards_cfg_t   shcfg;                 /* kept for capacity_describe    */
+    moqr_core_relay_cfg_t shcore;              /* shcfg's core template         */
 } sat_rig_t;
 
 /* The wake bits a K-shard step may legally return: every shard index, the
@@ -583,6 +584,9 @@ sat_build(sat_rig_t *r, sat_alloc_t *a, const sat_cfg_t *c)
 
     moqr_shards_cfg_t cfg;
     moqr_shards_cfg_init_sized(&cfg, sizeof(cfg), &a->vt);
+    moqr_core_relay_cfg_t *core = &r->shcore;
+    moqr_core_relay_cfg_init(core, &a->vt);
+    cfg.core_cfg = core;
     cfg.shards = c->K;
     cfg.live_visibility = true;   /* threaded per-shard stepping, no round     */
     cfg.admit_remote_demand = true;   /* inert at K == 1                        */
@@ -592,21 +596,22 @@ sat_build(sat_rig_t *r, sat_alloc_t *a, const sat_cfg_t *c)
     if ((uint32_t)(c->K - 1) > busiest) {
         busiest = (uint32_t)(c->K - 1);
     }
-    cfg.core_cfg.max_bindings = 2u * c->K + 16u;
-    cfg.core_cfg.max_subs = busiest + 32u;
-    cfg.core_cfg.max_tracks = 64u;
+    core->max_bindings = 2u * c->K + 16u;
+    core->max_subs = busiest + 32u;
+    core->max_tracks = 64u;
     /* One group holds the whole run; size the log so nothing evicts. */
-    cfg.core_cfg.log_budget.max_groups = SAT_LOG_MAX_GROUPS;
-    cfg.core_cfg.log_budget.max_bytes = SAT_LOG_BUDGET_BYTES;
-    cfg.core_cfg.log_max_objects_per_group = SAT_LOG_OBJECTS_PER_GROUP;
-    cfg.core_cfg.linger_us = 5000;
+    core->log_budget.max_groups = SAT_LOG_MAX_GROUPS;
+    core->log_budget.max_bytes = SAT_LOG_BUDGET_BYTES;
+    core->log_max_objects_per_group = SAT_LOG_OBJECTS_PER_GROUP;
+    core->linger_us = 5000;
     /* Give the demand channels and per-turn budget generous room — this
      * harness measures the boundary, it does not tune it. */
     cfg.demand_channel_entries = 256u;
     cfg.demand_channel_bytes = 64u << 20;
     cfg.pump_turn_messages = 64u;
     cfg.pump_turn_bytes = 8u << 20;
-    r->shcfg = cfg;   /* kept for the capacity ceiling (pure over cfg) */
+    r->shcfg = cfg;   /* kept for the capacity ceiling (pure over cfg and
+                         the core template it points at, r->shcore) */
     if (moqr_shards_create(&cfg, &r->s) != MOQR_OK) {
         return false;
     }

@@ -27,6 +27,24 @@ parse(const char *json, moqr_cli_config_t *out, char *err, size_t errlen)
     return moqr_cli_config_parse(json, strlen(json), out, err, errlen);
 }
 
+/* Two composed shard configs are the same config: each points at its own
+ * templates, the templates are byte-equal, and so is the rest. */
+static bool
+cli_shards_cfg_same(const moqr_cli_shards_cfg_t *a,
+                    const moqr_cli_shards_cfg_t *b)
+{
+    if (a->shards.core_cfg != &a->core || a->shards.bind_cfg != &a->bind ||
+        b->shards.core_cfg != &b->core || b->shards.bind_cfg != &b->bind) {
+        return false;
+    }
+    moqr_shards_cfg_t sa = a->shards, sb = b->shards;
+    sa.core_cfg = sb.core_cfg = NULL;
+    sa.bind_cfg = sb.bind_cfg = NULL;
+    return memcmp(&sa, &sb, sizeof(sa)) == 0 &&
+           memcmp(&a->core, &b->core, sizeof(a->core)) == 0 &&
+           memcmp(&a->bind, &b->bind, sizeof(a->bind)) == 0;
+}
+
 /* -- the metrics-snapshot publish/collect protocol --------------------------- */
 
 /* A fixed "newest requested epoch" source. */
@@ -753,8 +771,9 @@ test_k1_capacity_follows_composition(void)
                           moqr_cli_snapshot_bytes(1u) + cm.admin_bytes);
     /* PicoQUIC: the shard builder's own description, term for term, plus
      * the serve context it was told about. */
-    moqr_shards_cfg_t sc;
-    moqr_cli_build_shards_cfg(&pq, alloc, &sc);
+    moqr_cli_shards_cfg_t sc_w;
+    moqr_cli_build_shards_cfg(&pq, alloc, &sc_w);
+    moqr_shards_cfg_t sc = sc_w.shards;
     MOQ_TEST_CHECK_EQ_U64(sc.shards, 1u);
     MOQ_TEST_CHECK(!sc.admit_remote_demand);
     moqr_shards_capacity_t sh;
@@ -1040,7 +1059,7 @@ test_logging_config(void)
  * string that is not complete UTF-8. */
 static int
 info_inputs(const moqr_cli_config_t *cfg, moqr_cli_shard_plan_t *plan,
-            moqr_shards_cfg_t *scfg, moqr_shards_limits_t *lim,
+            moqr_cli_shards_cfg_t *scfg, moqr_shards_limits_t *lim,
             moqr_cli_capacity_t *cap, moqr_cli_info_inputs_t *in)
 {
     char perr[192];
@@ -1051,7 +1070,7 @@ info_inputs(const moqr_cli_config_t *cfg, moqr_cli_shard_plan_t *plan,
     /* The same pure builders serve and capacity use, with the allocator the
      * resolver requires to size a log record. */
     moqr_cli_build_shards_cfg(cfg, moq_alloc_default(), scfg);
-    if (moqr_shards_cfg_resolve(scfg, lim) != MOQR_OK) {
+    if (moqr_shards_cfg_resolve(&scfg->shards, lim) != MOQR_OK) {
         printf("  info: the resolver refused\n");
         return 1;
     }
@@ -1076,7 +1095,7 @@ test_info_document_picoquic(void)
     char err[192];
     static moqr_cli_config_t cfg;
     moqr_cli_shard_plan_t plan;
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_shards_limits_t lim;
     moqr_cli_capacity_t cap;
     moqr_cli_info_inputs_t in;
@@ -1120,7 +1139,7 @@ test_info_document(void)
     char err[192];
     static moqr_cli_config_t cfg;
     moqr_cli_shard_plan_t plan;
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_shards_limits_t lim;
     moqr_cli_capacity_t cap;
     moqr_cli_info_inputs_t in;
@@ -1269,7 +1288,7 @@ test_info_bound_and_refusal(void)
     char err[192];
     static moqr_cli_config_t cfg;
     moqr_cli_shard_plan_t plan;
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_shards_limits_t lim;
     moqr_cli_capacity_t cap;
     moqr_cli_info_inputs_t in;
@@ -1385,7 +1404,7 @@ test_info_six_byte_expansion(void)
     char err[192];
     static moqr_cli_config_t cfg;
     moqr_cli_shard_plan_t plan;
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_shards_limits_t lim;
     moqr_cli_capacity_t cap;
     moqr_cli_info_inputs_t in;
@@ -1456,7 +1475,7 @@ test_info_refusals_clear_output(void)
     char err[192];
     static moqr_cli_config_t cfg;
     moqr_cli_shard_plan_t plan;
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     moqr_shards_limits_t lim;
     moqr_cli_capacity_t cap;
     moqr_cli_info_inputs_t in, broken;
@@ -2788,18 +2807,18 @@ main(void)
         MOQ_TEST_CHECK_EQ_U64(q1.usable_bindings_per_shard, 64);
         /* The same builder underpins both commands: its resolved config is
          * byte-stable across two invocations. */
-        moqr_shards_cfg_t b1, b2;
+        moqr_cli_shards_cfg_t b1, b2;
         moqr_cli_build_shards_cfg(&cl4, alloc, &b1);
         moqr_cli_build_shards_cfg(&cl4, alloc, &b2);
-        MOQ_TEST_CHECK(memcmp(&b1, &b2, sizeof(b1)) == 0);
+        MOQ_TEST_CHECK(cli_shards_cfg_same(&b1, &b2));
         /* Production admission is ON whenever the CLI runs multiple lanes
          * (the one place the rule lives), OFF at a single lane. */
-        MOQ_TEST_CHECK(b1.admit_remote_demand);   /* lanes=4 -> on */
-        MOQ_TEST_CHECK_EQ_U64(b1.bind_cfg.max_conns, 60);
+        MOQ_TEST_CHECK(b1.shards.admit_remote_demand);   /* lanes=4 -> on */
+        MOQ_TEST_CHECK_EQ_U64(b1.bind.max_conns, 60);
         {
-            moqr_shards_cfg_t b1a;
+            moqr_cli_shards_cfg_t b1a;
             moqr_cli_build_shards_cfg(&cl1, alloc, &b1a);
-            MOQ_TEST_CHECK(!b1a.admit_remote_demand);   /* lanes=1 -> off */
+            MOQ_TEST_CHECK(!b1a.shards.admit_remote_demand);   /* lanes=1 -> off */
         }
         /* CLI-composition overflow refuses INVAL: a poisoned serve-context
          * size must never wrap into a small OK total. */
@@ -2833,8 +2852,9 @@ main(void)
                      cases[i].lanes);
             moqr_cli_config_t c;
             MOQ_TEST_CHECK(parse(js, &c, err, sizeof(err)) == MOQR_OK);
-            moqr_shards_cfg_t sc;
-            moqr_cli_build_shards_cfg(&c, alloc, &sc);
+            moqr_cli_shards_cfg_t sc_w;
+            moqr_cli_build_shards_cfg(&c, alloc, &sc_w);
+            moqr_shards_cfg_t sc = sc_w.shards;
             MOQ_TEST_CHECK(sc.admit_remote_demand == cases[i].admit);
             /* The resolved limits and the capacity model agree with the
              * builder — no third place decides admission. */
@@ -2862,8 +2882,9 @@ main(void)
         moqr_cli_config_t c4;
         MOQ_TEST_CHECK(parse("{\"listener\":{\"port\":1,\"lanes\":4}}", &c4,
                              err, sizeof(err)) == MOQR_OK);
-        moqr_shards_cfg_t on, off;
-        moqr_cli_build_shards_cfg(&c4, alloc, &on);
+        moqr_cli_shards_cfg_t on_w;
+        moqr_cli_build_shards_cfg(&c4, alloc, &on_w);
+        moqr_shards_cfg_t on = on_w.shards, off;
         off = on;
         off.admit_remote_demand = false;
         MOQ_TEST_CHECK(on.admit_remote_demand);
@@ -2885,7 +2906,7 @@ main(void)
         uint64_t keys = 0;
         {
             moqr_core_limits_t kl;
-            MOQ_TEST_CHECK(moqr_core_limits_resolve(&on.core_cfg, &kl) ==
+            MOQ_TEST_CHECK(moqr_core_limits_resolve(on.core_cfg, &kl) ==
                            MOQR_OK);
             size_t hdr = 0;
             MOQ_TEST_CHECK(moq_rcbuf_allocation_size(0, &hdr) == MOQ_OK);
@@ -2930,8 +2951,9 @@ main(void)
             moqr_cli_config_t c2;
             MOQ_TEST_CHECK(parse("{\"listener\":{\"port\":1,\"lanes\":2}}",
                                  &c2, err, sizeof(err)) == MOQR_OK);
-            moqr_shards_cfg_t on2 = on, off2;
-            moqr_cli_build_shards_cfg(&c2, alloc, &on2);
+            moqr_cli_shards_cfg_t on2_w;
+            moqr_cli_build_shards_cfg(&c2, alloc, &on2_w);
+            moqr_shards_cfg_t on2 = on2_w.shards, off2;
             off2 = on2;
             off2.admit_remote_demand = false;
             moqr_shards_capacity_t con2, coff2;
@@ -2959,10 +2981,12 @@ main(void)
         uint64_t fill_term = 0;
         {
             moqr_core_limits_t clim;
-            MOQ_TEST_CHECK(moqr_core_limits_resolve(&on.core_cfg, &clim) ==
+            MOQ_TEST_CHECK(moqr_core_limits_resolve(on.core_cfg, &clim) ==
                            MOQR_OK);
+            moqr_core_relay_cfg_t fcore = *on.core_cfg;
+            fcore.max_fetches = 2u * clim.max_fetches;
             moqr_shards_cfg_t fon = on, foff;
-            fon.core_cfg.max_fetches = 2u * clim.max_fetches;
+            fon.core_cfg = &fcore;
             foff = fon;
             foff.admit_remote_demand = false;
             moqr_shards_capacity_t fcon, fcoff;
@@ -2985,8 +3009,9 @@ main(void)
                 "{\"listener\":{\"port\":1,\"lanes\":4},\"budgets\":{"
                 "\"cross_shard\":{\"subgroup_slots\":128}}}",
                 &cs, err, sizeof(err)) == MOQR_OK);
-            moqr_shards_cfg_t son, soff;
-            moqr_cli_build_shards_cfg(&cs, alloc, &son);
+            moqr_cli_shards_cfg_t son_w;
+            moqr_cli_build_shards_cfg(&cs, alloc, &son_w);
+            moqr_shards_cfg_t son = son_w.shards, soff;
             soff = son;
             soff.admit_remote_demand = false;
             moqr_shards_limits_t slim;
@@ -3019,9 +3044,10 @@ main(void)
             count_alloc_t on_a, off_a;
             ka_init(&on_a);
             ka_init(&off_a);
-            moqr_shards_cfg_t rt_on, rt_off;
-            moqr_cli_build_shards_cfg(&c4, &on_a.vt, &rt_on);
-            moqr_cli_build_shards_cfg(&c4, &off_a.vt, &rt_off);
+            moqr_cli_shards_cfg_t rt_on_w, rt_off_w;
+            moqr_cli_build_shards_cfg(&c4, &on_a.vt, &rt_on_w);
+            moqr_cli_build_shards_cfg(&c4, &off_a.vt, &rt_off_w);
+            moqr_shards_cfg_t rt_on = rt_on_w.shards, rt_off = rt_off_w.shards;
             rt_off.admit_remote_demand = false;
             MOQ_TEST_CHECK(rt_on.admit_remote_demand);
             moqr_shards_capacity_t mon, moff;
@@ -3051,8 +3077,9 @@ main(void)
         moqr_cli_config_t c1;
         MOQ_TEST_CHECK(parse("{\"listener\":{\"port\":1,\"lanes\":1}}", &c1,
                              err, sizeof(err)) == MOQR_OK);
-        moqr_shards_cfg_t k1;
-        moqr_cli_build_shards_cfg(&c1, alloc, &k1);
+        moqr_cli_shards_cfg_t k1_w;
+        moqr_cli_build_shards_cfg(&c1, alloc, &k1_w);
+        moqr_shards_cfg_t k1 = k1_w.shards;
         MOQ_TEST_CHECK(!k1.admit_remote_demand);
         moqr_shards_cfg_t k1on = k1;
         k1on.admit_remote_demand = true;   /* force on: inert at K=1 */
@@ -3072,24 +3099,26 @@ main(void)
          * SAME builder output — admission preserved, never overwritten —
          * plus the facade cap = lanes * usable_bindings_per_shard (the
          * strict per-lane clamp, not lanes * max_bindings). */
-        moqr_shards_cfg_t serve_scfg;
+        moqr_cli_shards_cfg_t serve_scfg;
         uint32_t serve_max = 0;
         MOQ_TEST_CHECK(moqr_cli_serve_compose(&c4, alloc, &serve_scfg,
                                               &serve_max) == MOQR_OK);
-        moqr_shards_cfg_t direct;
+        moqr_cli_shards_cfg_t direct;
         moqr_cli_build_shards_cfg(&c4, alloc, &direct);
-        MOQ_TEST_CHECK(memcmp(&serve_scfg, &direct, sizeof(direct)) == 0);
-        MOQ_TEST_CHECK(serve_scfg.admit_remote_demand);   /* not overwritten */
+        MOQ_TEST_CHECK(cli_shards_cfg_same(&serve_scfg, &direct));
+        /* not overwritten */
+        MOQ_TEST_CHECK(serve_scfg.shards.admit_remote_demand);
         moqr_shards_limits_t sl;
-        MOQ_TEST_CHECK(moqr_shards_cfg_resolve(&serve_scfg, &sl) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_shards_cfg_resolve(&serve_scfg.shards, &sl) ==
+                       MOQR_OK);
         MOQ_TEST_CHECK_EQ_U64(serve_max, 4u * sl.usable_bindings);
         MOQ_TEST_CHECK(serve_max != 4u * 64u);   /* NOT the old coarse rule */
         /* lanes=1 serve composition: admission off, facade = usable (64). */
-        moqr_shards_cfg_t s1cfg;
+        moqr_cli_shards_cfg_t s1cfg;
         uint32_t s1max = 0;
         MOQ_TEST_CHECK(moqr_cli_serve_compose(&c1, alloc, &s1cfg, &s1max) ==
                        MOQR_OK);
-        MOQ_TEST_CHECK(!s1cfg.admit_remote_demand);
+        MOQ_TEST_CHECK(!s1cfg.shards.admit_remote_demand);
         MOQ_TEST_CHECK_EQ_U64(s1max, 64u);
     }
 
@@ -3103,10 +3132,11 @@ main(void)
         MOQ_TEST_CHECK(parse("{\"listener\":{\"port\":1,\"lanes\":4},"
                              "\"budgets\":{\"cross_shard\":{}}}",
                              &emp, err, sizeof(err)) == MOQR_OK);
-        moqr_shards_cfg_t ba, be;
-        moqr_cli_build_shards_cfg(&ab, alloc, &ba);
-        moqr_cli_build_shards_cfg(&emp, alloc, &be);
-        MOQ_TEST_CHECK(memcmp(&ba, &be, sizeof(ba)) == 0);
+        moqr_cli_shards_cfg_t ba_w, be_w;
+        moqr_cli_build_shards_cfg(&ab, alloc, &ba_w);
+        moqr_cli_build_shards_cfg(&emp, alloc, &be_w);
+        MOQ_TEST_CHECK(cli_shards_cfg_same(&ba_w, &be_w));
+        moqr_shards_cfg_t ba = ba_w.shards;
         moqr_cli_capacity_t ca_, ce_;
         MOQ_TEST_CHECK(moqr_cli_describe_capacity(&ab, alloc, 0, &ca_) ==
                        MOQR_OK);
@@ -3124,8 +3154,9 @@ main(void)
             "\"demand_channel_bytes\":16777216,\"pending_demands\":14,"
             "\"subgroup_slots\":15}}}",
             &full, err, sizeof(err)) == MOQR_OK);
-        moqr_shards_cfg_t bf;
-        moqr_cli_build_shards_cfg(&full, alloc, &bf);
+        moqr_cli_shards_cfg_t bf_w;
+        moqr_cli_build_shards_cfg(&full, alloc, &bf_w);
+        moqr_shards_cfg_t bf = bf_w.shards;
         MOQ_TEST_CHECK_EQ_U64(bf.journal_entries, 11);
         MOQ_TEST_CHECK_EQ_U64(bf.mailbox_entries, 12);
         MOQ_TEST_CHECK_EQ_U64(bf.demand_channel_entries, 13);
@@ -3146,8 +3177,9 @@ main(void)
             "\"cross_shard\":{\"journal_entries\":0,"
             "\"mailbox_entries\":1048576}}}",
             &bd, err, sizeof(err)) == MOQR_OK);
-        moqr_shards_cfg_t bbd;
-        moqr_cli_build_shards_cfg(&bd, alloc, &bbd);
+        moqr_cli_shards_cfg_t bbd_w;
+        moqr_cli_build_shards_cfg(&bd, alloc, &bbd_w);
+        moqr_shards_cfg_t bbd = bbd_w.shards;
         MOQ_TEST_CHECK_EQ_U64(bbd.journal_entries, 0);
         MOQ_TEST_CHECK_EQ_U64(bbd.mailbox_entries, 1048576);
 

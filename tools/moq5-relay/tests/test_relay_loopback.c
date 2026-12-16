@@ -1277,20 +1277,20 @@ run_lanes_serve_shaped_case(moq_version_t version, const char *alpn)
     L_CHECK(moqr_cli_config_parse(js, strlen(js), &cfg, cerr,
                                   sizeof(cerr)) == MOQR_OK);
 
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     uint32_t max_conns = 0;
     L_CHECK(moqr_cli_serve_compose(&cfg, alloc, &scfg, &max_conns) ==
             MOQR_OK);
     /* The composition IS the production rule: admission on for lanes > 1. */
-    L_CHECK(scfg.admit_remote_demand);
+    L_CHECK(scfg.shards.admit_remote_demand);
     /* Capacity for the same config: admission on, storage delta included. */
     moqr_shards_capacity_t cap;
-    L_CHECK(moqr_shards_capacity_describe(&scfg, &cap) == MOQR_OK);
+    L_CHECK(moqr_shards_capacity_describe(&scfg.shards, &cap) == MOQR_OK);
     L_CHECK(cap.admission);
     L_CHECK(cap.shards_structure_bytes > 0);
 
     moqr_shards_t *shards = NULL;
-    if (moqr_shards_create(&scfg, &shards) != MOQR_OK || shards == NULL) {
+    if (moqr_shards_create(&scfg.shards, &shards) != MOQR_OK || shards == NULL) {
         L_CHECK(false);
         return g_failures - before;
     }
@@ -1343,13 +1343,16 @@ run_lanes_auth_revoke_case(moq_version_t version, const char *alpn,
 
     auth_flip_t flip;
     memset(&flip, 0, sizeof(flip));
+    moqr_core_relay_cfg_t core;
+    moqr_core_relay_cfg_init(&core, moq_alloc_default());
+    core.authorize = lanes_auth_hook;
+    core.authorize_ctx = &flip;
     moqr_shards_cfg_t shcfg;
     moqr_shards_cfg_init_sized(&shcfg, sizeof(shcfg), moq_alloc_default());
+    shcfg.core_cfg = &core;
     shcfg.shards = 2;
     shcfg.live_visibility = true;
     shcfg.admit_remote_demand = true;   /* test-owned runtime ONLY */
-    shcfg.core_cfg.authorize = lanes_auth_hook;
-    shcfg.core_cfg.authorize_ctx = &flip;
     moqr_shards_t *shards = NULL;
     L_CHECK(moqr_shards_create(&shcfg, &shards) == MOQR_OK);
     if (shards == NULL) {

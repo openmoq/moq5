@@ -1023,12 +1023,15 @@ mtt_terminal_case(void)
     int failures = 0;
     ca_t a;
     ca_init(&a);
+    moqr_core_relay_cfg_t core;
+    moqr_core_relay_cfg_init(&core, &a.vt);
+    core.log_budget.max_groups = 2;   /* the eviction pressure */
     moqr_shards_cfg_t cfg;
     moqr_shards_cfg_init_sized(&cfg, sizeof(cfg), &a.vt);
+    cfg.core_cfg = &core;
     cfg.shards = 2;
     cfg.admit_remote_demand = true;
     cfg.demand_channel_entries = 1;
-    cfg.core_cfg.log_budget.max_groups = 2;   /* the eviction pressure */
     moqr_shards_t *s = NULL;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
 

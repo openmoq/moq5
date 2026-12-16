@@ -555,6 +555,18 @@ moqr_result_t moqr_cli_describe_capacity(const moqr_cli_config_t *cfg,
                                          moqr_cli_capacity_t *out);
 
 /*
+ * The shard runtime config the command composes, with the core and binding
+ * templates it borrows: `shards.core_cfg` and `shards.bind_cfg` point at this
+ * object's own `core` and `bind`. Build it in place; a by-value copy still
+ * points at the original's templates.
+ */
+typedef struct moqr_cli_shards_cfg {
+    moqr_shards_cfg_t     shards;
+    moqr_core_relay_cfg_t core;
+    moqr_bind_cfg_t       bind;
+} moqr_cli_shards_cfg_t;
+
+/*
  * The ONE shard-config builder both `capacity` and `serve` consume, so the
  * two can never disagree about the effective multi-lane config. It sets
  * admit_remote_demand = (lanes > 1): production admission is automatically
@@ -563,7 +575,7 @@ moqr_result_t moqr_cli_describe_capacity(const moqr_cli_config_t *cfg,
  */
 void moqr_cli_build_shards_cfg(const moqr_cli_config_t *cfg,
                                const moq_alloc_t *alloc,
-                               moqr_shards_cfg_t *out);
+                               moqr_cli_shards_cfg_t *out);
 
 /*
  * CLI-private serve composition: the shard config AND the transport facade
@@ -578,7 +590,7 @@ void moqr_cli_build_shards_cfg(const moqr_cli_config_t *cfg,
  */
 moqr_result_t moqr_cli_serve_compose(const moqr_cli_config_t *cfg,
                                      const moq_alloc_t *alloc,
-                                     moqr_shards_cfg_t *out_scfg,
+                                     moqr_cli_shards_cfg_t *out_scfg,
                                      uint32_t *out_max_connections);
 
 /*

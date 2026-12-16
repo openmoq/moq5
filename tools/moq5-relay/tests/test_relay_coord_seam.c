@@ -1990,9 +1990,9 @@ serve_log_k1(moqr_cli_log_format_t fmt)
     /* readiness: raw, admin, operating point, signals; one flush in text,
      * one per event in JSON */
     {
-        moqr_shards_cfg_t scfg;
+        moqr_cli_shards_cfg_t scfg;
         moqr_cli_build_shards_cfg(&cfg, moq_alloc_default(), &scfg);
-        moqr_cli_serve_log_readiness(&log, &cfg, MOQR_CLI_LOG_COMP_K1, 9109, 0, &scfg);
+        moqr_cli_serve_log_readiness(&log, &cfg, MOQR_CLI_LOG_COMP_K1, 9109, 0, &scfg.shards);
     }
     if (log_lines(&c) != 4u) {
         printf("  serve-log/%s: %u readiness lines, expected 4\n", w, log_lines(&c));
@@ -2148,9 +2148,9 @@ serve_log_lanes(moqr_cli_log_format_t fmt)
 
     /* readiness without an admin endpoint: raw, operating point, signals */
     {
-        moqr_shards_cfg_t scfg;
+        moqr_cli_shards_cfg_t scfg;
         moqr_cli_build_shards_cfg(&cfg, moq_alloc_default(), &scfg);
-        moqr_cli_serve_log_readiness(&log, &cfg, MOQR_CLI_LOG_COMP_LANES, -1, 0, &scfg);
+        moqr_cli_serve_log_readiness(&log, &cfg, MOQR_CLI_LOG_COMP_LANES, -1, 0, &scfg.shards);
     }
     if (log_lines(&c) != 3u) {
         printf("  serve-log/%s: %u readiness lines, expected 3\n", w, log_lines(&c));
@@ -2287,7 +2287,7 @@ dual_readiness_case(moqr_cli_log_format_t fmt, const char *cfg_json,
     log_cap_t c;
     moqr_cli_log_io_t io = { log_cap_clock, log_cap_write, log_cap_flush, &c };
     FILE *prose = tmpfile();
-    moqr_shards_cfg_t scfg;
+    moqr_cli_shards_cfg_t scfg;
     char err[192];
     char pbuf[4096];
     size_t pn;
@@ -2307,7 +2307,7 @@ dual_readiness_case(moqr_cli_log_format_t fmt, const char *cfg_json,
     }
     moqr_cli_build_shards_cfg(&cfg, moq_alloc_default(), &scfg);
     moqr_cli_serve_log_readiness(&log, &cfg, MOQR_CLI_LOG_COMP_LANES, -1, 1,
-                                 &scfg);
+                                 &scfg.shards);
     moqr_cli_log_finish(&log);
     if (log_lines(&c) != (expect_dropped ? 3u : 4u)) {
         printf("  %s/%u: %u readiness lines:\n%s", w, (unsigned)profile,
@@ -2396,14 +2396,14 @@ test_dual_readiness_metadata(void)
         moqr_cli_log_t log;
         log_cap_t c;
         moqr_cli_log_io_t io = { log_cap_clock, log_cap_write, log_cap_flush, &c };
-        moqr_shards_cfg_t scfg;
+        moqr_cli_shards_cfg_t scfg;
         char err[192];
         if (moqr_cli_config_parse(both_vs_one, strlen(both_vs_one), &cfg, err,
                                   sizeof(err)) == MOQR_OK) {
             memset(&c, 0, sizeof(c));
             if (moqr_cli_log_init(&log, MOQR_CLI_LOG_TEXT, stdout, stderr, &io) == MOQR_OK) {
                 moqr_cli_build_shards_cfg(&cfg, moq_alloc_default(), &scfg);
-                moqr_cli_serve_log_readiness(&log, &cfg, MOQR_CLI_LOG_COMP_LANES, -1, 1, &scfg);
+                moqr_cli_serve_log_readiness(&log, &cfg, MOQR_CLI_LOG_COMP_LANES, -1, 1, &scfg.shards);
                 failures += log_expect(&c, 0, "dual-raw",
                                        "MOQ5 Relay: listening on 127.0.0.1:4433 (moqt-18+moqt-16), 1 lanes", true);
                 moqr_cli_log_finish(&log);

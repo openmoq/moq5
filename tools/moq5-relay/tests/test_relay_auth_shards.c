@@ -232,16 +232,22 @@ arig_create_ex5(arig_t *r, ca_t *a, uint32_t bind_max_sgs,
     r->now = 1;
     role_init(&r->sub_auth);
     role_init(&r->pub_auth);
+    moqr_core_relay_cfg_t core;
+    moqr_core_relay_cfg_init(&core, &a->vt);
+    core.log_budget.max_groups = log_max_groups;
+    core.log_budget.max_bytes = log_max_bytes;
+    core.linger_us = 500;
+    core.authorize = arig_authorize;
+    core.authorize_ctx = r;
+    moqr_bind_cfg_t bind;
+    moqr_bind_cfg_init(&bind, &a->vt);
+    bind.max_open_subgroups = bind_max_sgs;
     moqr_shards_cfg_t cfg;
     moqr_shards_cfg_init_sized(&cfg, sizeof(cfg), &a->vt);
+    cfg.core_cfg = &core;
+    cfg.bind_cfg = &bind;
     cfg.shards = 2;
     cfg.admit_remote_demand = true;   /* test-owned runtime ONLY */
-    cfg.core_cfg.log_budget.max_groups = log_max_groups;
-    cfg.core_cfg.log_budget.max_bytes = log_max_bytes;
-    cfg.core_cfg.linger_us = 500;
-    cfg.core_cfg.authorize = arig_authorize;
-    cfg.core_cfg.authorize_ctx = r;
-    cfg.bind_cfg.max_open_subgroups = bind_max_sgs;
     cfg.pump_subgroup_slots = pump_sg_slots;
     cfg.live_visibility = live_visibility;
     cfg.demand_channel_entries = demand_channel_entries;   /* 0 = default */

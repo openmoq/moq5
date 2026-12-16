@@ -141,11 +141,14 @@ int main(int argc, char **argv)
     }
     app_t app = {0};
     atomic_init(&app.failed, false);
+    moqr_bind_cfg_t bind_cfg;
+    moqr_bind_cfg_init(&bind_cfg, moq_alloc_default());
+    bind_cfg.max_conns = 16;
     moqr_shards_cfg_t relay_cfg;
-    moqr_shards_cfg_init_sized(&relay_cfg, sizeof(relay_cfg), moq_alloc_default());
+    moqr_shards_cfg_init(&relay_cfg, moq_alloc_default());
     relay_cfg.shards = 1;
     relay_cfg.live_visibility = true;
-    relay_cfg.bind_cfg.max_conns = 16;
+    relay_cfg.bind_cfg = &bind_cfg;
     if (moqr_shards_create(&relay_cfg, &app.relay) != MOQR_OK) {
         fputs("relay create failed\n", stderr);
         return 1;
