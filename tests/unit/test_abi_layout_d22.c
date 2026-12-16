@@ -502,12 +502,8 @@ _Static_assert(sizeof(moqr_delivery_outcome_t) == 4,
 _Static_assert(MOQR_DELIVERY_DISCARDED == 7u,
                "relay intentional discard outcome value");
 PIN_THROUGH(moqr_bind_cfg_t, fetch_forward_bytes, 88, 64, 64, 8, 4, 8);
-
-/* The shards config borrows the core and binding templates by pointer;
- * every field through pump_subgroup_slots is pinned at its offset below. */
-PIN_THROUGH(moqr_shards_cfg_t, pump_subgroup_slots, 112, 84, 96, 8, 4, 8);
-PIN_AFTER(moqr_shards_cfg_t, pump_subgroup_slots, fill_timeout_default_ms);
-PIN_AFTER(moqr_shards_cfg_t, pump_subgroup_slots, fill_timeout_max_ms);
+PIN_AFTER(moqr_bind_cfg_t, fetch_forward_bytes, fill_timeout_default_ms);
+PIN_AFTER(moqr_bind_cfg_t, fetch_forward_bytes, fill_timeout_max_ms);
 
 PIN_THROUGH(moqr_subscribe_req_t, forward, 96, 68, 80, 8, 4, 8);
 PIN_AFTER(moqr_subscribe_req_t, forward, range_end_holds);
@@ -974,7 +970,9 @@ PIN_AFTER(moq_simpair_cfg_t, client_max_data_streams, client_cluster_hop_id);
 PIN_SIZE(moq_simpair_cfg_t, 224, 184, 208);
 #endif
 #ifdef ABI_HAVE_RELAY
-PIN_SIZE(moqr_bind_cfg_t, 88, 64, 64);
+PIN_AT(moqr_bind_cfg_t, fill_timeout_default_ms, 88, 64, 64);
+PIN_AT(moqr_bind_cfg_t, fill_timeout_max_ms, 96, 72, 72);
+PIN_SIZE(moqr_bind_cfg_t, 104, 80, 80);
 /* max_sources, the last member, lands in the tail padding on the data
  * models whose uint64_t aligns to 8; on i686 it grows the struct by 4. */
 PIN_AT(moqr_core_relay_cfg_t, max_sources, 164, 132, 140);
@@ -985,6 +983,7 @@ PIN_AT(moqr_shards_cfg_t, shards, 16, 8, 8);
 PIN_AT(moqr_shards_cfg_t, trace_ring_records, 20, 12, 12);
 PIN_AT(moqr_shards_cfg_t, placement, 24, 16, 16);
 PIN_AT(moqr_shards_cfg_t, permute_seed, 32, 20, 24);
+/* The core and binding templates, borrowed by pointer. */
 PIN_AT(moqr_shards_cfg_t, core_cfg, 40, 28, 32);
 PIN_AT(moqr_shards_cfg_t, bind_cfg, 48, 32, 36);
 PIN_AT(moqr_shards_cfg_t, mailbox_entries, 56, 36, 40);
@@ -997,11 +996,12 @@ PIN_AT(moqr_shards_cfg_t, demand_channel_bytes, 80, 60, 64);
 PIN_AT(moqr_shards_cfg_t, pump_turn_messages, 88, 68, 72);
 PIN_AT(moqr_shards_cfg_t, pump_turn_bytes, 96, 72, 80);
 PIN_AT(moqr_shards_cfg_t, pump_subgroup_slots, 104, 80, 88);
-PIN_AT(moqr_shards_cfg_t, fill_timeout_default_ms, 112, 84, 96);
-PIN_AT(moqr_shards_cfg_t, fill_timeout_max_ms, 120, 92, 104);
-PIN_THROUGH(moqr_shards_cfg_t, fill_timeout_max_ms, 128, 100, 112, 8, 4, 8);
-PIN_AFTER(moqr_shards_cfg_t, fill_timeout_max_ms, cluster_enabled);
-PIN_SIZE(moqr_shards_cfg_t, 152, 120, 136);
+PIN_AT(moqr_shards_cfg_t, cluster_enabled, 108, 84, 92);
+PIN_AT(moqr_shards_cfg_t, cluster_hop_id, 112, 88, 96);
+PIN_AT(moqr_shards_cfg_t, max_cluster_routes, 120, 96, 104);
+PIN_AT(moqr_shards_cfg_t, max_cluster_hops, 124, 100, 108);
+PIN_THROUGH(moqr_shards_cfg_t, max_cluster_hops, 128, 104, 112, 8, 4, 8);
+PIN_SIZE(moqr_shards_cfg_t, 128, 104, 112);
 PIN_AT(moqr_subscribe_req_t, _reserved_range_end_holds, 92, 68, 76);
 PIN_AT(moqr_subscribe_req_t, range_end_holds, 96, 72, 80);
 PIN_THROUGH(moqr_subscribe_req_t, range_end_holds, 104, 76, 88, 8, 4, 8);

@@ -147,6 +147,23 @@ typedef struct moqr_bind_cfg {
      * fails only the affected fill stream. Counts/key limits are unchanged.
      * Values above UINT32_MAX are rejected at create/describe, not truncated. */
     uint64_t                    fetch_forward_bytes;
+
+    /* Appended after fetch_forward_bytes: the fill wait. How long a fill
+     * fetch stream waits for upstream to deliver an Object inside its range
+     * that the retained log does not hold before the relay reports the run
+     * as a Timed-Out gap and moves on. A fill that carries FILL_TIMEOUT waits
+     * min(requested, fill_timeout_max_ms); one without it waits
+     * fill_timeout_default_ms (the relay's own duration). A requested timeout
+     * above the maximum is shortened without telling the subscriber.
+     * Milliseconds, as on the wire; 0 selects the named default
+     * (MOQR_BIND_DEF_FILL_TIMEOUT_MS, MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS). The
+     * pair is read as a block: only when struct_size covers through
+     * fill_timeout_max_ms, else both take their defaults. A default, after
+     * defaulting, above the maximum, or a maximum too large to express in
+     * microseconds, is refused as invalid by create, resolve and the
+     * capacity describes. */
+    uint64_t                    fill_timeout_default_ms;
+    uint64_t                    fill_timeout_max_ms;
 } moqr_bind_cfg_t;
 
 #define MOQR_BIND_DEF_FETCH_FORWARD_BYTES (1u << 20)
@@ -281,26 +298,6 @@ MOQR_API bool moqr_bind_pump_budget_pending(const moqr_bind_t *b);
  * interrupted event drain gates every delivery retry; its retained ready bit
  * earns a continuation only after refusal room permits polling again. */
 MOQR_API bool moqr_bind_pump_continuation_pending(const moqr_bind_t *b);
-
-/* The fill wait: how long a fill fetch stream waits for upstream to deliver
- * an Object inside its range that the retained log does not hold before the
- * relay reports the run as a Timed-Out gap and moves on. A fill that carries
- * FILL_TIMEOUT waits min(requested, max_ms); one without it waits default_ms
- * (the relay's own duration). A requested timeout above the maximum is
- * shortened without telling the subscriber. Zero selects the named default
- * (MOQR_BIND_DEF_FILL_TIMEOUT_MS, MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS), which is
- * also what a binding uses until this is called. Milliseconds, as on the
- * wire.
- *
- * MOQR_ERR_INVAL for a NULL binding, a default (after defaulting) above the
- * maximum, or a maximum too large to express in microseconds; the binding
- * keeps its previous pair. Call on the binding's own thread, outside a pump
- * callback; the pair applies to fills that start waiting after the call. The
- * sharded runtime applies moqr_shards_cfg_t's fill_timeout_default_ms /
- * fill_timeout_max_ms to every shard's binding with this. */
-MOQR_API moqr_result_t moqr_bind_set_fill_timeouts(moqr_bind_t *b,
-                                                   uint64_t default_ms,
-                                                   uint64_t max_ms);
 
 /* The earliest instant at which a pump would make progress on time alone: the
  * nearest fill-timeout deadline a held fill fetch stream is waiting out, or

@@ -435,8 +435,10 @@ shards_fill_slots(const moqr_shards_limits_t *lim,
  * initialized by the caller at the current size, so the runtime's own
  * per-shard settings are read): each field the caller's struct_size covers
  * whole is copied -- half a field is not a field -- and every other one keeps
- * its default. Each list names every field of its template, and the asserts
- * below fail the build when a field is appended without its line. */
+ * its default. Fields the template's own create reads as a block are copied
+ * as that block, only when it is covered through its last field. Each list
+ * names every field of its template, and the asserts below fail the build
+ * when a field is appended without its line. */
 #define SHARDS_TMPL_FIELD(T, dst, src, n, f)                               \
     do {                                                                   \
         const size_t at_ = offsetof(T, f);                                 \
@@ -446,13 +448,23 @@ shards_fill_slots(const moqr_shards_limits_t *lim,
         }                                                                  \
     } while (0)
 
+#define SHARDS_TMPL_BLOCK(T, dst, src, n, first, last)                     \
+    do {                                                                   \
+        const size_t at_ = offsetof(T, first);                             \
+        const size_t end_ = offsetof(T, last) + sizeof(((T *)0)->last);    \
+        if ((n) >= end_) {                                                 \
+            memcpy((uint8_t *)(dst) + at_, (const uint8_t *)(src) + at_,   \
+                   end_ - at_);                                            \
+        }                                                                  \
+    } while (0)
+
 #define SHARDS_TMPL_ENDS_AT(T, f)                                          \
     _Static_assert(sizeof(T) ==                                            \
                        (offsetof(T, f) + sizeof(((T *)0)->f) +             \
                         _Alignof(T) - 1) / _Alignof(T) * _Alignof(T),      \
                    #T " has a field after " #f ": add it to its list")
 SHARDS_TMPL_ENDS_AT(moqr_core_relay_cfg_t, max_sources);
-SHARDS_TMPL_ENDS_AT(moqr_bind_cfg_t, fetch_forward_bytes);
+SHARDS_TMPL_ENDS_AT(moqr_bind_cfg_t, fill_timeout_max_ms);
 
 static moqr_result_t
 shards_core_template(moqr_core_relay_cfg_t *dst,
@@ -488,6 +500,8 @@ shards_bind_template(moqr_bind_cfg_t *dst, const moqr_bind_cfg_t *src)
     F(max_open_subgroups); F(max_upstream_subs); F(max_publishes);
     F(max_announces); F(request_grant_window); F(router_cookie_base);
     F(router); F(router_ctx); F(fetch_forward_bytes);
+    SHARDS_TMPL_BLOCK(moqr_bind_cfg_t, dst, src, n, fill_timeout_default_ms,
+                      fill_timeout_max_ms);
 #undef F
     return MOQR_OK;
 }
@@ -1079,16 +1093,6 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
         if (sh->mgr != NULL &&
             moqr_bind_meta_set_observer(sh->bind, shards_metadata_changed,
                                         sh->mgr) != MOQR_OK) {
-            moqr_shards_destroy(s);
-            return MOQR_ERR_INVAL;
-        }
-        /* The fill wait, from this config's pair. */
-        if (moqr_bind_set_fill_timeouts(
-                sh->bind,
-                SHARDS_CFG_HAS(cfg, fill_timeout_default_ms)
-                    ? cfg->fill_timeout_default_ms : 0,
-                SHARDS_CFG_HAS(cfg, fill_timeout_max_ms)
-                    ? cfg->fill_timeout_max_ms : 0) != MOQR_OK) {
             moqr_shards_destroy(s);
             return MOQR_ERR_INVAL;
         }

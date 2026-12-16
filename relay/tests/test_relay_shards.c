@@ -1550,11 +1550,11 @@ test_shards_cfg_templates(void)
     return failures;
 }
 
-/* -- a caller whose config ends at pump_subgroup_slots ---------------------- */
+/* -- a caller whose config ends at pump_turn_bytes --------------------------- */
 
-/* The shards config ending at pump_subgroup_slots, declared here so the
- * caller below writes its fields at that struct's offsets, whatever the
- * current header says. */
+/* The shards config ending at pump_turn_bytes, declared here so the caller
+ * below writes its fields at that struct's offsets, whatever the current
+ * header says. */
 typedef struct {
     uint32_t                     struct_size;
     const moq_alloc_t           *alloc;
@@ -1573,7 +1573,6 @@ typedef struct {
     uint64_t                     demand_channel_bytes;
     uint32_t                     pump_turn_messages;
     uint64_t                     pump_turn_bytes;
-    uint32_t                     pump_subgroup_slots;
 } old_shards_cfg_t;
 
 /* The current layout keeps every one of those fields where it was. */
@@ -1588,18 +1587,21 @@ OLD_AT(journal_entries); OLD_AT(pending_demand_entries);
 OLD_AT(live_visibility); OLD_AT(demand_channel_entries);
 OLD_AT(admit_remote_demand); OLD_AT(demand_channel_bytes);
 OLD_AT(pump_turn_messages); OLD_AT(pump_turn_bytes);
-OLD_AT(pump_subgroup_slots);
 #undef OLD_AT
+/* and every field after them starts past its struct */
+_Static_assert(offsetof(moqr_shards_cfg_t, pump_subgroup_slots) >=
+                   sizeof(old_shards_cfg_t),
+               "moqr_shards_cfg_t.pump_subgroup_slots overlaps the shorter "
+               "config");
 
-/* A caller whose config ends at pump_subgroup_slots lets the library init
- * exactly that many bytes, sets every field through pump_subgroup_slots (at
- * its offsets), points at a binding template of its own and passes that
- * sizeof as struct_size. Every value it set is the value the runtime
- * resolves, its binding template is used, and the fields after
- * pump_subgroup_slots -- poisoned past its struct -- are never read, in place
- * and in an exact heap block that ends where the caller's struct does: the
- * runtime describes it exactly as it describes the same config with those
- * fields unset. */
+/* A caller whose config ends at pump_turn_bytes lets the library init
+ * exactly that many bytes, sets every field through pump_turn_bytes (at its
+ * offsets), points at a binding template of its own and passes that sizeof
+ * as struct_size. Every value it set is the value the runtime resolves, its
+ * binding template is used, and the fields after pump_turn_bytes --
+ * poisoned past its struct -- are never read, in place and in an exact heap
+ * block that ends where the caller's struct does: the runtime describes it
+ * exactly as it describes the same config with those fields unset. */
 static int
 test_shards_cfg_old_caller(void)
 {
@@ -1646,7 +1648,6 @@ test_shards_cfg_old_caller(void)
         mc.demand_channel_entries = 11;
         mc.pump_turn_messages = 13;
         mc.pump_turn_bytes = 4096;
-        mc.pump_subgroup_slots = 17;
         memcpy(buf, &mc, old);
 
         const moqr_shards_cfg_t *cfg = (const moqr_shards_cfg_t *)(void *)buf;
@@ -1672,7 +1673,6 @@ test_shards_cfg_old_caller(void)
         MOQ_TEST_CHECK_EQ_U64(lim.dch_cap, 11);
         MOQ_TEST_CHECK_EQ_U64(lim.pump_turn_msgs, 13);
         MOQ_TEST_CHECK_EQ_U64(lim.pump_turn_bytes, 4096);
-        MOQ_TEST_CHECK_EQ_U64(lim.sg_slots, 17);
         /* the bind template's max_conns, under the core's external cap */
         MOQ_TEST_CHECK_EQ_U64(lim.usable_bindings, 9);
 
@@ -1701,46 +1701,94 @@ test_shards_cfg_old_caller(void)
     return failures;
 }
 
-/* The fill-wait pair appended to the shards config reaches every shard's
- * binding through moqr_bind_set_fill_timeouts, so a pair that setter refuses
- * fails create, with nothing left allocated; a valid pair, or none, is
- * accepted. (The waits themselves are pinned end to end by
- * relay_shard_fill.) */
+/* Every shard's binding waits what the shard config's binding template
+ * says (a check of each shard's resolved pair, in microseconds). */
+static bool
+shards_fill_wait_is(moqr_shards_t *s, uint16_t k, uint64_t default_ms,
+                    uint64_t max_ms)
+{
+    for (uint16_t i = 0; i < k; i++) {
+        const moqr_bind_t *b = moqr_shards_bind(s, i);
+        if (b == NULL || b->fill_wait_default_us != default_ms * 1000u ||
+            b->fill_wait_max_us != max_ms * 1000u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The fill wait set on the binding template reaches every shard's binding.
+ * A pair the binding refuses fails resolve, describe and create, with
+ * nothing allocated. A template that leaves the pair unset, one whose
+ * struct_size stops before it (a refused pair past it is not read), one
+ * that covers only its first half (the pair is read as a block: a default
+ * above the named maximum is not read either), and a NULL template all give
+ * every shard the named defaults. (The waits themselves are pinned end to
+ * end by relay_shard_fill.) */
 static int
 test_shards_cfg_fill_timeouts(void)
 {
     int failures = 0;
     ca_t a;
     ca_init(&a);
+    moqr_bind_cfg_t bind;
+    moqr_bind_cfg_init(&bind, &a.vt);
+    MOQ_TEST_CHECK_EQ_U64(bind.fill_timeout_default_ms, 0);
+    MOQ_TEST_CHECK_EQ_U64(bind.fill_timeout_max_ms, 0);
     moqr_shards_cfg_t cfg;
-    moqr_shards_cfg_init_sized(&cfg, sizeof(cfg), &a.vt);
-    cfg.shards = 2;
-    MOQ_TEST_CHECK_EQ_U64(cfg.fill_timeout_default_ms, 0);
-    MOQ_TEST_CHECK_EQ_U64(cfg.fill_timeout_max_ms, 0);
+    moqr_shards_cfg_init(&cfg, &a.vt);
+    cfg.shards = 3;
+    cfg.bind_cfg = &bind;
     moqr_shards_t *s = NULL;
 
-    cfg.fill_timeout_default_ms = 20;
-    cfg.fill_timeout_max_ms = 10;
-    MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_ERR_INVAL);
-    MOQ_TEST_CHECK(s == NULL);
-    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
-    /* the named default (1000 ms) above an explicit maximum */
-    cfg.fill_timeout_default_ms = 0;
-    cfg.fill_timeout_max_ms = 500;
-    MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_ERR_INVAL);
-    MOQ_TEST_CHECK(s == NULL);
-    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
-    /* valid, and then a struct_size that stops before the pair: not read */
-    cfg.fill_timeout_default_ms = 400;
+    /* a default above an explicit maximum; the named default (1000 ms)
+     * above an explicit maximum */
+    static const uint64_t refused[2][2] = { { 20, 10 }, { 0, 500 } };
+    for (int r = 0; r < 2; r++) {
+        bind.fill_timeout_default_ms = refused[r][0];
+        bind.fill_timeout_max_ms = refused[r][1];
+        moqr_shards_limits_t lim;
+        moqr_shards_capacity_t cap;
+        const long allocs = a.allocs;
+        MOQ_TEST_CHECK(moqr_shards_cfg_resolve(&cfg, &lim) == MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK(moqr_shards_capacity_describe(&cfg, &cap) ==
+                       MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK(s == NULL);
+        MOQ_TEST_CHECK_EQ_U64((uint64_t)a.allocs, (uint64_t)allocs);
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+
+    bind.fill_timeout_default_ms = 400;
+    bind.fill_timeout_max_ms = 500;
     MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
+    MOQ_TEST_CHECK(s != NULL && shards_fill_wait_is(s, 3, 400, 500));
     moqr_shards_destroy(s);
     s = NULL;
-    cfg.fill_timeout_default_ms = 20;
-    cfg.fill_timeout_max_ms = 10;
-    cfg.struct_size = (uint32_t)offsetof(moqr_shards_cfg_t,
-                                         fill_timeout_default_ms);
-    MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
-    moqr_shards_destroy(s);
+
+    for (int how = 0; how < 4; how++) {
+        moqr_bind_cfg_t b2;
+        moqr_bind_cfg_init(&b2, &a.vt);
+        cfg.bind_cfg = &b2;
+        if (how == 1) {
+            b2.fill_timeout_default_ms = 20;
+            b2.fill_timeout_max_ms = 10;
+            b2.struct_size =
+                (uint32_t)offsetof(moqr_bind_cfg_t, fill_timeout_default_ms);
+        } else if (how == 2) {
+            b2.fill_timeout_default_ms = 2u * MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS;
+            b2.struct_size =
+                (uint32_t)offsetof(moqr_bind_cfg_t, fill_timeout_max_ms);
+        } else if (how == 3) {
+            cfg.bind_cfg = NULL;
+        }
+        MOQ_TEST_CHECK(moqr_shards_create(&cfg, &s) == MOQR_OK);
+        MOQ_TEST_CHECK(s != NULL &&
+                       shards_fill_wait_is(s, 3, MOQR_BIND_DEF_FILL_TIMEOUT_MS,
+                                           MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS));
+        moqr_shards_destroy(s);
+        s = NULL;
+    }
     MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
     MOQ_TEST_PASS("shards_cfg_fill_timeouts");
     return failures;

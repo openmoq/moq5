@@ -168,16 +168,6 @@ typedef struct moqr_shards_cfg {
      * resolved max_open_subgroups (its default when the template leaves it
      * unset). */
     uint32_t           pump_subgroup_slots;
-    /* Appended: the fill wait every shard's binding applies (see
-     * moqr_bind_set_fill_timeouts, which the runtime calls with these): how
-     * long a fill fetch stream waits for an Object its log does not hold
-     * before reporting the run Timed-Out, without FILL_TIMEOUT
-     * (fill_timeout_default_ms) and at most with it (fill_timeout_max_ms).
-     * Milliseconds; 0 (or a struct_size that does not reach the field)
-     * selects the named default. A pair the binding refuses (a default above
-     * the maximum) fails create with MOQR_ERR_INVAL. */
-    uint64_t           fill_timeout_default_ms;
-    uint64_t           fill_timeout_max_ms;
     /* Cluster mode. Internal mirrors preserve the received path and charged
      * cost; shards together are one network relay hop. */
     bool               cluster_enabled;

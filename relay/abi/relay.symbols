@@ -18,7 +18,6 @@ moqr_bind_pump
 moqr_bind_pump_budget_pending
 moqr_bind_pump_continuation_pending
 moqr_bind_set_fill_source
-moqr_bind_set_fill_timeouts
 moqr_latency_bound_us
 moqr_latency_observe
 moqr_metrics_bound

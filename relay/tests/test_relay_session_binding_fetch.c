@@ -511,11 +511,13 @@ fetch_in_progress(moq_version_t version, int mode)
     ca_t a;
     relay_bind_test_ca_init(&a);
     rig_t rig;
-    if (relay_bind_test_rig_create(&rig, &a) != 0) {
+    relay_bind_test_fill_timeout_default_ms = 20;
+    moqr_result_t rrc = relay_bind_test_rig_create(&rig, &a);
+    relay_bind_test_fill_timeout_default_ms = 0;
+    if (rrc != 0) {
         printf("FAIL: fetch_in_progress rig create\n");
         return 1;
     }
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 20, 0) == MOQR_OK);
     conn_t *sub = relay_bind_test_rig_connect(&rig, version);
     R_CHECK(&rig, sub != NULL);
     relay_bind_test_rig_pump(&rig, 4);

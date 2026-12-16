@@ -102,8 +102,7 @@ uint32_t relay_bind_test_grant_window = 0;
 
 /* 0 = binding defaults; how long a fill fetch stream waits for upstream before
  * marking a run it does not hold Timed-Out (absent FILL_TIMEOUT), and the cap
- * on a carried FILL_TIMEOUT. Milliseconds. Either nonzero: the rig applies the
- * pair with moqr_bind_set_fill_timeouts right after create. */
+ * on a carried FILL_TIMEOUT. Milliseconds; the rig's bind cfg carries them. */
 uint64_t relay_bind_test_fill_timeout_default_ms = 0;
 uint64_t relay_bind_test_fill_timeout_max_ms = 0;
 
@@ -361,6 +360,8 @@ relay_bind_test_rig_create_ex(rig_t *r, ca_t *a, uint32_t bind_dsubs, uint32_t b
     bcfg.max_open_subgroups = relay_bind_test_max_open_subgroups; /* 0 = default */
     bcfg.request_grant_window = relay_bind_test_grant_window; /* 0 = default */
     bcfg.fetch_forward_bytes = relay_bind_test_fetch_forward_bytes; /* 0 = default */
+    bcfg.fill_timeout_default_ms = relay_bind_test_fill_timeout_default_ms;
+    bcfg.fill_timeout_max_ms = relay_bind_test_fill_timeout_max_ms;
     const moqr_bind_cfg_t *bcp = &bcfg;
     unsigned char *bblk = NULL;
     if (relay_bind_test_bind_cfg_size != 0) {
@@ -378,16 +379,6 @@ relay_bind_test_rig_create_ex(rig_t *r, ca_t *a, uint32_t bind_dsubs, uint32_t b
     }
     moqr_result_t brc = moqr_bind_create(bcp, &r->bind);
     free(bblk);
-    if (brc == MOQR_OK && (relay_bind_test_fill_timeout_default_ms != 0 ||
-                           relay_bind_test_fill_timeout_max_ms != 0)) {
-        brc = moqr_bind_set_fill_timeouts(r->bind,
-                                          relay_bind_test_fill_timeout_default_ms,
-                                          relay_bind_test_fill_timeout_max_ms);
-        if (brc != MOQR_OK) {
-            moqr_bind_destroy(r->bind);
-            r->bind = NULL;
-        }
-    }
     if (brc != MOQR_OK) {
         moqr_core_destroy(r->core);
         moqr_trace_destroy(r->trace);

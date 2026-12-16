@@ -171,11 +171,12 @@ static uint32_t g_sf_log_chunk_nodes = 0;
 /* The shards the next rig runs (2 unless a row needs a third). */
 static uint16_t g_sf_shards = 2;
 
-/* The runtime configuration the rig creates, with the core template it
- * points at. */
+/* The runtime configuration the rig creates, with the core and binding
+ * templates it points at. */
 static void
-sfrig_cfg(moqr_shards_cfg_t *cfg, moqr_core_relay_cfg_t *core, ca_t *a,
-          bool earned, uint32_t channel_entries, uint32_t max_fetches)
+sfrig_cfg(moqr_shards_cfg_t *cfg, moqr_core_relay_cfg_t *core,
+          moqr_bind_cfg_t *bind, ca_t *a, bool earned,
+          uint32_t channel_entries, uint32_t max_fetches)
 {
     moqr_core_relay_cfg_init(core, &a->vt);
     core->log_budget.max_groups = g_sf_log_groups;
@@ -184,12 +185,14 @@ sfrig_cfg(moqr_shards_cfg_t *cfg, moqr_core_relay_cfg_t *core, ca_t *a,
     core->log_max_chunk_nodes = g_sf_log_chunk_nodes;
     core->linger_us = 500;
     core->max_fetches = max_fetches;
+    moqr_bind_cfg_init(bind, &a->vt);
+    bind->fill_timeout_default_ms = SF_DEFAULT_WAIT_MS;
+    bind->fill_timeout_max_ms = SF_MAX_WAIT_MS;
     moqr_shards_cfg_init_sized(cfg, sizeof(*cfg), &a->vt);
     cfg->core_cfg = core;
+    cfg->bind_cfg = bind;
     cfg->shards = g_sf_shards;
     cfg->admit_remote_demand = true;
-    cfg->fill_timeout_default_ms = SF_DEFAULT_WAIT_MS;
-    cfg->fill_timeout_max_ms = SF_MAX_WAIT_MS;
     cfg->live_visibility = earned;
     cfg->demand_channel_entries = channel_entries;
 }
@@ -204,7 +207,8 @@ sfrig_create_ex(sfrig_t *r, ca_t *a, bool earned, uint32_t channel_entries,
     r->earned = earned;
     moqr_shards_cfg_t cfg;
     moqr_core_relay_cfg_t core;
-    sfrig_cfg(&cfg, &core, a, earned, channel_entries, max_fetches);
+    moqr_bind_cfg_t bind;
+    sfrig_cfg(&cfg, &core, &bind, a, earned, channel_entries, max_fetches);
     return moqr_shards_create(&cfg, &r->s);
 }
 

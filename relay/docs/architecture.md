@@ -476,10 +476,11 @@ sessions of different drafts. What is specific to draft-22 sessions:
   FILL_TIMEOUT of 0 reports everything unavailable as Timed-Out at once
   (§9.20.5). The defaults are 1000 ms and a
   10,000 ms maximum (`MOQR_BIND_DEF_FILL_TIMEOUT_MS`,
-  `MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS`), set per binding with
-  `moqr_bind_set_fill_timeouts` and per sharded runtime with the
-  `fill_timeout_default_ms` / `fill_timeout_max_ms` fields of
-  `moqr_shards_cfg_t`. On a shard that does not own the track, the part of
+  `MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS`), configured via
+  `moqr_bind_cfg_t.fill_timeout_default_ms` and `fill_timeout_max_ms` (read as
+  a block when `struct_size` covers through `fill_timeout_max_ms`, and applied
+  to every shard from `moqr_shards_cfg_t.bind_cfg`). On a shard that does not
+  own the track, the part of
   the range before the shard's own feed began is retrieved from the owner
   (above, "A fill is answered the same on every shard").
   Fills inherit or override Group Order (§3.4): descending fills visit newer

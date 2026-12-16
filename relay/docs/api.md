@@ -21,10 +21,10 @@ minimum-prefix rules. Do not claim a larger allocation or use packed structs.
 The shard config borrows `const` pointers to its per-shard core and binding
 templates (`core_cfg` and `bind_cfg`; `NULL` uses the defaults). They are
 copied before any effects and read by their own `struct_size` as their
-respective `create` functions read them. The fill wait is configured per
-binding with `moqr_bind_set_fill_timeouts`, which the shard runtime applies to
-every shard's binding from the shard config's own appended
-`fill_timeout_default_ms` / `fill_timeout_max_ms`.
+respective `create` functions read them. The fill wait is configured in
+`moqr_bind_cfg_t` (`fill_timeout_default_ms` and `fill_timeout_max_ms`, read as
+a block when `struct_size` covers through `fill_timeout_max_ms`; the shard
+runtime applies each shard's binding template).
 Existing enum and capacity validation continues to apply before construction.
 
 The four `_get_stats_sized` functions require space for the complete record.

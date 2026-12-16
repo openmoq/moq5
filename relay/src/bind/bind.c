@@ -73,15 +73,19 @@ bind_fwd_bytes_resolve(const moqr_bind_cfg_t *cfg, uint64_t *out)
 }
 
 
-/* The fill wait pair, in microseconds: each value when nonzero, else its
+/* The fill wait pair, in microseconds: the appended pair, read as a block when
+ * the caller's struct reaches all of it, each value when nonzero, else its
  * named default; a default above the maximum is refused. Both are bounded so
  * the deadline arithmetic (processing time + wait) cannot wrap. */
 #define BIND_FILL_WAIT_MAX_MS (UINT64_MAX / 1000000u)
 
 static moqr_result_t
-bind_fill_wait_resolve(uint64_t d, uint64_t m, uint64_t *def_us,
+bind_fill_wait_resolve(const moqr_bind_cfg_t *cfg, uint64_t *def_us,
                        uint64_t *max_us)
 {
+    const bool pair = BIND_CFG_HAS(cfg, fill_timeout_max_ms);
+    uint64_t d = pair ? cfg->fill_timeout_default_ms : 0;
+    uint64_t m = pair ? cfg->fill_timeout_max_ms : 0;
     if (d == 0) {
         d = MOQR_BIND_DEF_FILL_TIMEOUT_MS;
     }
@@ -131,8 +135,10 @@ moqr_bind_cfg_resolve(const moqr_bind_cfg_t *cfg,
     }
     out->n_refusals = (uint32_t)refusals;
     {
-        uint64_t fwd_bytes;
-        if (bind_fwd_bytes_resolve(cfg, &fwd_bytes) != MOQR_OK) {
+        uint64_t fwd_bytes, wait_def_us, wait_max_us;
+        if (bind_fwd_bytes_resolve(cfg, &fwd_bytes) != MOQR_OK ||
+            bind_fill_wait_resolve(cfg, &wait_def_us, &wait_max_us) !=
+                MOQR_OK) {
             memset(out, 0, sizeof(*out));
             return MOQR_ERR_INVAL;
         }
@@ -349,7 +355,7 @@ moqr_bind_create(const moqr_bind_cfg_t *cfg, moqr_bind_t **out)
     b->n_fetches = bl.n_fetches;
     b->n_refusals = bl.n_refusals;
     if (bind_fwd_bytes_resolve(cfg, &b->fwd_bytes_cap) != MOQR_OK ||
-        bind_fill_wait_resolve(0, 0, &b->fill_wait_default_us,
+        bind_fill_wait_resolve(cfg, &b->fill_wait_default_us,
                                &b->fill_wait_max_us) != MOQR_OK) {
         b->alloc.free(b, sizeof(*b), b->alloc.ctx);
         return MOQR_ERR_INVAL;
@@ -1504,25 +1510,6 @@ moqr_bind_retrieve_standalone_set(moqr_bind_t *b,
         b->sa_src = *ops;
         b->has_sa_src = true;
     }
-    return MOQR_OK;
-}
-
-
-moqr_result_t
-moqr_bind_set_fill_timeouts(moqr_bind_t *b, uint64_t default_ms,
-                            uint64_t max_ms)
-{
-    if (b == NULL) {
-        return MOQR_ERR_INVAL;
-    }
-    uint64_t def_us = 0;
-    uint64_t max_us = 0;
-    if (bind_fill_wait_resolve(default_ms, max_ms, &def_us, &max_us) !=
-        MOQR_OK) {
-        return MOQR_ERR_INVAL;
-    }
-    b->fill_wait_default_us = def_us;
-    b->fill_wait_max_us = max_us;
     return MOQR_OK;
 }
 

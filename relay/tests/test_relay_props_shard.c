@@ -312,7 +312,8 @@ spx_ceiling(void)
 #define SPX_NEED(e, label) do { if (!(e) && missing == NULL) missing = label; } while (0)
     moqr_shards_cfg_t cfg;
     moqr_core_relay_cfg_t core;
-    sfrig_cfg(&cfg, &core, &ra, true, 2, 4);
+    moqr_bind_cfg_t bind;
+    sfrig_cfg(&cfg, &core, &bind, &ra, true, 2, 4);
     moqr_shards_capacity_t cap;
     SPX_FIX(moqr_shards_capacity_describe(&cfg, &cap) == MOQR_OK);
     SPX_FIX(sfrig_create_ex(&r, &ra, true, 2, 4) == MOQR_OK);

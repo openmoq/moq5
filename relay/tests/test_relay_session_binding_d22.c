@@ -1149,13 +1149,12 @@ draft22_fill_timeout_expires(void)
     return f + rig.failures;
 }
 
-/* The bind cfg ends at fetch_forward_bytes and never grows (the shards
- * config embeds it), so a caller built against that layout passes the
- * current sizeof, and nothing past it is read -- here an exact heap block of
- * that size. A binding whose creator never sets the fill wait, as no such caller
- * can, waits the named defaults: a fill without FILL_TIMEOUT waits
- * MOQR_BIND_DEF_FILL_TIMEOUT_MS and a longer one is capped at
- * MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS. */
+/* A bind cfg whose struct_size ends at fetch_forward_bytes has no fill
+ * wait: the pair past it is never read -- in place it holds a pair create
+ * would refuse, and in an exact heap block of that size it is not there at
+ * all -- and the binding waits the named defaults: a fill without
+ * FILL_TIMEOUT waits MOQR_BIND_DEF_FILL_TIMEOUT_MS and a longer one is
+ * capped at MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS. */
 static int
 draft22_fill_timeout_old_cfg(void)
 {
@@ -1164,17 +1163,21 @@ draft22_fill_timeout_old_cfg(void)
     const size_t align = _Alignof(moqr_bind_cfg_t);
     const size_t old = (end + align - 1) / align * align;
     int failures = 0;
-    MOQ_TEST_CHECK(sizeof(moqr_bind_cfg_t) == old);
+    MOQ_TEST_CHECK(old <= offsetof(moqr_bind_cfg_t, fill_timeout_default_ms));
     for (int exact = 0; exact < 2; exact++) {
         for (int timed = 0; timed < 2; timed++) {
             ca_t a;
             relay_bind_test_ca_init(&a);
             relay_bind_test_bind_cfg_size = old;
             relay_bind_test_bind_cfg_exact = exact != 0;
+            relay_bind_test_fill_timeout_default_ms = 20;   /* above the max */
+            relay_bind_test_fill_timeout_max_ms = 10;
             rig_t rig;
             moqr_result_t rc = relay_bind_test_rig_create(&rig, &a);
             relay_bind_test_bind_cfg_size = 0;
             relay_bind_test_bind_cfg_exact = false;
+            relay_bind_test_fill_timeout_default_ms = 0;
+            relay_bind_test_fill_timeout_max_ms = 0;
             if (rc != MOQR_OK) {
                 printf("FAIL: draft22_fill_timeout_old_cfg rig create\n");
                 failures++;
@@ -1243,11 +1246,25 @@ draft22_fill_timeout_capped(void)
     R_CHECK(&rig, sub != NULL);
     relay_bind_test_rig_pump(&rig, 4);
 
-    /* refused pairs leave the applied one in place */
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 20, 10) ==
-                      MOQR_ERR_INVAL);
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 0, UINT64_MAX) ==
-                      MOQR_ERR_INVAL);
+    /* A pair the binding refuses -- a default above the maximum, or a
+     * maximum too large for microseconds -- fails resolve and create. */
+    {
+        moqr_core_limits_t cl;
+        moqr_core_get_limits(rig.core, &cl);
+        moqr_bind_cfg_t bc;
+        moqr_bind_cfg_init(&bc, &a.vt);
+        bc.core = rig.core;
+        for (int pair = 0; pair < 2; pair++) {
+            bc.fill_timeout_default_ms = pair == 0 ? 20 : 0;
+            bc.fill_timeout_max_ms = pair == 0 ? 10 : UINT64_MAX;
+            moqr_bind_limits_t bl;
+            R_CHECK(&rig, moqr_bind_cfg_resolve(&bc, &cl, &bl) ==
+                              MOQR_ERR_INVAL);
+            moqr_bind_t *refused = NULL;
+            R_CHECK(&rig, moqr_bind_create(&bc, &refused) == MOQR_ERR_INVAL);
+            R_CHECK(&rig, refused == NULL);
+        }
+    }
 
     moq_subscription_t h;
     R_CHECK(&rig, relay_bind_test_d22_subscribe_fill(&rig, sub, &t, true, 1000000, &h) ==
@@ -1342,10 +1359,14 @@ draft22_fill_absent_timeout_default(void)
     return f + rig.failures;
 }
 
-/* The fill wait pair is validated by its setter: a default above the
- * maximum is refused, whether set explicitly or left at its named default,
- * as is a maximum too large to express in microseconds or a NULL binding. A
- * binding no one set it on is created with the named pair. */
+/* The fill wait pair is validated with the rest of the binding config: a
+ * default above the maximum is refused, whether set explicitly or left at its
+ * named default, as is a maximum too large to express in microseconds -- by
+ * resolve, the capacity describe and create alike. An equal pair, an explicit
+ * default under the named maximum, and the named pair (both 0, what a config
+ * that never sets them carries) are accepted, and so is a config whose
+ * struct_size covers only the default: the pair is read as a block, so a
+ * default above the named maximum is not read. */
 static int
 bind_fill_wait_cfg(void)
 {
@@ -1356,19 +1377,44 @@ bind_fill_wait_cfg(void)
         printf("FAIL: bind_fill_wait_cfg rig create\n");
         return 1;
     }
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(NULL, 0, 0) == MOQR_ERR_INVAL);
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 20, 10) ==
-                      MOQR_ERR_INVAL);
-    /* the named default, 1000 ms, above an explicit 500 ms maximum */
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 0, 500) ==
-                      MOQR_ERR_INVAL);
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 1, UINT64_MAX) ==
-                      MOQR_ERR_INVAL);
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 500, 500) == MOQR_OK);
-    /* an explicit default under the named maximum */
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 500, 0) == MOQR_OK);
-    /* back to the named pair */
-    R_CHECK(&rig, moqr_bind_set_fill_timeouts(rig.bind, 0, 0) == MOQR_OK);
+    moqr_core_limits_t cl;
+    moqr_core_get_limits(rig.core, &cl);
+    static const struct {
+        uint64_t default_ms, max_ms;
+        bool     ok;
+        bool     half;   /* struct_size ends before fill_timeout_max_ms */
+    } rows[] = {
+        { 20, 10, false, false },
+        { 0, 500, false, false },   /* the named 1000 ms above an explicit 500 */
+        { 1, UINT64_MAX, false, false },
+        { 500, 500, true, false },
+        { 500, 0, true, false },
+        { 0, 0, true, false },
+        { 2u * MOQR_BIND_DEF_FILL_TIMEOUT_MAX_MS, 0, true, true },
+    };
+    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
+        moqr_bind_cfg_t bc;
+        moqr_bind_cfg_init(&bc, &a.vt);
+        bc.core = rig.core;
+        bc.fill_timeout_default_ms = rows[r].default_ms;
+        bc.fill_timeout_max_ms = rows[r].max_ms;
+        if (rows[r].half) {
+            bc.struct_size =
+                (uint32_t)offsetof(moqr_bind_cfg_t, fill_timeout_max_ms);
+        }
+        moqr_bind_limits_t bl;
+        R_CHECK(&rig, (moqr_bind_cfg_resolve(&bc, &cl, &bl) == MOQR_OK) ==
+                          rows[r].ok);
+        moqr_bind_capacity_t cap;
+        R_CHECK(&rig, (moqr_bind_capacity_describe(&bc, &cl, &cap,
+                                                   sizeof(cap)) == MOQ_OK) ==
+                          rows[r].ok);
+        moqr_bind_t *b = NULL;
+        moqr_result_t crc = moqr_bind_create(&bc, &b);
+        R_CHECK(&rig, crc == (rows[r].ok ? MOQR_OK : MOQR_ERR_INVAL));
+        R_CHECK(&rig, (b != NULL) == rows[r].ok);
+        moqr_bind_destroy(b);
+    }
 
     int f = rig.failures;
     relay_bind_test_rig_destroy(&rig);
