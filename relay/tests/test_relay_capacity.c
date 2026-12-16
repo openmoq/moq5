@@ -110,7 +110,7 @@ tiny_cfg(moqr_core_relay_cfg_t *cfg, ca_t *a)
     cfg->log_budget.max_bytes = 64;
     cfg->log_max_subgroups = 1;
     cfg->log_max_cursors = 1;
-    cfg->fetch_pin_bytes = 64;   /* floors to the log budget anyway */
+    cfg->fetch_pin_bytes = 64;   /* the smallest: the per-track log budget */
     cfg->linger_us = 1000;
 }
 
@@ -381,9 +381,6 @@ cap_core_poisoned_prefix(void)
     MOQ_TEST_CHECK(moqr_core_create(&poisoned, &c) == MOQR_OK);
     moqr_core_limits_t live;
     moqr_core_get_limits(c, &live);
-    /* fetch_pin is floored to the log budget at create; the pure resolver
-     * reports the pre-floor value by contract. Compare the rest exactly. */
-    live.fetch_pin_bytes = lp.fetch_pin_bytes;
     MOQ_TEST_CHECK(memcmp(&live, &lp, sizeof(live)) == 0);
     moqr_core_destroy(c);
     MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
@@ -412,6 +409,9 @@ cap_core_offer_matrix_representable(void)
         cfg.max_tracks = UINT32_MAX;
         cfg.max_ns_subs = UINT32_MAX;
     }
+    /* The ring then takes its floor, max_ns_subs, so the matrix is what
+     * refuses the config. */
+    cfg.max_intents = 0;
     moqr_core_t *core = NULL;
     moqr_core_capacity_t cap;
     MOQ_TEST_CHECK_EQ_INT((int)moqr_core_capacity_describe(&cfg, &cap, sizeof(cap)), (int)MOQ_ERR_INVAL);
@@ -572,6 +572,182 @@ cap_core_log_max_chunk_nodes_knob(void)
     return failures;
 }
 
+/* The core refuses an explicit limit below what it needs, and never raises
+ * it: an intent ring below the largest atomic reservation (here
+ * max_subs + 1), a source pool below one record per track, and a fetch pin
+ * budget below one retained record (the per-track log payload budget, here
+ * 64). Resolve, describe and create refuse alike, with nothing allocated.
+ * The floor itself is accepted and kept as given, and the resolver reports
+ * what the live core holds. */
+static int
+cap_core_floor_refused(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    enum { INTENTS, SOURCES, PIN, ROWS };
+    for (int row = 0; row < ROWS; row++) {
+        for (int at_floor = 0; at_floor < 2; at_floor++) {
+            moqr_core_relay_cfg_t cfg;
+            tiny_cfg(&cfg, &a);
+            cfg.max_tracks = 4;
+            cfg.max_subs = 6;
+            cfg.max_intents = 0;
+            uint64_t floor = 0;
+            if (row == INTENTS) {
+                floor = 7;
+                cfg.max_intents = (uint32_t)floor - (at_floor ? 0u : 1u);
+            } else if (row == SOURCES) {
+                floor = 4;
+                cfg.max_sources = (uint32_t)floor - (at_floor ? 0u : 1u);
+            } else {
+                floor = 64;
+                cfg.fetch_pin_bytes = (uint32_t)floor - (at_floor ? 0u : 1u);
+            }
+            moqr_core_limits_t lim;
+            moqr_core_capacity_t cap;
+            moqr_core_t *c = NULL;
+            const long allocs = a.allocs;
+            MOQ_TEST_CHECK_EQ_INT((int)moqr_core_limits_resolve(&cfg, &lim),
+                                  at_floor ? MOQR_OK : MOQR_ERR_INVAL);
+            MOQ_TEST_CHECK_EQ_INT(
+                (int)moqr_core_capacity_describe(&cfg, &cap, sizeof(cap)),
+                at_floor ? MOQ_OK : MOQ_ERR_INVAL);
+            MOQ_TEST_CHECK_EQ_INT((int)moqr_core_create(&cfg, &c),
+                                  at_floor ? MOQR_OK : MOQR_ERR_INVAL);
+            if (!at_floor) {
+                MOQ_TEST_CHECK(c == NULL);
+                MOQ_TEST_CHECK_EQ_U64((uint64_t)a.allocs, (uint64_t)allocs);
+                continue;
+            }
+            if (c == NULL) {
+                continue;
+            }
+            moqr_core_limits_t live;
+            moqr_core_get_limits(c, &live);
+            uint64_t got = row == INTENTS   ? live.max_intents
+                           : row == SOURCES ? live.max_sources
+                                            : live.fetch_pin_bytes;
+            MOQ_TEST_CHECK_EQ_U64(got, floor);
+            MOQ_TEST_CHECK(memcmp(&live, &lim, sizeof(live)) == 0);
+            moqr_core_destroy(c);
+            MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+        }
+    }
+    MOQ_TEST_PASS("cap_core_floor_refused");
+    return failures;
+}
+
+/* An unset limit takes its default, raised to what the core needs: the
+ * intent ring to the largest atomic reservation, the source pool to four
+ * records per track, and the fetch pin budget to one retained record, at
+ * its full width. A derived ring the 32-bit count cannot hold is refused. */
+static int
+cap_core_defaults_cover_floor(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_core_relay_cfg_t cfg;
+    moqr_core_limits_t lim;
+    tiny_cfg(&cfg, &a);
+    cfg.max_tracks = 4;
+    cfg.max_intents = 0;
+    cfg.fetch_pin_bytes = 0;
+    MOQ_TEST_CHECK(moqr_core_limits_resolve(&cfg, &lim) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(lim.max_intents, 64);
+    MOQ_TEST_CHECK_EQ_U64(lim.max_sources, 16);
+    MOQ_TEST_CHECK_EQ_U64(lim.fetch_pin_bytes, 8u * 1024u * 1024u);
+
+    cfg.max_subs = 100;
+    cfg.log_budget.max_bytes = 5ull << 30;
+    MOQ_TEST_CHECK(moqr_core_limits_resolve(&cfg, &lim) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(lim.max_intents, 101);
+    MOQ_TEST_CHECK_EQ_U64(lim.fetch_pin_bytes, 5ull << 30);
+    moqr_core_t *c = NULL;
+    MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
+    if (c != NULL) {
+        moqr_core_limits_t live;
+        moqr_core_get_limits(c, &live);
+        MOQ_TEST_CHECK_EQ_U64(live.fetch_pin_bytes, 5ull << 30);
+        MOQ_TEST_CHECK(memcmp(&live, &lim, sizeof(live)) == 0);
+        moqr_core_destroy(c);
+    }
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+
+    tiny_cfg(&cfg, &a);
+    cfg.max_intents = 0;
+    cfg.max_subs = UINT32_MAX;
+    const long allocs = a.allocs;
+    MOQ_TEST_CHECK_EQ_INT((int)moqr_core_limits_resolve(&cfg, &lim),
+                          MOQR_ERR_INVAL);
+    c = NULL;
+    MOQ_TEST_CHECK_EQ_INT((int)moqr_core_create(&cfg, &c), MOQR_ERR_INVAL);
+    MOQ_TEST_CHECK(c == NULL);
+    MOQ_TEST_CHECK_EQ_U64((uint64_t)a.allocs, (uint64_t)allocs);
+    MOQ_TEST_PASS("cap_core_defaults_cover_floor");
+    return failures;
+}
+
+/* A cluster core's largest atomic reservation is
+ * max_subs + 2 x max_tracks + max_ns_subs (here 6 + 8 + 2 = 16): an explicit
+ * intent ring below it is refused by the cluster describe and create, with
+ * nothing allocated, though a core outside a cluster takes it; the floor is
+ * kept as given, and an unset ring takes the larger of its default and the
+ * floor. */
+static int
+cap_core_cluster_intent_floor(void)
+{
+    int failures = 0;
+    ca_t a;
+    ca_init(&a);
+    moqr_cluster_cfg_t cl;
+    moqr_cluster_cfg_init(&cl);
+    cl.enabled = true;
+    cl.local_hop_id = 1;
+    const uint32_t rows[][3] = {
+        /* max_tracks, max_intents, expected live ring (0 = refused) */
+        {4, 15, 0},
+        {4, 16, 16},
+        {4, 0, 64},
+        {40, 0, 88},
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        moqr_core_relay_cfg_t cfg;
+        tiny_cfg(&cfg, &a);
+        cfg.max_subs = 6;
+        cfg.max_ns_subs = 2;
+        cfg.max_tracks = rows[i][0];
+        cfg.max_intents = rows[i][1];
+        const bool ok = rows[i][2] != 0;
+        moqr_core_limits_t lim;
+        MOQ_TEST_CHECK(moqr_core_limits_resolve(&cfg, &lim) == MOQR_OK);
+        moqr_core_capacity_t cap;
+        moqr_core_t *c = NULL;
+        const long allocs = a.allocs;
+        MOQ_TEST_CHECK_EQ_INT(
+            (int)moqr_core_cluster_capacity_describe(&cfg, &cl, &cap,
+                                                     sizeof(cap)),
+            ok ? MOQ_OK : MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)moqr_core_create_cluster(&cfg, &cl, &c),
+                              ok ? MOQ_OK : MOQ_ERR_INVAL);
+        if (!ok) {
+            MOQ_TEST_CHECK(c == NULL);
+            MOQ_TEST_CHECK_EQ_U64((uint64_t)a.allocs, (uint64_t)allocs);
+            continue;
+        }
+        if (c != NULL) {
+            moqr_core_limits_t live;
+            moqr_core_get_limits(c, &live);
+            MOQ_TEST_CHECK_EQ_U64(live.max_intents, rows[i][2]);
+            moqr_core_destroy(c);
+        }
+        MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    }
+    MOQ_TEST_PASS("cap_core_cluster_intent_floor");
+    return failures;
+}
+
 int
 main(void)
 {
@@ -582,6 +758,9 @@ main(void)
     failures += cap_core_poisoned_prefix();
     failures += cap_core_log_max_chunk_nodes_knob();
     failures += cap_core_offer_matrix_representable();
+    failures += cap_core_floor_refused();
+    failures += cap_core_defaults_cover_floor();
+    failures += cap_core_cluster_intent_floor();
     if (failures == 0) {
         printf("ALL PASS\n");
     }

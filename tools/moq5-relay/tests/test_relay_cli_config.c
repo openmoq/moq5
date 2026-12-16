@@ -2585,6 +2585,21 @@ main(void)
               "{\"max_bytes\":2199023255552}}}",
               &cfg, err, sizeof(err)) == MOQR_ERR_INVAL);
 
+    /* An intent ring below what the other budgets need is refused at parse,
+     * naming the key and the value it takes when unset; the floor itself
+     * (max_subs + 1 here) is accepted. */
+    MOQ_TEST_CHECK_EQ_INT(
+        (int)parse("{\"listener\":{\"port\":1},"
+                   "\"budgets\":{\"max_subs\":256,\"max_intents\":256}}",
+                   &cfg, err, sizeof(err)),
+        MOQR_ERR_INVAL);
+    MOQ_TEST_CHECK(strstr(err, "budgets.max_intents") != NULL);
+    MOQ_TEST_CHECK(strstr(err, "257") != NULL);
+    MOQ_TEST_CHECK(parse("{\"listener\":{\"port\":1},"
+                         "\"budgets\":{\"max_subs\":256,\"max_intents\":257}}",
+                         &cfg, err, sizeof(err)) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(cfg.core.max_intents, 257);
+
     /* Unknown keys fail loudly. */
     MOQ_TEST_CHECK(parse("{\"listener\":{\"port\":1},\"typo\":1}", &cfg,
                          err, sizeof(err)) == MOQR_ERR_INVAL);

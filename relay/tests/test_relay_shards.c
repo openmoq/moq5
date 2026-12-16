@@ -1550,6 +1550,54 @@ test_shards_cfg_templates(void)
     return failures;
 }
 
+/* Every allocation create makes, failed in turn: create reports
+ * MOQR_ERR_NOMEM -- the allocator's refusal, passed up from whichever part
+ * met it -- leaves *out NULL and nothing allocated, and with no failure
+ * injected it succeeds. One shard, two with remote demand, and two with
+ * cluster mode. */
+static int
+test_shards_create_oom(void)
+{
+    int failures = 0;
+    for (int shape = 0; shape < 3; shape++) {
+        long points = 0;
+        bool created = false;
+        for (long fail = 1; fail <= 100000 && !created; fail++) {
+            ca_t a;
+            ca_init(&a);
+            moqr_shards_cfg_t cfg;
+            moqr_core_relay_cfg_t cfg_core;
+            shards_cfg(&cfg, &cfg_core, &a, shape == 0 ? 1 : 2, 0);
+            cfg.admit_remote_demand = shape != 0;
+            cfg.cluster_enabled = shape == 2;
+            a.fail_at = fail;
+            moqr_shards_t *s = NULL;
+            moqr_result_t rc = moqr_shards_create(&cfg, &s);
+            const bool hit = a.fail_at == 0;
+            a.fail_at = 0;
+            if (!hit) {
+                MOQ_TEST_CHECK_EQ_INT(rc, MOQR_OK);
+                created = rc == MOQR_OK;
+            } else {
+                MOQ_TEST_CHECK_EQ_INT(rc, MOQR_ERR_NOMEM);
+                MOQ_TEST_CHECK(s == NULL);
+                points++;
+            }
+            moqr_shards_destroy(s);
+            MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+            if (failures != 0) {
+                break;
+            }
+        }
+        MOQ_TEST_CHECK(created);
+        MOQ_TEST_CHECK(points > 0);
+        printf("ORACLE shards_create_oom shape=%d points=%ld\n", shape,
+               points);
+    }
+    MOQ_TEST_PASS("shards_create_oom");
+    return failures;
+}
+
 /* A hook that denies everything and counts its calls. */
 static unsigned tmpl_auth_calls;
 static void
@@ -2037,7 +2085,7 @@ wb_setup(ca_t *a, moqr_sub_t *sa, moqr_sub_t *sb, moqr_sub_t *sc)
     moqr_shards_cfg_t cfg;
     moqr_core_relay_cfg_t cfg_core;
     shards_cfg(&cfg, &cfg_core, a, 3, 0);
-    cfg_core.max_intents = 3;
+    cfg_core.max_intents = 4;   /* the floor: max_ns_nodes == max_subs + 1 */
     cfg_core.max_ns_nodes = 4;
     cfg_core.max_ns_subs = 3;
     cfg_core.max_subs = 3;
@@ -5586,7 +5634,7 @@ test_shards_chunk_done_behind_trigger(void)
     shards_cfg(&cfg, &cfg_core, &a, 2, 0);
     cfg.admit_remote_demand = true;
     cfg_core.log_max_objects_per_group = 2;
-    cfg_core.max_intents = 4;
+    cfg_core.max_intents = 5;   /* the floor: max_subs + 1 */
     cfg_core.max_ns_nodes = 4;
     cfg_core.max_ns_subs = 4;
     cfg_core.max_subs = 4;
@@ -8212,6 +8260,7 @@ main(void)
     failures += test_shards_prefix_safe();
     failures += test_shards_cfg_templates();
     failures += test_shards_template_blocks();
+    failures += test_shards_create_oom();
     failures += test_shards_cfg_old_caller();
     failures += test_shards_cfg_fill_timeouts();
     failures += test_shards_k3_isolation();

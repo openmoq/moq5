@@ -39,7 +39,7 @@
  *   },
  *   "budgets": {                        // all optional; 0 = library default
  *     "max_tracks": 64, "max_subs": 256, "max_bindings": 64,
- *     "max_ns_nodes": 256, "max_ns_subs": 64, "max_intents": 64,
+ *     "max_ns_nodes": 256, "max_ns_subs": 64, "max_intents": 257,
  *     "name_intern_bytes": 65536,
  *     "log": { "max_groups": 8, "max_bytes": 8388608, "max_age_us": 0 },
  *     "log_max_subgroups": 16, "log_max_objects": 4096,

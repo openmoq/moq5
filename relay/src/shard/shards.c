@@ -1067,11 +1067,15 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
         memset(s->arb, 0, nring);
     }
 
+    /* Each shard's parts are created in turn; the first failure unwinds
+     * everything and is reported as that part reported it. */
     for (uint16_t i = 0; i < (uint16_t)k; i++) {
         r_shard_t *sh = &s->shards[i];
-        if (moqr_trace_create(&s->alloc, trace_ring, &sh->trace) != MOQR_OK) {
+        moqr_result_t prc =
+            moqr_trace_create(&s->alloc, trace_ring, &sh->trace);
+        if (prc != MOQR_OK) {
             moqr_shards_destroy(s);
-            return MOQR_ERR_NOMEM;
+            return prc;
         }
         moqr_core_relay_cfg_t ccfg = core_tmpl;
         ccfg.trace = sh->trace;
@@ -1096,15 +1100,14 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
             bcfg.router_ctx = sh->mgr;
             bcfg.router_cookie_base = MOQR_SHARD_COOKIE_BASE;
         }
-        if (moqr_bind_create(&bcfg, &sh->bind) != MOQR_OK) {
-            moqr_shards_destroy(s);
-            return MOQR_ERR_NOMEM;
+        prc = moqr_bind_create(&bcfg, &sh->bind);
+        if (prc == MOQR_OK && sh->mgr != NULL) {
+            prc = moqr_bind_meta_set_observer(sh->bind,
+                                              shards_metadata_changed, sh->mgr);
         }
-        if (sh->mgr != NULL &&
-            moqr_bind_meta_set_observer(sh->bind, shards_metadata_changed,
-                                        sh->mgr) != MOQR_OK) {
+        if (prc != MOQR_OK) {
             moqr_shards_destroy(s);
-            return MOQR_ERR_INVAL;
+            return prc;
         }
         if (sh->mgr != NULL && s->fill_cap > 0) {
             /* Fills over a range that precedes this shard's feed of a
@@ -1117,14 +1120,14 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
             fsrc.commit = shards_fill_commit;
             fsrc.close = shards_fill_close;
             fsrc.next_deadline_us = shards_fill_next_deadline;
-            if (moqr_bind_set_fill_source(sh->bind, &fsrc) != MOQR_OK) {
-                moqr_shards_destroy(s);
-                return MOQR_ERR_NOMEM;
+            prc = moqr_bind_set_fill_source(sh->bind, &fsrc);
+            if (prc == MOQR_OK) {
+                prc = moqr_bind_retrieve_source_set(sh->bind,
+                                                    shards_fill_retrieve_peek);
             }
-            if (moqr_bind_retrieve_source_set(sh->bind,
-                    shards_fill_retrieve_peek) != MOQR_OK) {
+            if (prc != MOQR_OK) {
                 moqr_shards_destroy(s);
-                return MOQR_ERR_INVAL;
+                return prc;
             }
             /* A standalone FETCH for a track another shard owns is answered
              * by that shard through the same retrieval answers. */
@@ -1133,14 +1136,16 @@ moqr_shards_create(const moqr_shards_cfg_t *cfg, moqr_shards_t **out)
                 .peek = shards_fill_retrieve_peek, .commit = shards_fill_commit,
                 .close = shards_fill_close,
             };
-            if (moqr_bind_retrieve_standalone_set(sh->bind, &sops) != MOQR_OK) {
+            prc = moqr_bind_retrieve_standalone_set(sh->bind, &sops);
+            if (prc != MOQR_OK) {
                 moqr_shards_destroy(s);
-                return MOQR_ERR_INVAL;
+                return prc;
             }
         }
-        if (sh->mgr != NULL && mgr_open_bindings(sh->mgr) != MOQR_OK) {
+        prc = sh->mgr != NULL ? mgr_open_bindings(sh->mgr) : MOQR_OK;
+        if (prc != MOQR_OK) {
             moqr_shards_destroy(s);
-            return MOQR_ERR_NOMEM;
+            return prc;
         }
     }
 

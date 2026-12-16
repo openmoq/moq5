@@ -560,26 +560,35 @@ test_pin_budget(void)
     return failures;
 }
 
-/* -- T14: no-infinite-wait — a tiny configured budget is FLOORED so a lone
- *         object still fits and the fetch completes (never hangs). --------- */
+/* -- T14: no-infinite-wait — the pin budget holds one retained record: a
+ *         budget below the per-track max_bytes is refused, and at it a lone
+ *         object fits and the fetch completes (never hangs). ------------- */
 static int
 test_pin_floor(void)
 {
     int failures = 0;
     ca_t a;
     ca_init(&a);
-    /* Configured budget 1 byte, floored up to the per-track max_bytes (64), so
-     * the 64-byte object fits an idle budget and the fetch completes. */
-    moqr_core_t *c = mkcore(&a, 64, 1, 0);
-    MOQ_TEST_CHECK(c != NULL);
-    /* The capacity ceiling reflects the floor, not the tiny configured value. */
+    /* One byte below the per-track max_bytes (64): describe and create
+     * refuse it, and nothing is allocated. */
     moqr_core_relay_cfg_t cfg;
     moqr_core_relay_cfg_init_sized(&cfg, sizeof(cfg), &a.vt);
     cfg.log_budget.max_bytes = 64;
-    cfg.fetch_pin_bytes = 1;
+    cfg.fetch_pin_bytes = 63;
     moqr_core_capacity_t cap;
-    moqr_core_capacity_describe(&cfg, &cap, sizeof(cap));
-    MOQ_TEST_CHECK(cap.payload_bytes >= 64);   /* floored, not 1 */
+    MOQ_TEST_CHECK_EQ_INT(
+        (int)moqr_core_capacity_describe(&cfg, &cap, sizeof(cap)),
+        MOQ_ERR_INVAL);
+    MOQ_TEST_CHECK(mkcore(&a, 64, 63, 0) == NULL);
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    /* At the per-track max_bytes the 64-byte object fits an idle budget, and
+     * the capacity ceiling counts the budget as given. */
+    moqr_core_t *c = mkcore(&a, 64, 64, 0);
+    MOQ_TEST_CHECK(c != NULL);
+    cfg.fetch_pin_bytes = 64;
+    MOQ_TEST_CHECK(moqr_core_capacity_describe(&cfg, &cap, sizeof(cap)) ==
+                   MOQ_OK);
+    MOQ_TEST_CHECK(cap.payload_bytes >= 64);
 
     moqr_binding_t pub, sub;
     MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &pub) == MOQR_OK);
@@ -595,7 +604,7 @@ test_pin_floor(void)
     moqr_fetch_plan_t p;
     MOQ_TEST_CHECK(moqr_core_fetch_open(c, sub, &r, FNOW, &fh, &p) == MOQR_OK);
     /* A bounded pump: the object is delivered within one peek (no infinite
-     * WOULD_BLOCK), because the budget was floored to fit it. */
+     * WOULD_BLOCK), because the budget holds one retained record. */
     moqr_fetch_item_t it;
     MOQ_TEST_CHECK(moqr_core_fetch_peek(c, fh, FNOW, &it) == MOQR_OK);
     MOQ_TEST_CHECK(it.kind == MOQR_FETCH_ITEM_OBJECT);

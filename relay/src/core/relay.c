@@ -265,20 +265,54 @@ static moqr_result_t core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     const moqr_cluster_cfg_t *cluster, moqr_core_t **out);
 
 
-/* The limits a core reserves: moqr_core_limits_resolve, except that a
- * cluster core keeps one source per track (its one cost-based route), so an
- * unset max_sources gives it one record per track. Shared by create and the
- * capacity description, so the two never disagree. */
+void
+r_core_log_cfg(const moqr_core_relay_cfg_t *cfg, moqr_log_cfg_t *lc)
+{
+    moqr_log_cfg_init_sized(lc, sizeof(*lc), NULL);
+    if (RELAY_CFG_HAS(cfg, log_budget)) {
+        lc->budget = cfg->log_budget;
+    }
+    lc->max_subgroups_per_group =
+        RELAY_CFG_HAS(cfg, log_max_subgroups) ? cfg->log_max_subgroups : 0;
+    lc->max_objects_per_group = RELAY_CFG_HAS(cfg, log_max_objects_per_group)
+                                    ? cfg->log_max_objects_per_group
+                                    : 0;
+    lc->max_cursors =
+        RELAY_CFG_HAS(cfg, log_max_cursors) ? cfg->log_max_cursors : 0;
+    lc->max_chunk_nodes =
+        RELAY_CFG_HAS(cfg, log_max_chunk_nodes) ? cfg->log_max_chunk_nodes : 0;
+}
+
+
+/* The limits a core reserves: moqr_core_limits_resolve, and for a cluster
+ * core further. It keeps one source per track (its one cost-based route), so
+ * an unset max_sources gives it one record per track; and a route change
+ * reserves up to max_subs + 2 x max_tracks + max_ns_subs intents at once, so
+ * its intent ring must hold that: an explicit ring below it is refused, and
+ * the default rises to it. Shared by create and the capacity description, so
+ * the two never disagree. */
 static moqr_result_t
 core_limits(const moqr_core_relay_cfg_t *cfg, bool cluster,
             moqr_core_limits_t *out)
 {
     moqr_result_t rc = moqr_core_limits_resolve(cfg, out);
-    if (rc == MOQR_OK && cluster &&
-        (!RELAY_CFG_HAS(cfg, max_sources) || cfg->max_sources == 0)) {
+    if (rc != MOQR_OK || !cluster) {
+        return rc;
+    }
+    if (!RELAY_CFG_HAS(cfg, max_sources) || cfg->max_sources == 0) {
         out->max_sources = out->max_tracks;
     }
-    return rc;
+    uint64_t atomic = (uint64_t)out->max_subs +
+                      2u * (uint64_t)out->max_tracks + out->max_ns_subs;
+    if (atomic > out->max_intents) {
+        if (atomic > UINT32_MAX ||
+            (RELAY_CFG_HAS(cfg, max_intents) && cfg->max_intents != 0)) {
+            memset(out, 0, sizeof(*out));
+            return MOQR_ERR_INVAL;
+        }
+        out->max_intents = (uint32_t)atomic;
+    }
+    return MOQR_OK;
 }
 
 
@@ -367,16 +401,20 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
         return MOQR_ERR_INVAL;
     }
 
+    /* Single-source resolution: create consumes the SAME pure resolver the
+     * capacity describes use, so create and describe can never disagree. A
+     * config it refuses is refused here, before anything is allocated. */
+    moqr_core_limits_t lim;
+    if (core_limits(cfg, cluster_resolved.enabled, &lim) != MOQR_OK) {
+        return MOQR_ERR_INVAL;
+    }
+
     /* The track-discovery offer matrix multiplies two limits; one whose
      * element or byte count size_t cannot represent is refused before
      * anything is allocated (on 32-bit targets ordinary limits reach it). */
-    {
-        moqr_core_limits_t lim0;
-        (void)moqr_core_limits_resolve(cfg, &lim0);
-        uint64_t offers = (uint64_t)lim0.max_ns_subs * lim0.max_tracks;
-        if (offers > SIZE_MAX / sizeof(r_offer_t)) {
-            return MOQR_ERR_INVAL;
-        }
+    if ((uint64_t)lim.max_ns_subs * lim.max_tracks >
+        SIZE_MAX / sizeof(r_offer_t)) {
+        return MOQR_ERR_INVAL;
     }
 
     moqr_core_t *c = a->alloc(sizeof(*c), a->ctx);
@@ -391,16 +429,12 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     c->shard_tag = (uint16_t)(si + 1u);
     /* node/shard epochs stay 0 until a control input sets them (memset above). */
 
-    /* Single-source resolution: create consumes the SAME pure resolver the
-     * capacity describes use, so create and describe can never disagree. */
-    moqr_core_limits_t lim;
-    (void)core_limits(cfg, cluster_resolved.enabled, &lim);
     c->max_bindings = lim.max_bindings;
     c->max_tracks = lim.max_tracks;
     c->max_subs = lim.max_subs;
     c->max_ns_nodes = lim.max_ns_nodes;
     c->max_ns_subs = lim.max_ns_subs;
-    c->max_intents = lim.max_intents;   /* atomicity clamp already folded */
+    c->max_intents = lim.max_intents;
     c->intern_budget = lim.name_intern_bytes;
     c->max_parked = lim.max_parked;
     c->parked_bytes_cap = lim.parked_bytes;
@@ -413,14 +447,6 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     c->cluster_hop_id = cluster_resolved.local_hop_id;
     c->max_cluster_routes = cluster_resolved.max_routes;
     c->max_cluster_hops = cluster_resolved.max_hops;
-    if (c->cluster_enabled) {
-        uint64_t atomic = (uint64_t)c->max_subs + 2u * (uint64_t)c->max_tracks + c->max_ns_subs;
-        if (atomic > UINT32_MAX) { moqr_core_destroy(c); return MOQR_ERR_INVAL; }
-        if (c->max_intents < atomic) c->max_intents = (uint32_t)atomic;
-    }
-    /* The intent-ring atomicity clamp is folded into
-     * moqr_core_limits_resolve (single source with the capacity describes);
-     * lim.max_intents above already carries it. */
     if (RELAY_CFG_HAS(cfg, log_budget)) {
         c->log_budget = cfg->log_budget;
     }
@@ -459,30 +485,6 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     if (RELAY_CFG_HAS(cfg, authorize_ctx)) {
         c->authorize = cfg->authorize;
         c->authorize_ctx = cfg->authorize_ctx;
-    }
-
-    /* Floor the fetch pin budget to the effective per-track log payload budget
-     * (the largest a single retained record can be, log.c rejects bigger), so a
-     * lone object always fits an idle budget: forward progress is guaranteed and
-     * a fetch can never wait forever on the pin budget. */
-    {
-        moqr_log_cfg_t lc;
-        moqr_log_cfg_init_sized(&lc, sizeof(lc), &c->alloc);
-        lc.budget = c->log_budget;
-        lc.max_subgroups_per_group = c->log_max_subgroups;
-        lc.max_objects_per_group = c->log_max_objects;
-        lc.max_cursors = c->log_max_cursors;
-        lc.max_chunk_nodes = c->log_max_chunk_nodes;
-        moqr_log_capacity_t logc;
-        if (moqr_log_capacity_describe(&lc, &logc) != MOQR_OK) {
-            /* Create/describe parity: a config whose per-track log model
-             * wraps is refused HERE too — never a zero floor. */
-            moqr_core_destroy(c);
-            return MOQR_ERR_INVAL;
-        }
-        if (c->fetch_pin_cap < logc.payload_bytes) {
-            c->fetch_pin_cap = logc.payload_bytes;
-        }
     }
 
     /* Each pool is zeroed the moment it exists: a partial-failure destroy
@@ -1144,8 +1146,7 @@ core_cluster_capacity(const moqr_core_relay_cfg_t *cfg,
     if (moqr_cluster_cfg_resolve(cluster, &cluster_resolved, sizeof(cluster_resolved)) != MOQ_OK)
         return MOQR_ERR_INVAL;
     /* The SAME pure resolution create() consumes — defaults, the
-     * cancels/bindings coupling, and the intent-ring atomicity clamp all
-     * come from one place. */
+     * cancels/bindings coupling, and the floors all come from one place. */
     moqr_core_limits_t lim;
     if (core_limits(cfg, cluster_resolved.enabled, &lim) != MOQR_OK) {
         return MOQR_ERR_INVAL;
@@ -1160,11 +1161,6 @@ core_cluster_capacity(const moqr_core_relay_cfg_t *cfg,
     uint64_t nodes = lim.max_ns_nodes;
     uint64_t ns_subs = lim.max_ns_subs;
     uint64_t intents = lim.max_intents;
-    if (cluster_resolved.enabled) {
-        uint64_t atomic = subs + 2u * tracks + ns_subs;
-        if (atomic > UINT32_MAX) return MOQR_ERR_INVAL;
-        if (intents < atomic) intents = atomic;
-    }
     uint64_t intern = lim.name_intern_bytes;
     uint64_t parked = lim.max_parked;
     uint64_t parked_bytes = lim.parked_bytes;
@@ -1208,19 +1204,7 @@ core_cluster_capacity(const moqr_core_relay_cfg_t *cfg,
     /* Per-sub scheduling positions at full occupancy: max_groups bounded
      * entries, including presence, positions, emitted counts and seal acks. */
     moqr_log_cfg_t lc;
-    moqr_log_cfg_init_sized(&lc, sizeof(lc), cfg->alloc);
-    if (RELAY_CFG_HAS(cfg, log_budget)) {
-        lc.budget = cfg->log_budget;
-    }
-    lc.max_subgroups_per_group =
-        RELAY_CFG_HAS(cfg, log_max_subgroups) ? cfg->log_max_subgroups : 0;
-    lc.max_objects_per_group = RELAY_CFG_HAS(cfg, log_max_objects_per_group)
-                                   ? cfg->log_max_objects_per_group
-                                   : 0;
-    lc.max_cursors =
-        RELAY_CFG_HAS(cfg, log_max_cursors) ? cfg->log_max_cursors : 0;
-    lc.max_chunk_nodes =
-        RELAY_CFG_HAS(cfg, log_max_chunk_nodes) ? cfg->log_max_chunk_nodes : 0;
+    r_core_log_cfg(cfg, &lc);
     moqr_log_capacity_t logc;
     if (moqr_log_capacity_describe(&lc, &logc) != MOQR_OK) {
         return MOQR_ERR_INVAL;   /* the per-track log term wrapped */
@@ -1256,13 +1240,9 @@ core_cluster_capacity(const moqr_core_relay_cfg_t *cfg,
      * per-track log capacity path as live log creation. */
     s = moqr_cap_add(s, moqr_cap_mul(moqr_cap_mul(bindings, logc.max_chunk_nodes), sizeof(r_pin_chunk_t)));
 
-    /* The fetch pin budget is floored to the per-track payload budget (create
-     * applies the identical floor), and adds to the payload ceiling: a
-     * backpressured fetch can hold that many payload bytes pinned past eviction,
-     * on top of the logs' own retained payload. */
-    if (fetch_pin < logc.payload_bytes) {
-        fetch_pin = logc.payload_bytes;
-    }
+    /* The fetch pin budget (at least the per-track payload budget) adds to
+     * the payload ceiling: a backpressured fetch can hold that many payload
+     * bytes pinned past eviction, on top of the logs' own retained payload. */
     /* rcbuf header overhead: the per-log retained-content headers (payload +
      * properties per record, one per chunk node — logc.header_bytes) times
      * tracks, plus one independently allocated coalesced buffer per live

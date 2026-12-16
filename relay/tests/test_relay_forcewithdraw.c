@@ -740,7 +740,7 @@ test_fw_partial_progress_is_durable(void)
     cfg.max_tracks = 2;
     cfg.max_ns_nodes = 2;
     cfg.max_ns_subs = 1;
-    cfg.max_intents = 2;   /* clamped up to max_subs + 1 == 3 */
+    cfg.max_intents = 3;   /* the floor: max_subs + 1 == 3 */
     moqr_core_t *c = NULL;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
     moqr_binding_t pub, sub;
@@ -851,9 +851,8 @@ test_fw_first_unit_preflight(void)
     cfg.max_tracks = 2;
     cfg.max_ns_nodes = 2;
     cfg.max_ns_subs = 1;
-    cfg.max_intents = 2;   /* the atomicity clamp raises this to 3
-                            * (max_subs + 1: one track's terminals + its
-                            * upstream release) */
+    cfg.max_intents = 3;   /* the atomicity floor, max_subs + 1: one
+                            * track's terminals + its upstream release */
     moqr_core_t *c = NULL;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
     moqr_binding_t pub, sub;
@@ -880,9 +879,9 @@ test_fw_first_unit_preflight(void)
     /* leave "w"'s UPSTREAM_SUBSCRIBE in the ring */
 
     /* A namespace watcher on the loser prefix: its NS_FOUND occupies a
-     * second ring slot (beside the undrained UPSTREAM). Ring is clamped
-     * to 3; the first per-track unit (1 terminal + 1 release = 2) needs
-     * more than the 1 free slot, so nothing is mutated at all. */
+     * second ring slot (beside the undrained UPSTREAM). The ring holds 3,
+     * its floor; the first per-track unit (1 terminal + 1 release = 2)
+     * needs more than the 1 free slot, so nothing is mutated at all. */
     moq_bytes_t wpfx[1];
     wpfx[0] = B("loser");
     MOQ_TEST_CHECK(moqr_core_ns_subscribe(

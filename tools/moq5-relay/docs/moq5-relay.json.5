@@ -263,7 +263,12 @@ Namespace trie nodes per shard. Default 256.
 Namespace subscriptions per shard. Default 64.
 .TP
 .B max_intents
-Pending intent records per shard. Default 64.
+Pending intent records per shard.
+Must be at least
+.BR "max(2, max_subs + 1, max_ns_subs, max_ns_nodes)" .
+When omitted or 0, the relay selects the larger of 64 and that floor
+(257 with the default budgets).
+A nonzero value below the floor is refused at config load.
 .TP
 .B name_intern_bytes
 Bytes reserved for interned namespaces and track names. Default 65536.

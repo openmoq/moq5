@@ -274,17 +274,17 @@ small_caps_flow(void)
 }
 
 /* Shared fixture for the ring-pressure tests. With max_subs=2,
- * max_ns_subs=1, max_ns_nodes=2 the ring clamps to 2 (the largest single
- * atomic reservation). We build: a watcher on prefix {"n"}, a publisher of
+ * max_ns_subs=1, max_ns_nodes=2 the ring holds 3 intents, its floor
+ * (max_subs + 1). We build: a watcher on prefix {"n"}, a publisher of
  * {"n"} with two subscribers parked on {"n"}/"t" pending the relay's
  * upstream, and capture that upstream unaccepted. Two drivers exercise it:
  *   - teardown: close the publisher. binding_close is resumable — it rejects
  *     the parked subs and fans out NS_GONE across as many retries as the
- *     2-slot ring needs; every withdrawal must still land.
+ *     3-slot ring needs; every withdrawal must still land.
  *   - ring-full: accept the captured upstream. That fans out 2 ACCEPT_SUB
- *     (== ring size) atomically, so a later-slot connection's control
- *     request in the SAME pump meets a full ring and must drain+retry
- *     rather than drop.
+ *     atomically, so the answer to a later-slot connection's control
+ *     request in the SAME pump takes the ring's last slot; the request must
+ *     be answered rather than dropped.
  */
 typedef struct ring_arm {
     conn_t *watch;
@@ -310,9 +310,9 @@ ring_rig_create(rig_t *r, ca_t *a, uint32_t ns_nodes)
     cfg.max_subs = 2;
     cfg.max_ns_subs = 1;
     cfg.max_ns_nodes = ns_nodes;
-    cfg.max_intents = 1;   /* clamps up to the atomic-reservation min:
-                            * max_subs + 1 (a track's terminals + its
-                            * upstream release) == 3 here */
+    cfg.max_intents = 3;   /* the atomic-reservation floor: max_subs + 1
+                            * (a track's terminals + its upstream
+                            * release) == 3 here */
     cfg.log_budget.max_groups = 4;
     if (moqr_core_create(&cfg, &r->core) != MOQR_OK) {
         moqr_trace_destroy(r->trace);
@@ -327,7 +327,8 @@ ring_rig_create(rig_t *r, ca_t *a, uint32_t ns_nodes)
         moqr_trace_destroy(r->trace);
         return MOQR_ERR_NOMEM;
     }
-    /* Tight clamp: max(2, max_subs + 1, max_ns_subs, max_ns_nodes) = 3. */
+    /* The tightest ring: max(2, max_subs + 1, max_ns_subs, max_ns_nodes)
+     * = 3. */
     moqr_core_limits_t lim;
     moqr_core_get_limits(r->core, &lim);
     R_CHECK(r, lim.max_intents == 3);
@@ -384,7 +385,7 @@ ring_arm(rig_t *r, ring_arm_t *out)
     }
     /* Capture the relay's upstream SUBSCRIBE at the publisher WITHOUT
      * accepting (subs stay parked). The close test ignores it; the
-     * accept-fill tests resolve it to fan out 2 ACCEPT_SUB (== ring size). */
+     * accept-fill tests resolve it to fan out 2 ACCEPT_SUB into the ring. */
     out->up_valid = false;
     moq_event_t evs[8];
     size_t n;
@@ -458,9 +459,8 @@ teardown_pending_intent_flow(void)
 }
 
 /* Ring-full TRACK_STATUS_REQUEST must not be dropped: resolving the parked
- * subs fans out 2 ACCEPT_SUB (== ring size) in the same pump the asker's
- * status request is translated, so the request meets a full ring and must
- * drain+retry rather than drop. */
+ * subs fans out 2 ACCEPT_SUB in the same pump the asker's status request is
+ * translated, so its TRACK_STATUS_OK fills the ring's last slot. */
 static int
 ring_full_track_status_flow(void)
 {
@@ -477,8 +477,8 @@ ring_full_track_status_flow(void)
     R_CHECK(&rig, asker != NULL);
     relay_bind_test_rig_pump(&rig, 2);
 
-    /* Same pump: accept upstream (2 ACCEPT_SUB fill the ring) + asker
-     * TRACK_STATUS. asker is a higher slot than the publisher. */
+    /* Same pump: accept upstream (2 ACCEPT_SUB, 2 of the ring's 3 slots) +
+     * asker TRACK_STATUS. asker is a higher slot than the publisher. */
     ring_accept_upstream(&rig, &arm);
     moq_bytes_t nsp[1] = { B("n") };
     moq_track_status_cfg_t tsc;
@@ -513,8 +513,8 @@ ring_full_track_status_flow(void)
     return f;
 }
 
-/* Ring-full PUBLISH_REQUEST must not be dropped: same fill, a pusher's
- * PUBLISH meets the full ring and is answered. */
+/* Ring-full PUBLISH_REQUEST must not be dropped: same fill, and a pusher's
+ * PUBLISH is answered with the ring's last slot. */
 static int
 ring_full_publish_flow(void)
 {
@@ -549,7 +549,7 @@ ring_full_publish_flow(void)
     peer_state_t push_ps;
     memset(&push_ps, 0, sizeof(push_ps));
     relay_bind_test_peer_drain(&rig, pusher, &push_ps, false, false, 0, 0);
-    R_CHECK(&rig, push_ps.publish_ok);   /* answered despite full ring */
+    R_CHECK(&rig, push_ps.publish_ok);   /* answered, filling the ring */
 
     int f = rig.failures;
     relay_bind_test_rig_destroy(&rig);

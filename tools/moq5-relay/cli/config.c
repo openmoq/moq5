@@ -1650,6 +1650,29 @@ moqr_cli_config_parse(const char *json, size_t len, moqr_cli_config_t *out,
                 "webtransport: not served with listener.transport \"picoquic\"");
         rc = MOQR_ERR_INVAL;
     }
+    if (rc == MOQR_OK && out->core.max_intents != 0) {
+        /* The core refuses an intent ring below its largest atomic
+         * reservation, which max_subs, max_ns_subs and max_ns_nodes set.
+         * Name the key here, with the ring the relay takes when it is
+         * unset, rather than leave a bare capacity refusal. The rejected
+         * value is not echoed; the floor is computed, not read. */
+        moqr_core_relay_cfg_t probe;
+        moqr_core_limits_t lim;
+        moqr_cli_core_cfg_from(out, NULL, &probe);
+        if (moqr_core_limits_resolve(&probe, &lim) != MOQR_OK) {
+            probe.max_intents = 0;
+            if (moqr_core_limits_resolve(&probe, &lim) == MOQR_OK) {
+                if (err != NULL && err_len > 0) {
+                    snprintf(err, err_len,
+                             "budgets.max_intents: below what max_subs, "
+                             "max_ns_subs and max_ns_nodes need; unset, it "
+                             "is %" PRIu32,
+                             lim.max_intents);
+                }
+                rc = MOQR_ERR_INVAL;
+            }
+        }
+    }
     if (rc == MOQR_OK && out->alpn_count == 0) {
         /* Default: every supported draft, newest first, one ALPN each. A
          * single supported draft makes this an exact-version listener. */

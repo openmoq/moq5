@@ -195,13 +195,19 @@ typedef struct moqr_core_relay_cfg {
     const moq_alloc_t *alloc;          /* required                         */
     moqr_trace_t      *trace;          /* optional; borrowed               */
 
-    /* Pools (0 = default). Every field is a capacity-model term. */
+    /* Pools (0 = default). Every field is a capacity-model term.
+     *
+     * The intent ring must hold the largest single atomic reservation:
+     * max(2, max_subs + 1, max_ns_subs, max_ns_nodes), and for a core with
+     * cluster mode enabled at least max_subs + 2 x max_tracks + max_ns_subs.
+     * A smaller nonzero max_intents is refused (MOQR_ERR_INVAL); 0 takes the
+     * larger of 64 and that floor, refused when 32 bits cannot hold it. */
     uint32_t max_bindings;             /* def 64                           */
     uint32_t max_tracks;               /* def 64                           */
     uint32_t max_subs;                 /* def 256                          */
     uint32_t max_ns_nodes;             /* trie nodes, def 256              */
     uint32_t max_ns_subs;              /* namespace subscriptions, def 64  */
-    uint32_t max_intents;              /* intent ring, def 64              */
+    uint32_t max_intents;              /* intent ring, see above           */
     uint32_t name_intern_bytes;        /* namespaces+names, def 64 KiB     */
 
     /* Per-track log budgets (every track gets these; see log.h). */
@@ -251,11 +257,13 @@ typedef struct moqr_core_relay_cfg {
      * fetch cursors. fetch_pin_bytes bounds the total payload bytes durably
      * pinned by in-flight fetches (a peeked object is incref-pinned until the
      * write commits, and can survive log eviction) — this keeps the closed-form
-     * memory ceiling: the effective value is floored to the per-track log byte
-     * budget so a single retained object always fits, guaranteeing forward
-     * progress (never an infinite pin wait). 0 = library default. */
+     * memory ceiling. The budget must hold one retained record, so a lone
+     * object always fits and a fetch never waits forever on the budget: a
+     * nonzero value below the per-track log byte budget (log_budget.max_bytes
+     * as resolved) is refused (MOQR_ERR_INVAL). 0 = the larger of 8 MiB and
+     * that log budget. */
     uint32_t max_fetches;              /* def 64                           */
-    uint32_t fetch_pin_bytes;          /* def 8 MiB; floored >= log max_bytes */
+    uint32_t fetch_pin_bytes;          /* def 8 MiB, see above             */
 
     /* Shard identity for the multi-shard runtime (single-shard default: index
      * 0, count 1). The core packs shard_index + 1 into every handle it mints
@@ -289,8 +297,8 @@ typedef struct moqr_core_relay_cfg {
      * want of one is counted as MOQR_REFUSE_SOURCES. 0 = default: 4 x
      * max_tracks, except max_tracks for a core with cluster mode enabled
      * (moqr_core_create_cluster) and for each core of a shard runtime of
-     * several shards, which keep one source per track. Floored to
-     * max_tracks. */
+     * several shards, which keep one source per track. Every track keeps
+     * one, so a nonzero value below max_tracks is refused (MOQR_ERR_INVAL). */
     uint32_t max_sources;               /* def 4 x max_tracks, see above    */
 
 } moqr_core_relay_cfg_t;
@@ -1798,7 +1806,7 @@ MOQR_CORE_API moqr_result_t moqr_core_fetch_open(moqr_core_t *core, moqr_binding
  * report_pending, while the next Location holds an Object still arriving
  * (retry once it completes or is abandoned), MOQR_ERR_CAPACITY when a
  * single object exceeds the whole pin budget (a terminal the caller resets the
- * fetch stream on — unreachable while fetch_pin_bytes is floored to the log
+ * fetch stream on — unreachable while the pin budget holds the per-track log
  * budget, kept as defense), MOQR_ERR_TOO_OLD when the range fell below the
  * retention horizon mid-fetch (terminal), or MOQR_ERR_STALE_HANDLE.
  */
@@ -1863,7 +1871,7 @@ typedef struct moqr_core_limits {
     uint32_t max_subs;
     uint32_t max_ns_nodes;
     uint32_t max_ns_subs;
-    uint32_t max_intents;          /* post atomicity clamp                 */
+    uint32_t max_intents;          /* at least the atomic-reservation floor */
     uint32_t max_fetches;
     uint32_t max_parked;
     uint32_t max_grants;
@@ -1871,16 +1879,18 @@ typedef struct moqr_core_limits {
     uint32_t name_intern_bytes;
     uint32_t parked_bytes;
     uint32_t grant_bytes;
-    uint32_t fetch_pin_bytes;      /* pre log-floor (create floors later)  */
     uint32_t max_sources;          /* track source records                 */
+    uint64_t fetch_pin_bytes;      /* at least the per-track log budget     */
 } moqr_core_limits_t;
 
 MOQR_CORE_API void moqr_core_get_limits(const moqr_core_t *core, moqr_core_limits_t *out);
 
 /*
  * The pure, prefix-safe resolution create() applies to a config: defaults
- * filled, the max_cancels/max_bindings coupling applied, and the intent-ring
- * atomicity clamp folded in. Shared single source for create,
+ * filled, the max_cancels/max_bindings coupling applied, and the floors
+ * checked: MOQR_ERR_INVAL, with *out zeroed, for an intent ring, source pool
+ * or fetch pin budget below what the core needs, or a per-track log model
+ * that cannot be described. Shared single source for create,
  * capacity_describe, and every downstream (bind/shard) resolver — the two
  * sides can never disagree about what a config means. With cluster mode
  * enabled, create and the cluster capacity describe resolve further: the

@@ -1099,15 +1099,35 @@ run_one(uint64_t seed, uint32_t ops, const lc_faults_t *faults, ca_t *ca,
     cfg.log_budget.max_groups = 8;
     cfg.log_budget.max_bytes = 1 << 20;
     cfg.linger_us = 2000;
-    /* Capacity faults (0 = keep the roomy default). The intent ring is clamped
-     * up to max(2, subs, ns_subs, ns_nodes) at create, so a tiny max_intents is
-     * a request for "as small as the pools allow" — legal, and the reserve-
-     * before-mutate paths must still refuse on the wire, never hang. */
+    /* Capacity faults (0 = keep the roomy default). A tiny max_intents is a
+     * request for "as small as the pools allow": the core refuses a ring
+     * below its largest atomic reservation, so the request is raised here to
+     * that floor, max(2, max_subs + 1, max_ns_subs, max_ns_nodes) of the
+     * resolved pools. The reserve-before-mutate paths must still refuse on
+     * the wire, never hang. */
     LC_APPLY(cfg.max_subs, lc.f.max_subs);
     LC_APPLY(cfg.max_tracks, lc.f.max_tracks);
     LC_APPLY(cfg.max_ns_nodes, lc.f.max_ns_nodes);
     LC_APPLY(cfg.max_ns_subs, lc.f.max_ns_subs);
-    LC_APPLY(cfg.max_intents, lc.f.max_intents);
+    if (lc.f.max_intents != 0) {
+        moqr_core_limits_t pools;
+        cfg.max_intents = 0;
+        (void)moqr_core_limits_resolve(&cfg, &pools);
+        uint64_t ring = 2;
+        if ((uint64_t)pools.max_subs + 1u > ring) {
+            ring = (uint64_t)pools.max_subs + 1u;
+        }
+        if (pools.max_ns_subs > ring) {
+            ring = pools.max_ns_subs;
+        }
+        if (pools.max_ns_nodes > ring) {
+            ring = pools.max_ns_nodes;
+        }
+        if (lc.f.max_intents > ring) {
+            ring = lc.f.max_intents;
+        }
+        cfg.max_intents = (uint32_t)ring;
+    }
     LC_APPLY(cfg.log_budget.max_groups, lc.f.log_max_groups);
     LC_APPLY(cfg.log_budget.max_bytes, lc.f.log_max_bytes);
     moqr_core_capacity_t cap;
@@ -1660,7 +1680,7 @@ lc_derive_faults(uint64_t seed, uint32_t force_actions, bool close_pressure)
     f.max_tracks = 3u + (uint32_t)(rng_next(&r) % 6);
     f.max_ns_nodes = 6u + (uint32_t)(rng_next(&r) % 10);
     f.max_ns_subs = 2u + (uint32_t)(rng_next(&r) % 4);
-    f.max_intents = 2u; /* clamped up to the pool floor at create */
+    f.max_intents = 2u; /* as small as the pools allow (see run_one) */
     f.log_max_groups = 2u + (uint32_t)(rng_next(&r) % 4);
     f.log_max_bytes = 4096u + (uint32_t)(rng_next(&r) % 8192);
     /* Match the bind tables to the core pools so the core's admission control

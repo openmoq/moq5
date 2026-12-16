@@ -245,6 +245,11 @@ MOQR_API void moqr_shards_cfg_init_sized(moqr_shards_cfg_t *cfg, size_t cfg_size
 #define moqr_shards_cfg_init(cfg, alloc) \
     moqr_shards_cfg_init_sized((cfg), sizeof(*(cfg)), (alloc))
 
+/* MOQR_ERR_INVAL for a config moqr_shards_cfg_resolve refuses, checked
+ * before anything is allocated; otherwise the first failure of a shard's
+ * parts (its trace, core, binding or manager), as that part reported it:
+ * MOQR_ERR_NOMEM when the allocator refused. Nothing is left allocated on
+ * failure, and *out is NULL. */
 MOQR_API moqr_result_t moqr_shards_create(const moqr_shards_cfg_t *cfg,
                                  moqr_shards_t **out);
 MOQR_API void moqr_shards_destroy(moqr_shards_t *s);

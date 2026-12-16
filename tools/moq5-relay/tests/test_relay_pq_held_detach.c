@@ -61,7 +61,6 @@ static int failures = 0;
     } while (0)
 
 #define WATCHERS   33u
-#define INTENTS    4u
 #define HELD_PUMPS 4
 #define WATCHER_COOKIE(i) (MOQR_SHARD_COOKIE_BASE + 0x100u + (i))
 
@@ -309,7 +308,6 @@ main(int argc, char **argv)
     cc.max_bindings = 80;
     cc.max_ns_nodes = 8;
     cc.max_ns_subs = WATCHERS;
-    cc.max_intents = INTENTS;
     CHECK(moqr_core_create(&cc, &r.core) == MOQR_OK);
     moqr_bind_cfg_t bc;
     moqr_bind_cfg_init_sized(&bc, sizeof(bc), &k_count_alloc);

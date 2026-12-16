@@ -977,6 +977,11 @@ PIN_SIZE(moqr_bind_cfg_t, 104, 80, 80);
  * models whose uint64_t aligns to 8; on i686 it grows the struct by 4. */
 PIN_AT(moqr_core_relay_cfg_t, max_sources, 164, 132, 140);
 PIN_SIZE(moqr_core_relay_cfg_t, 168, 136, 144);
+/* The resolved limits: fourteen 32-bit counts, then the 64-bit fetch pin
+ * budget, which matches the per-track log budget's width. */
+PIN_AT(moqr_core_limits_t, max_sources, 52, 52, 52);
+PIN_AT(moqr_core_limits_t, fetch_pin_bytes, 56, 56, 56);
+PIN_SIZE(moqr_core_limits_t, 64, 64, 64);
 PIN_AT(moqr_shards_cfg_t, struct_size, 0, 0, 0);
 PIN_AT(moqr_shards_cfg_t, alloc, 8, 4, 4);
 PIN_AT(moqr_shards_cfg_t, shards, 16, 8, 8);

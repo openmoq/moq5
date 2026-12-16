@@ -1137,7 +1137,6 @@ test_ns_subscribe_reserves_before_reclaim(void)
         moqr_core_relay_cfg_init_sized(&cfg, sizeof(cfg), &a.vt);
         cfg.name_intern_bytes = 16;   /* namespace (1) + track key (14) */
         cfg.max_tracks = cfg.max_subs = cfg.max_ns_subs = 2;
-        cfg.max_intents = 4;
         cfg.warm_idle_us = UINT64_MAX;
         cfg.log_budget.max_age_us = 0;
         moqr_core_t *c = NULL;
@@ -1378,11 +1377,12 @@ test_ns_memory_ceiling(void)
     moqr_core_relay_cfg_t cfg;
     moqr_core_relay_cfg_init_sized(&cfg, sizeof(cfg), &a.vt);
     cfg.max_bindings = cfg.max_tracks = cfg.max_subs = 1;
-    cfg.max_ns_subs = cfg.max_intents = cfg.max_parked = 1;
+    cfg.max_ns_subs = cfg.max_parked = 1;
     cfg.max_grants = cfg.max_fetches = cfg.max_cancels = 1;
     cfg.parked_bytes = cfg.grant_bytes = cfg.fetch_pin_bytes = 1;
     cfg.name_intern_bytes = 4096;
     cfg.max_ns_nodes = 1 + parents + children;
+    cfg.max_intents = cfg.max_ns_nodes;   /* the floor: max_ns_nodes */
     cfg.log_budget.max_groups = 1;
     cfg.log_budget.max_bytes = 1;
     cfg.log_max_subgroups = cfg.log_max_objects_per_group = 1;

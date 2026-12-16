@@ -55,7 +55,7 @@
 
 #define R_DEF_FETCHES        64u
 
-#define R_DEF_FETCH_PIN_BYTES (8u * 1024u * 1024u)   /* floored >= log max_bytes */
+#define R_DEF_FETCH_PIN_BYTES (8u * 1024u * 1024u)   /* or the log budget, if more */
 
 
 /* Reclaim reasons, carried in e1 of the track ROUTE_REMOVE trace record
@@ -749,7 +749,7 @@ struct moqr_core {
     r_fetch_t *fetches;                  /* retained-hit fetch cursors      */
     uint32_t   max_fetches;
     uint64_t   fetch_pin_cap;            /* total pinnable payload bytes;
-                                          * floored >= per-track log max_bytes */
+                                          * >= per-track log max_bytes */
     uint64_t   fetch_pin_used;
 
 #ifdef MOQR_CORE_TESTING
@@ -845,6 +845,12 @@ r_alloc(moqr_core_t *c, size_t n);
 
 void
 r_free(moqr_core_t *c, void *p, size_t n);
+
+/* The per-track log config a core config gives every track's log: the log
+ * fields its struct_size covers, the rest at their defaults. Allocator-free,
+ * for describing; a live core supplies its own. */
+void
+r_core_log_cfg(const moqr_core_relay_cfg_t *cfg, moqr_log_cfg_t *lc);
 
 void
 r_trace(moqr_core_t *c, moqr_trace_kind_t kind, uint32_t detail,

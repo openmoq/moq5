@@ -688,7 +688,7 @@ moqr_core_internal_retrieve_view(moqr_core_t *c, moqr_fetch_t owner,
  * chunked COMPLETE record (produced by production streaming ingest) is
  * therefore served by coalescing its retained slices, in log order, into ONE
  * OWNING rcbuf so the existing single-payload write_fetch_object path serves it
- * unchanged. Bounded: charged as the fetch pin (fetch_pin_bytes, floored to the
+ * unchanged. Bounded: charged as the fetch pin (fetch_pin_bytes, at least the
  * per-track log budget), so the closed-form memory model holds. The subscribe
  * delivery path stays zero-copy and untouched.
  *
@@ -1076,7 +1076,7 @@ moqr_core_fetch_peek(moqr_core_t *c, moqr_fetch_t fh, uint64_t now_us,
     }
 
     /* Pin budget: a single object is guaranteed to fit an idle budget (the
-     * budget is floored to the log's max_bytes and a record can never exceed
+     * budget holds at least the log's max_bytes and a record can never exceed
      * that), so an object bigger than the whole budget is impossible — kept as a
      * terminal (CAPACITY) for defense. A momentarily-full budget (other fetches
      * hold pins) is WOULD_BLOCK: retry after they commit. Never an infinite wait. */
@@ -1237,13 +1237,13 @@ moqr_core_limits_resolve(const moqr_core_relay_cfg_t *cfg,
     if (cfg == NULL || cfg->struct_size < sizeof(uint32_t)) {
         return MOQR_ERR_INVAL;
     }
-#define L_RESOLVE(dst, field, def)     out->dst = RELAY_CFG_HAS(cfg, field) && cfg->field != 0 ? cfg->field : (def)
+#define L_SET(field)   (RELAY_CFG_HAS(cfg, field) && cfg->field != 0)
+#define L_RESOLVE(dst, field, def)     out->dst = L_SET(field) ? cfg->field : (def)
     L_RESOLVE(max_bindings, max_bindings, R_DEF_BINDINGS);
     L_RESOLVE(max_tracks, max_tracks, R_DEF_TRACKS);
     L_RESOLVE(max_subs, max_subs, R_DEF_SUBS);
     L_RESOLVE(max_ns_nodes, max_ns_nodes, R_DEF_NS_NODES);
     L_RESOLVE(max_ns_subs, max_ns_subs, R_DEF_NS_SUBS);
-    L_RESOLVE(max_intents, max_intents, R_DEF_INTENTS);
     L_RESOLVE(name_intern_bytes, name_intern_bytes, R_DEF_INTERN);
     L_RESOLVE(max_parked, max_parked, R_DEF_PARKED);
     L_RESOLVE(parked_bytes, parked_bytes, R_DEF_PARKED_BYTES);
@@ -1251,15 +1251,36 @@ moqr_core_limits_resolve(const moqr_core_relay_cfg_t *cfg,
     L_RESOLVE(grant_bytes, grant_bytes, R_DEF_GRANT_BYTES);
     L_RESOLVE(max_fetches, max_fetches, R_DEF_FETCHES);
     L_RESOLVE(max_cancels, max_cancels, out->max_bindings);
+    /* Every track keeps a source record: a pool below one per track is
+     * refused. The default, four per track, never is. */
     {
         uint64_t four = (uint64_t)out->max_tracks * 4u;
         L_RESOLVE(max_sources, max_sources,
                   four > UINT32_MAX ? UINT32_MAX : (uint32_t)four);
         if (out->max_sources < out->max_tracks) {
-            out->max_sources = out->max_tracks;
+            memset(out, 0, sizeof(*out));
+            return MOQR_ERR_INVAL;
         }
     }
-    L_RESOLVE(fetch_pin_bytes, fetch_pin_bytes, R_DEF_FETCH_PIN_BYTES);
+    /* The fetch pin budget holds one retained record, the per-track log
+     * payload budget, so a lone object always fits an idle budget and a
+     * fetch never waits forever on it: a smaller budget is refused, and the
+     * default rises to it. A log model that cannot be described is refused,
+     * as create and the capacity describe refuse it. */
+    {
+        moqr_log_cfg_t lc;
+        moqr_log_capacity_t logc;
+        r_core_log_cfg(cfg, &lc);
+        if (moqr_log_capacity_describe(&lc, &logc) != MOQR_OK ||
+            (L_SET(fetch_pin_bytes) &&
+             cfg->fetch_pin_bytes < logc.payload_bytes)) {
+            memset(out, 0, sizeof(*out));
+            return MOQR_ERR_INVAL;
+        }
+        out->fetch_pin_bytes = L_SET(fetch_pin_bytes) ? cfg->fetch_pin_bytes
+            : logc.payload_bytes > R_DEF_FETCH_PIN_BYTES ? logc.payload_bytes
+                                                         : R_DEF_FETCH_PIN_BYTES;
+    }
 #undef L_RESOLVE
     /* Atomicity invariant: every single *atomic* reservation must fit an
      * empty intent ring, so a binding that fully drains can always retry to
@@ -1300,11 +1321,19 @@ moqr_core_limits_resolve(const moqr_core_relay_cfg_t *cfg,
         if ((uint64_t)out->max_subs + 1u > need) {
             need = (uint64_t)out->max_subs + 1u;
         }
-        if (need > out->max_intents) {
-            out->max_intents =
-                need > UINT32_MAX ? UINT32_MAX : (uint32_t)need;
+        /* A ring below that unit is refused, never raised; the default is
+         * the larger of R_DEF_INTENTS and the unit, refused when the count
+         * cannot hold it. */
+        uint64_t ring = L_SET(max_intents) ? cfg->max_intents
+                        : need > R_DEF_INTENTS ? need
+                                               : R_DEF_INTENTS;
+        if (ring < need || ring > UINT32_MAX) {
+            memset(out, 0, sizeof(*out));
+            return MOQR_ERR_INVAL;
         }
+        out->max_intents = (uint32_t)ring;
     }
+#undef L_SET
     return MOQR_OK;
 }
 
@@ -1331,7 +1360,7 @@ moqr_core_get_limits(const moqr_core_t *c, moqr_core_limits_t *out)
     out->name_intern_bytes = (uint32_t)c->intern_budget;
     out->parked_bytes = (uint32_t)c->parked_bytes_cap;
     out->grant_bytes = (uint32_t)c->grant_bytes_cap;
-    out->fetch_pin_bytes = (uint32_t)c->fetch_pin_cap;
+    out->fetch_pin_bytes = c->fetch_pin_cap;
     out->max_fetches = c->max_fetches;
     out->max_sources = c->max_srcs;
 }

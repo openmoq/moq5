@@ -1296,10 +1296,10 @@ test_reserve_and_capacity_refusals(void)
     ca_t a;
     ca_init(&a);
 
-    /* Intent ring of 1: a subscribe that may need 2 intents refuses with
-     * pool exhaustion (a real bound) yields CAPACITY. The intent ring is
-     * clamped so a single fan-out always fits (see intent_ring_invariant);
-     * transient ring-full WOULD_BLOCK is exercised at the binding layer. */
+    /* Pool exhaustion (a real bound) yields CAPACITY. The intent ring
+     * always holds a single fan-out (a smaller one is refused at create; see
+     * intent_ring_invariant); transient ring-full WOULD_BLOCK is exercised
+     * at the binding layer. */
     moqr_core_relay_cfg_t cfg;
     moqr_core_t *c = NULL;
     moqr_binding_t pub, s1;
@@ -1645,10 +1645,11 @@ test_namespace_length_bounds(void)
 static int
 test_intent_ring_invariant(void)
 {
-    /* The intent ring is clamped so any single fan-out fits an empty ring:
-     * many parked subscribers on one track ALL resolve, no WOULD_BLOCK,
-     * none stranded — even when the configured ring is far smaller than
-     * the subscriber pool. */
+    /* The intent ring must hold any single fan-out in an empty ring: a
+     * configured ring smaller than the subscriber pool is refused, and at
+     * its floor (max_subs + 1; the namespace pool is kept below it) many
+     * parked subscribers on one track ALL resolve, no WOULD_BLOCK, none
+     * stranded. */
     int failures = 0;
     ca_t a;
     ca_init(&a);
@@ -1657,15 +1658,20 @@ test_intent_ring_invariant(void)
     moqr_core_relay_cfg_init_sized(&cfg, sizeof(cfg), &a.vt);
     cfg.max_bindings = N + 2;
     cfg.max_subs = N;
-    cfg.max_intents = 8;         /* deliberately tiny; must clamp up */
+    cfg.max_ns_nodes = 8;
+    cfg.max_intents = 8;         /* far smaller than the pool: refused */
     cfg.log_budget.max_groups = 2;
     moqr_core_t *c = NULL;
+    MOQ_TEST_CHECK_EQ_INT(moqr_core_create(&cfg, &c), MOQR_ERR_INVAL);
+    MOQ_TEST_CHECK(c == NULL);
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    cfg.max_intents = N + 1;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
 
-    /* The ring was clamped to at least the subscriber pool. */
+    /* The ring holds the subscriber pool's fan-out, as given. */
     moqr_core_limits_t lim;
     moqr_core_get_limits(c, &lim);
-    MOQ_TEST_CHECK(lim.max_intents >= N);
+    MOQ_TEST_CHECK_EQ_U64(lim.max_intents, N + 1);
 
     moqr_binding_t pubb;
     MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &pubb) == MOQR_OK);
@@ -1720,7 +1726,8 @@ test_intent_ring_invariant(void)
     moqr_core_relay_cfg_init_sized(&cfg, sizeof(cfg), &a.vt);
     cfg.max_bindings = N + 2;
     cfg.max_subs = N;
-    cfg.max_intents = 8;
+    cfg.max_ns_nodes = 8;
+    cfg.max_intents = N + 1;
     cfg.log_budget.max_groups = 2;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
     MOQ_TEST_CHECK(moqr_core_binding_open(c, 1, &pubb) == MOQR_OK);
@@ -1764,7 +1771,7 @@ test_multi_namespace_close(void)
     /* A single binding announces M namespaces under a common prefix, with
      * K namespace subscribers matching all of them. Closing that binding
      * must deliver ALL M*K NS_GONE withdrawals — the total fan-out (M*K)
-     * exceeds the intent ring (clamped to the largest single announce's
+     * exceeds the intent ring (sized to the largest single announce's
      * fan-out, not the product), so the close must be resumable: deliver
      * what fits, return WOULD_BLOCK, retry after draining. It must never be
      * a permanent WOULD_BLOCK. */
@@ -1773,7 +1780,7 @@ test_multi_namespace_close(void)
     ca_init(&a);
     const uint32_t M = 6;   /* namespaces the publisher announces */
     const uint32_t K = 2;   /* watchers matching them all         */
-    /* Caps chosen so the ring clamps to 8 (max_ns_nodes = root + "p" + M
+    /* Caps chosen so the ring's floor is 8 (max_ns_nodes = root + "p" + M
      * leaves) while the atomic close fan-out is M*K = 12 > 8. Under an
      * all-or-nothing close this is a permanent WOULD_BLOCK. */
     moqr_core_relay_cfg_t cfg;
@@ -1781,7 +1788,7 @@ test_multi_namespace_close(void)
     cfg.max_subs = 2;
     cfg.max_ns_subs = K;
     cfg.max_ns_nodes = 2 + M;   /* root + "p" + M leaves */
-    cfg.max_intents = 1;        /* clamps up to 8, still < M*K */
+    cfg.max_intents = 2 + M;    /* the floor, 8, still < M*K */
     moqr_core_t *c = NULL;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
 
@@ -2718,7 +2725,7 @@ test_grant_teardown_resumes_after_partial(void)
     cfg.max_tracks = 2;
     cfg.max_ns_nodes = 4;
     cfg.max_ns_subs = 1;
-    cfg.max_intents = 2;   /* clamped up to max_subs + 1 == 3 */
+    cfg.max_intents = 4;   /* the floor: max_ns_nodes == 4 */
     moqr_core_t *c = NULL;
 
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
@@ -5906,7 +5913,7 @@ test_source_failover_backpressure(void)
     cfg.max_tracks = 2;
     cfg.max_ns_subs = 1;
     cfg.max_ns_nodes = 4;
-    cfg.max_intents = 2; /* the clamp raises it to max_ns_nodes == 4 */
+    cfg.max_intents = 4; /* the floor: max_ns_nodes == 4 */
     moqr_core_t *c = NULL;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
     if (c == NULL) {
@@ -8037,7 +8044,7 @@ test_finish_full_intent_ring(int variant)
     cfg.max_tracks = 8;
     cfg.max_ns_nodes = 3;
     cfg.max_ns_subs = 1;
-    cfg.max_intents = 3;   /* the atomicity clamp keeps it at 3 */
+    cfg.max_intents = 3;   /* the floor: max_subs + 1 == max_ns_nodes == 3 */
     moqr_core_t *c = NULL;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &c) == MOQR_OK);
     if (c == NULL) {

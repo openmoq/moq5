@@ -41,12 +41,17 @@ Consequences, each load-bearing:
   seed; a bounded scalar-only trace ring hashes the run; identical seed ⇒
   identical hash. Multi-shard interleaving goes through a scheduler seam so
   cluster races are enumerable schedules, not heisenbugs.
-- **Intents fan out within a bounded ring.** The core's intent ring is
-  clamped at create to `max(2, max_subs, max_ns_subs, max_ns_nodes)` — the
+- **Intents fan out within a bounded ring.** The core's intent ring must
+  hold at least `max(2, max_subs + 1, max_ns_subs, max_ns_nodes)` — the
   largest single *atomic* reservation (a track's upstream resolution
-  ≤ max_subs; one namespace's withdrawal ≤ max_ns_subs; a namespace
-  subscription's matches ≤ max_ns_nodes). Cluster cores also clamp it to
-  at least `max_subs + 2 * max_tracks + max_ns_subs` for route changes.
+  ≤ max_subs + 1; one namespace's withdrawal ≤ max_ns_subs; a namespace
+  subscription's matches ≤ max_ns_nodes), and for cluster cores at least
+  `max_subs + 2 * max_tracks + max_ns_subs` for route changes. An explicit
+  `max_intents` below that floor is refused (`MOQR_ERR_INVAL`) before
+  allocation; 0 selects the larger of 64 and that floor (refused when 32
+  bits cannot hold it). Likewise, an explicit `max_sources` below
+  `max_tracks` or `fetch_pin_bytes` below the resolved per-track log
+  payload budget is refused (`MOQR_ERR_INVAL`) rather than raised.
   A binding close, whose total
   fan-out could be multiplicative (announced namespaces × watchers), is
   **resumable**: it delivers as much as fits, returns WOULD_BLOCK, and the

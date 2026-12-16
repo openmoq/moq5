@@ -503,12 +503,64 @@ static int test_cluster_block(void)
     return failures;
 }
 
+/* A cluster core's intent ring must hold its largest atomic reservation,
+ * max_subs + 2 x max_tracks + max_ns_subs (here 6 + 8 + 2 = 16; outside a
+ * cluster the floor is max_subs + 1 = 7). A core template whose explicit
+ * ring is below it is refused by the shard resolve, describe and create
+ * alike, before anything is allocated; at the floor every shard's core keeps
+ * the ring as given. */
+static int test_cluster_intent_floor(void)
+{
+    int failures = 0;
+    for (uint32_t intents = 15; intents <= 16; intents++) {
+        const bool ok = intents == 16;
+        moqr_core_relay_cfg_t core;
+        moqr_core_relay_cfg_init(&core, &alloc);
+        core.max_tracks = 4;
+        core.max_subs = 6;
+        core.max_ns_subs = 2;
+        core.max_ns_nodes = 4;
+        core.max_intents = intents;
+        moqr_shards_cfg_t cfg;
+        moqr_shards_cfg_init(&cfg, &alloc);
+        cfg.shards = 2;
+        cfg.core_cfg = &core;
+        cfg.cluster_enabled = true;
+        cfg.cluster_hop_id = 100;
+        const size_t live_before = memory.live;
+        memory.peak = memory.live;
+        moqr_shards_limits_t lim;
+        moqr_shards_capacity_t cap;
+        moqr_shards_t *s = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)moqr_shards_cfg_resolve(&cfg, &lim),
+                              ok ? MOQR_OK : MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)moqr_shards_capacity_describe(&cfg, &cap),
+                              ok ? MOQR_OK : MOQR_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)moqr_shards_create(&cfg, &s),
+                              ok ? MOQR_OK : MOQR_ERR_INVAL);
+        if (!ok) {
+            MOQ_TEST_CHECK(s == NULL);
+            MOQ_TEST_CHECK_EQ_SIZE(memory.peak, live_before);
+        }
+        for (uint16_t k = 0; s != NULL && k < 2; k++) {
+            moqr_core_limits_t clim;
+            moqr_core_get_limits(moqr_shards_core(s, k), &clim);
+            MOQ_TEST_CHECK_EQ_U64(clim.max_intents, 16);
+        }
+        moqr_shards_destroy(s);
+        MOQ_TEST_CHECK_EQ_SIZE(memory.live, live_before);
+    }
+    MOQ_TEST_PASS("cluster_intent_floor");
+    return failures;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "withdrawal_wakes") == 0) return test_withdrawal_wakes() ? EXIT_FAILURE : EXIT_SUCCESS;
     if (argc != 1) return 2;
     int failures = test_withdrawal_wakes();
     failures += test_cluster_block();
+    failures += test_cluster_intent_floor();
     failures += test_cluster_shard_snapshots(false);
     failures += test_cluster_shard_snapshots(true);
     failures += test_cluster_stale_queued_object(false);

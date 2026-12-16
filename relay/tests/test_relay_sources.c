@@ -1699,8 +1699,8 @@ test_cluster_pool_one_per_track(void)
 
 /* The source records: every track keeps one for its first source, the rest
  * go to further sources while they last, longest first, and each publisher
- * left out is counted. max_sources defaults to 4 x max_tracks and is
- * floored to max_tracks. */
+ * left out is counted. max_sources defaults to 4 x max_tracks; a pool below
+ * max_tracks is refused, and max_tracks itself is kept. */
 static int
 test_pool_spare_declines(void)
 {
@@ -1712,7 +1712,10 @@ test_pool_spare_declines(void)
     moqr_core_get_limits(c, &lim);
     MOQ_TEST_CHECK_EQ_U64(lim.max_sources, 8);
     moqr_core_destroy(c);
-    c = mkcore_src(&a, 4, 16, 2);
+    MOQ_TEST_CHECK(mkcore_src(&a, 4, 16, 3) == NULL);
+    MOQ_TEST_CHECK_EQ_INT((int)a.live, 0);
+    c = mkcore_src(&a, 4, 16, 4);
+    MOQ_TEST_CHECK(c != NULL);
     moqr_core_get_limits(c, &lim);
     MOQ_TEST_CHECK_EQ_U64(lim.max_sources, 4);
     moqr_core_destroy(c);
@@ -1779,7 +1782,7 @@ test_fanout_reserves_ring(void)
     cfg.max_subs = 2;
     cfg.max_ns_subs = 1;
     cfg.max_ns_nodes = 4;  /* the root and three announces */
-    cfg.max_intents = 2;   /* clamped up to max_ns_nodes == 4 */
+    cfg.max_intents = 4;   /* the floor: max_ns_nodes == 4 */
     cfg.log_budget.max_groups = 4;
     cfg.log_budget.max_bytes = 1 << 20;
     moqr_core_t *c = NULL;
@@ -1952,7 +1955,7 @@ tiny_open(tiny_t *w)
     cfg.max_subs = 3;
     cfg.max_ns_subs = 1;
     cfg.max_ns_nodes = 4;  /* the root and three announces */
-    cfg.max_intents = 2;   /* clamped up to max_subs + 1 == 4 */
+    cfg.max_intents = 4;   /* the floor: max_subs + 1 == 4 */
     cfg.linger_us = 1000;
     cfg.log_budget.max_groups = 4;
     cfg.log_budget.max_bytes = 1 << 20;
@@ -2595,7 +2598,7 @@ test_late_announce_deferred(void)
     cfg.max_subs = 2;
     cfg.max_ns_subs = 1;
     cfg.max_ns_nodes = 4;
-    cfg.max_intents = 2;   /* clamped up to max_ns_nodes == 4 */
+    cfg.max_intents = 4;   /* the floor: max_ns_nodes == 4 */
     cfg.max_sources = 2;   /* one record per track, none spare */
     cfg.log_budget.max_groups = 4;
     cfg.log_budget.max_bytes = 1 << 20;
@@ -2690,7 +2693,7 @@ owed_open(owed_t *w)
     cfg.max_subs = 2;
     cfg.max_ns_subs = 1;
     cfg.max_ns_nodes = 4;
-    cfg.max_intents = 2;   /* clamped up to max_ns_nodes == 4 */
+    cfg.max_intents = 4;   /* the floor: max_ns_nodes == 4 */
     cfg.log_budget.max_groups = 4;
     cfg.log_budget.max_bytes = 1 << 20;
     MOQ_TEST_CHECK(moqr_core_create(&cfg, &w->c) == MOQR_OK);
@@ -3253,7 +3256,7 @@ test_reopen_edges(void)
     cfg.max_subs = 2;
     cfg.max_ns_subs = 1;
     cfg.max_ns_nodes = 4;
-    cfg.max_intents = 2;   /* clamped up to 4 */
+    cfg.max_intents = 4;   /* the floor: max_ns_nodes == 4 */
     cfg.linger_us = 1000;
     cfg.log_budget.max_groups = 4;
     cfg.log_budget.max_bytes = 1 << 20;
@@ -3814,7 +3817,7 @@ test_warm_timeout_owed_first(void)
         cfg.max_subs = 2;
         cfg.max_ns_subs = 1;
         cfg.max_ns_nodes = 4;
-        cfg.max_intents = 2;   /* clamped up to 4 */
+        cfg.max_intents = 4;   /* the floor: max_ns_nodes == 4 */
         cfg.log_budget.max_groups = 4;
         cfg.log_budget.max_bytes = 1 << 20;
         moqr_core_t *c = NULL;
