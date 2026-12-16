@@ -1,7 +1,7 @@
 /*
  * The LOCMAF decoder: the in-group reference (section 12.1), full and delta
- * headers (11, 12), deletions (12.3), the BMDT continuation (12.2), sample
- * sizes (11.2), effective values (15.1) and the CENC derivation (10.3, 13,
+ * headers (11, 12), deletions (12.4), the BMDT continuation (12.2), sample
+ * sizes (11.2), effective values (15.1) and the CENC derivation (10.4, 13,
  * 15.8), with every bound of section 18 checked before it is used.
  */
 #include "locmaf_internal.h"
@@ -41,6 +41,8 @@ void locmaf_ref_clear(moq_locmaf_ref_state_t *ref)
 {
     ref->_present = 0;
     memset(ref->_count, 0, sizeof(ref->_count));
+    ref->_seq = 0;
+    ref->_step = 0;
     memset(ref->_scalar, 0, sizeof(ref->_scalar));
 }
 
@@ -210,7 +212,10 @@ static bool track_equal(const moq_locmaf_track_t *a, const moq_locmaf_track_t *b
            a->trex_default_sample_size == b->trex_default_sample_size &&
            a->trex_default_sample_flags == b->trex_default_sample_flags &&
            a->is_protected == b->is_protected &&
-           a->default_per_sample_iv_size == b->default_per_sample_iv_size;
+           a->default_per_sample_iv_size == b->default_per_sample_iv_size &&
+           a->packaging_version == b->packaging_version &&
+           a->handler_type == b->handler_type &&
+           a->has_edit_list == b->has_edit_list;
 }
 
 /* Whether a reference fits limits: every list within its capacity. */
@@ -238,6 +243,8 @@ void locmaf_ref_copy(moq_locmaf_ref_state_t *dst, const moq_locmaf_ref_state_t *
 {
     dst->_present = src->_present;
     memcpy(dst->_count, src->_count, sizeof(dst->_count));
+    dst->_seq = src->_seq;
+    dst->_step = src->_step;
     memcpy(dst->_scalar, src->_scalar, sizeof(dst->_scalar));
 #define LM_COPY_LIST(id, field) \
     if ((src->_present & LM_BIT(id)) && src->_count[id]) \
@@ -283,22 +290,35 @@ static moq_result_t bad(moq_locmaf_reason_t *why, moq_locmaf_reason_t r)
     return r == MOQ_LOCMAF_REASON_LIMIT ? MOQ_ERR_LIMIT : MOQ_ERR_PROTO;
 }
 
-/* Section 12.3: deletions, before any delta. */
-static moq_result_t apply_deletions(moq_locmaf_ref_state_t *ref,
+/* Section 12.4: deletions, before any delta. */
+static moq_result_t apply_deletions(moq_locmaf_ref_state_t *ref, uint32_t known,
                                     const locmaf_tuples_t *tp, moq_locmaf_reason_t *why)
 {
     moq_bytes_t b = tp->bytes[MOQ_LOCMAF_FIELD_DELETED_IDS];
+    uint32_t listed = 0;
     size_t pos = 0;
     while (pos < b.len) {
         uint64_t id = 0;
         size_t k = locmaf_vi64(b.data + pos, b.len - pos, &id);
         if (!k) return bad(why, MOQ_LOCMAF_REASON_TRUNCATED);
         pos += k;
-        if (id >= LM_IDS || !(LM_KNOWN_IDS & LM_BIT(id)) ||
+        /* IDs 10 and 18 are never in the reference: each chunk derives
+         * them (sections 12.2, 12.3), so neither can leave it. */
+        if (id >= LM_IDS || !(known & LM_BIT(id)) || (listed & LM_BIT(id)) ||
             id == MOQ_LOCMAF_FIELD_TFDT_BMDT || id == MOQ_LOCMAF_FIELD_TRUN_SAMPLE_COUNT ||
-            id == MOQ_LOCMAF_FIELD_DELETED_IDS || !(ref->_present & LM_BIT(id)) ||
-            (tp->carried & LM_BIT(id)))
+            id == MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_NUMBER ||
+            id == MOQ_LOCMAF_FIELD_DELETED_IDS || (tp->carried & LM_BIT(id)))
             return bad(why, MOQ_LOCMAF_REASON_DELETION);
+        listed |= LM_BIT(id);
+        if (id == MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_STEP) {
+            /* Section 12.3: "absence and the value 0 are the same state",
+             * so listing the step sets it to 0 whatever it was. -02 does
+             * not say whether listing a step that is already 0 is an
+             * error; this library accepts it. */
+            ref->_step = 0;
+            continue;
+        }
+        if (!(ref->_present & LM_BIT(id))) return bad(why, MOQ_LOCMAF_REASON_DELETION);
         ref->_present &= ~LM_BIT(id);
         if (id & 1u) ref->_count[id] = 0;
         else ref->_scalar[id] = 0;
@@ -306,7 +326,7 @@ static moq_result_t apply_deletions(moq_locmaf_ref_state_t *ref,
     return MOQ_OK;
 }
 
-/* The even fields in ascending order (section 12.1, Table 5). */
+/* The even fields in ascending order (section 12.1, Table 4). */
 static moq_result_t apply_scalars(moq_locmaf_decoder_t *d, const locmaf_tuples_t *tp,
                                   bool full, moq_locmaf_reason_t *why)
 {
@@ -337,7 +357,7 @@ static moq_result_t apply_scalars(moq_locmaf_decoder_t *d, const locmaf_tuples_t
 }
 
 /*
- * One list field (sections 10.2, 12.1.1): a carried list must hold exactly
+ * One list field (sections 10.3, 12.1.1): a carried list must hold exactly
  * `expected` elements, each checked against [lo, hi] before it is stored;
  * an inherited one is truncated to `expected` and refused when shorter.
  */
@@ -388,6 +408,35 @@ static moq_result_t apply_list(moq_locmaf_ref_state_t *ref, const locmaf_tuples_
     return MOQ_OK;
 }
 
+/* Sections 10.1 and 12.3: the chunk's mfhd sequence number. A full header
+ * gives it (ID 18, else 0) and leaves the step 0; a delta adds its ID 20
+ * value to the step, and the step to the previous chunk's number, mod
+ * 2^32. On a 0.3 track neither ID is known, so both stay 0. */
+static moq_result_t apply_sequence(moq_locmaf_ref_state_t *ref, const locmaf_tuples_t *tp,
+                                   bool full, moq_locmaf_reason_t *why)
+{
+    if (full) {
+        if (tp->carried & LM_BIT(MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_NUMBER)) {
+            uint64_t seq = tp->scalar[MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_NUMBER];
+            if (seq > UINT32_MAX) return bad(why, MOQ_LOCMAF_REASON_VALUE_RANGE);
+            ref->_seq = (uint32_t)seq;
+        }
+        return MOQ_OK;
+    }
+    if (tp->carried & LM_BIT(MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_STEP)) {
+        int64_t step;
+        if (!locmaf_add_in_range(ref->_step,
+                                 locmaf_zz_dec(tp->scalar[MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_STEP]),
+                                 INT32_MIN, INT32_MAX, &step))
+            return bad(why, MOQ_LOCMAF_REASON_VALUE_RANGE);
+        ref->_step = (int32_t)step;
+    }
+    /* Unsigned arithmetic: the conversion of a negative step and the sum
+     * are both reduced mod 2^32. */
+    ref->_seq = ref->_seq + (uint32_t)ref->_step;
+    return MOQ_OK;
+}
+
 static moq_result_t apply_header(moq_locmaf_decoder_t *d, const locmaf_tuples_t *tp,
                                  bool full, moq_locmaf_reason_t *why)
 {
@@ -396,10 +445,11 @@ static moq_result_t apply_header(moq_locmaf_decoder_t *d, const locmaf_tuples_t 
     if (full) {
         locmaf_ref_clear(ref);
     } else if (tp->carried & LM_BIT(MOQ_LOCMAF_FIELD_DELETED_IDS)) {
-        rc = apply_deletions(ref, tp, why);
+        rc = apply_deletions(ref, locmaf_known_ids(&d->_track), tp, why);
         if (rc != MOQ_OK) return rc;
     }
     rc = apply_scalars(d, tp, full, why);
+    if (rc == MOQ_OK) rc = apply_sequence(ref, tp, full, why);
     if (rc != MOQ_OK) return rc;
     if (full && (!(ref->_present & LM_BIT(MOQ_LOCMAF_FIELD_TRUN_SAMPLE_COUNT)) ||
                  !(tp->carried & LM_BIT(MOQ_LOCMAF_FIELD_TFDT_BMDT))))
@@ -416,14 +466,19 @@ static moq_result_t apply_header(moq_locmaf_decoder_t *d, const locmaf_tuples_t 
     if (rc != MOQ_OK) return rc;
 
     /* trun holds int32 offsets in version 1 and uint32 in version 0: a list
-     * with a negative offset must fit int32 throughout. */
+     * with a negative offset must fit int32 throughout, and so must every
+     * list of a track whose trun is always version 1 (section 15.6). -02
+     * does not say what a receiver does with an offset above INT32_MAX on
+     * such a track; this library refuses it, so every chunk it decodes can
+     * be written. */
     if (ref->_present & LM_BIT(5)) {
         bool negative = false, wide = false;
         for (uint32_t i = 0; i < ref->_count[5]; i++) {
             negative |= ref->_ctos[i] < 0;
             wide |= ref->_ctos[i] > INT32_MAX;
         }
-        if (negative && wide) return bad(why, MOQ_LOCMAF_REASON_VALUE_RANGE);
+        if (wide && (negative || locmaf_trun_v1_track(&d->_track)))
+            return bad(why, MOQ_LOCMAF_REASON_VALUE_RANGE);
     }
 
     /* Subsample maps: counts first (bounded before the entry lists are
@@ -590,7 +645,6 @@ static moq_result_t decode_object(moq_locmaf_decoder_t *d, moq_bytes_t payload,
     if (sp.gen_box_count > d->_max_gen_boxes) return bad(why, MOQ_LOCMAF_REASON_LIMIT);
 
     memset(c, 0, sizeof(*c));
-    c->struct_size = (uint32_t)MOQ_LOCMAF_CHUNK_V0_SIZE;
     c->kind = sp.kind;
     if (sp.kind == MOQ_LOCMAF_OBJECT_RAW_BOXES) {
         /* Section 9.3: delivered verbatim; no reference survives it. */
@@ -651,6 +705,7 @@ static moq_result_t decode_object(moq_locmaf_decoder_t *d, moq_bytes_t payload,
     c->gen_boxes = sp.gen_box_count ? d->_gen_boxes : NULL;
     c->gen_box_count = sp.gen_box_count;
     c->mdat_payload = sp.mdat_payload;
+    c->sequence_number = ref->_seq;
     return MOQ_OK;
 }
 
@@ -698,6 +753,9 @@ moq_result_t moq_locmaf_decoder_push(moq_locmaf_decoder_t *d, uint64_t group_id,
     if (chunk.kind == MOQ_LOCMAF_OBJECT_FULL) st->full_headers_decoded++;
     else if (chunk.kind == MOQ_LOCMAF_OBJECT_DELTA) st->delta_headers_decoded++;
     else st->raw_boxes_decoded++;
-    memcpy(out, &chunk, MOQ_LOCMAF_CHUNK_V0_SIZE);
+    size_t extent = out_size >= MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER
+        ? MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER : MOQ_LOCMAF_CHUNK_V0_SIZE;
+    chunk.struct_size = (uint32_t)extent;
+    memcpy(out, &chunk, extent);
     return MOQ_OK;
 }

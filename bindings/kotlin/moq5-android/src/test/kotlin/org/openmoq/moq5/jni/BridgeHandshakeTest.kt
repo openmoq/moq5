@@ -136,19 +136,20 @@ internal class BridgeAbiSkewLowTest {
     }
 
     @Test
-    fun `epoch 19, whose stats carrier had no LOCMAF slots, is refused at the handshake`() {
-        // 19 is the last epoch at which `nativeReceiverStats` filled 27
-        // scalars (18 the last whose receiver carriers had no replacement,
-        // generation or appended stats slots). This Kotlin side reads 34; a
-        // native side still at 19 must be refused before any row runs, never
-        // tolerated as "not observed".
-        assertTrue(NativeBridge.ABI_EPOCH > 19, "this binding must sit past epoch 19, is at ${NativeBridge.ABI_EPOCH}")
-        assertEquals(20, NativeBridge.ABI_EPOCH, "the fixture one epoch back must be 19 for this row to hold; update the row with the next bump")
+    fun `epoch 20, whose add-track carrier had no LOCMAF version slot, is refused at the handshake`() {
+        // 20 is the last epoch at which `nativeSenderAddTrack` read 21
+        // scalars (19 the last at which `nativeReceiverStats` filled 27, 18
+        // the last whose receiver carriers had no replacement, generation or
+        // appended stats slots). This Kotlin side writes 22; a native side
+        // still at 20 would read the first 21 and drop the version, so it
+        // must be refused before any row runs.
+        assertTrue(NativeBridge.ABI_EPOCH > 20, "this binding must sit past epoch 20, is at ${NativeBridge.ABI_EPOCH}")
+        assertEquals(21, NativeBridge.ABI_EPOCH, "the fixture one epoch back must be 20 for this row to hold; update the row with the next bump")
         val bridge = BridgeInitializer()
         val outcome = bridge.initialize(BridgeDsos.image("bridge_epoch_low"))
         assertTrue(outcome is BridgeInit.AbiMismatch, "expected an ABI mismatch, got $outcome")
         outcome as BridgeInit.AbiMismatch
-        assertEquals(19, outcome.observed)
+        assertEquals(20, outcome.observed)
         assertEquals(NativeBridge.ABI_EPOCH, outcome.expected)
         assertFalse(bridge.isReady)
     }

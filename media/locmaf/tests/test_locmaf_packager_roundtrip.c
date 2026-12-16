@@ -106,6 +106,7 @@ static void run_codec(const codec_t *c)
     if (rc != MOQ_OK) fprintf(stderr, "  codec %s: header facts\n", c->name);
     CHECK_RC(rc, MOQ_OK);
     if (rc != MOQ_OK) { moq_cmaf_packager_destroy(p); return; }
+    t.packaging_version = MOQ_LOCMAF_VERSION_0_3;
 
     lm_enc_t e;
     lm_dec_t d;

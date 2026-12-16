@@ -82,6 +82,7 @@ internal object SendTrackConfigCodec {
         sc[SendTrackScalars.MEDIA_TIMELINE_HISTORY_GROUPS] = cfg.mediaTimelineHistoryGroups.toLong()
         sc[SendTrackScalars.HAS_ALT_GROUP] = if (cfg.altGroup != null) 1L else 0L
         sc[SendTrackScalars.ALT_GROUP] = cfg.altGroup?.toLong() ?: 0L
+        sc[SendTrackScalars.LOCMAF_VERSION] = cfg.locmafVersion?.code?.toLong() ?: 0L
         return sc
     }
 }

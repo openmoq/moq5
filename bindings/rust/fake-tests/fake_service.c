@@ -621,6 +621,12 @@ moq_result_t moq_media_sender_add_track(moq_media_sender_t *s, const moq_media_t
                                 sizeof cfg->track_loc_ext &&
         cfg->track_loc_ext && (cfg->track_loc_ext->present & MOQ_LOC_EXT_HAS_CODEC_STRING))
         track_codec = cfg->track_loc_ext->codec_string;
+    /* The LOCMAF packaging version, or '-' when the record is stamped short
+     * of it. */
+    char lm_version[16] = "-";
+    if (cfg->struct_size >= offsetof(moq_media_track_cfg_t, locmaf_version) +
+                                sizeof cfg->locmaf_version)
+        snprintf(lm_version, sizeof lm_version, "%" PRIu32, cfg->locmaf_version);
     char props[80] = "";
     for (size_t i = 0; i < cfg->track_properties.len && i < 32; i++) {
         char one[4];
@@ -633,7 +639,7 @@ moq_result_t moq_media_sender_add_track(moq_media_sender_t *s, const moq_media_t
           "sap_timeline=%s duration=%s media_timeline=%s alt_group=%s priority=%s "
           "extensions=%zu mpeg2ts_app_objects=%d track_properties=%zu dynamic_groups=%d "
           "render_group=%s label=%s mpeg2ts=%s object_packets=%u min_group_ms=%u forward=%d "
-          "properties=[%s] track_codec_string=%.*s struct_size=%u",
+          "properties=[%s] track_codec_string=%.*s locmaf_version=%s struct_size=%u",
           SPAN(cfg->name), (int)cfg->media_type, cfg->packaging, SPAN(cfg->codec), cfg->timescale,
           cfg->init_data.len, SPAN(cfg->role), SPAN(cfg->lang), cfg->is_live ? 1 : 0, cfg->width,
           cfg->height, cfg->framerate_millis, cfg->samplerate, SPAN(cfg->channel_config),
@@ -642,7 +648,7 @@ moq_result_t moq_media_sender_add_track(moq_media_sender_t *s, const moq_media_t
           cfg->track_properties.len, cfg->dynamic_groups ? 1 : 0, render, label, ts,
           cfg->mpeg2ts_object_packets, cfg->mpeg2ts_min_group_ms,
           cfg->mpeg2ts_forward_before_random_access ? 1 : 0, props,
-          SPAN(track_codec), cfg->struct_size);
+          SPAN(track_codec), lm_version, cfg->struct_size);
     moq_result_t rc = (moq_result_t)get("add_track_result");
     if (get("add_track_fail_at") == get("add_track")) rc = MOQ_ERR_NOMEM;
     if (rc != MOQ_OK) return rc;

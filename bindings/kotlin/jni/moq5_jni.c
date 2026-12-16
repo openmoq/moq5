@@ -2645,7 +2645,7 @@ static jint JNICALL moq5_impl_nativeReceiverStats(JNIEnv *env, jobject self, jlo
  * the state itself is always read by the probe row from the C queries. */
 #define MOQ5_TX_ATTACH_SCALARS 9
 #define MOQ5_TX_TRACK_BYTES 6
-#define MOQ5_TX_TRACK_SCALARS 21
+#define MOQ5_TX_TRACK_SCALARS 22
 #define MOQ5_TX_OBJ_SCALARS 9
 #define MOQ5_TX_PROBE_SCALARS 5
 #define MOQ5_TX_STATS_SCALARS 11
@@ -2930,7 +2930,8 @@ static jint JNICALL moq5_impl_nativeSenderAddTrack(JNIEnv *env, jobject self, jl
         sc[5] < 0 || sc[5] > (jlong)UINT32_MAX || sc[7] < 0 || sc[7] > (jlong)UINT32_MAX ||
         sc[10] < 0 || sc[10] > (jlong)UINT32_MAX || sc[12] < 0 || sc[12] > (jlong)UINT32_MAX ||
         sc[14] < 0 || sc[14] > (jlong)UINT32_MAX || sc[18] < 0 || sc[18] > (jlong)UINT32_MAX ||
-        sc[20] < (jlong)INT32_MIN || sc[20] > (jlong)INT32_MAX) {
+        sc[20] < (jlong)INT32_MIN || sc[20] > (jlong)INT32_MAX ||
+        sc[21] < 0 || sc[21] > (jlong)UINT32_MAX) {
         return (jint)MOQ_ERR_INVAL;
     }
 
@@ -2988,6 +2989,7 @@ static jint JNICALL moq5_impl_nativeSenderAddTrack(JNIEnv *env, jobject self, jl
     tcfg.media_timeline_history_groups = (uint32_t)sc[18];
     tcfg.has_alt_group = (sc[19] != 0);
     tcfg.alt_group = (int)sc[20];
+    tcfg.locmaf_version = (uint32_t)sc[21];
 
     /* ADDING A TRACK IS TRANSACTIONAL, IN THE ROOT'S ORDER.
      *

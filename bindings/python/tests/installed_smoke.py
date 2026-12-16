@@ -47,6 +47,7 @@ PUBLIC_NAMES = frozenset({
     "ExtendedTrackEventKind", "ExtendedTrackState", "FatalOrigin",
     "FillConfig", "FillErrorDomain", "FillGroupOrder", "FillReason",
     "FillTerminal", "InitSource", "LocMetadata", "LocationFilter", "LocationFilterKind",
+    "LOCMAF_VERSION_0_3", "LOCMAF_VERSION_0_4",
     "MediaMetadata", "MediaTimeDomain",
     "MediaObject", "MediaTemplate", "MediaType", "MoqError", "MsfRevision", "ObjectLost",
     "ObjectStatus", "OverflowPolicy", "Packaging", "ParseDrop",
@@ -66,6 +67,8 @@ PUBLIC_NAMES = frozenset({
 # of relaxing the origin rule for anything without a __module__.
 PUBLIC_SCALARS = {
     "CATALOG_REFRESH_DISABLED": (int, 2 ** 64 - 1, "moq5._values"),
+    "LOCMAF_VERSION_0_3": (int, 3, "moq5._values"),
+    "LOCMAF_VERSION_0_4": (int, 4, "moq5._values"),
     "TLS_GROUP_SECP256R1": (int, 0x0017, "moq5._values"),
     "TLS_GROUP_X25519": (int, 0x001d, "moq5._values"),
 }

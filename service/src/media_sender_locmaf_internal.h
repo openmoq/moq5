@@ -2,8 +2,9 @@
 #define MOQ_MEDIA_SENDER_LOCMAF_INTERNAL_H
 
 /*
- * The sender's LOCMAF packaging (draft-einarsson-moq-locmaf-01): each
- * track's encoder, and the wire buffer one queued Object is encoded into.
+ * The sender's LOCMAF packaging (draft-einarsson-moq-locmaf-01 and -02):
+ * each track's encoder, and the wire buffer one queued Object is encoded
+ * into.
  *
  * write() takes one CMAF chunk and reserves, before the Object is queued,
  * the buffer its encoding needs (the encoder's bound): one allocation whose

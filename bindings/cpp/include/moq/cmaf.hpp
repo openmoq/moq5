@@ -69,6 +69,13 @@ struct init_info {
     // also nullopt unless the track is protected with no per-sample IV and
     // the box carries a well-formed one.
     std::optional<bytes_view> constant_iv;
+
+    // The trak's mdia/hdlr handler_type ('vide', 'soun', ...; 0 without a
+    // well-formed hdlr) and whether the trak has an EditListBox. Both are
+    // nullopt when the library did not report the block (a record stamped
+    // short of MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST).
+    std::optional<uint32_t> handler_type;
+    std::optional<bool>     has_edit_list;
 };
 
 using sample = moq_cmaf_sample_t;
@@ -116,6 +123,10 @@ inline init_info init_info_from(const moq_cmaf_init_info_t &ci)
         }
         if (ci.default_constant_iv.len > 0)
             out.constant_iv = bytes_view(ci.default_constant_iv);
+    }
+    if (ci.struct_size >= MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST) {
+        out.handler_type  = ci.handler_type;
+        out.has_edit_list = ci.has_edit_list;
     }
     return out;
 }

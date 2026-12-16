@@ -362,6 +362,12 @@ internal object TrustRouteProbe {
     @JvmStatic external fun nativeAddTrackCalls(): Long
 
     /**
+     * The LOCMAF packaging version the last call to the REAL
+     * `moq_media_sender_add_track` carried, as the C read it.
+     */
+    @JvmStatic external fun nativeAddTrackLastLocmafVersion(): Long
+
+    /**
      * Arm the product's ONE-SHOT result-array allocation failure, immediately
      * before the row it is meant for, so no setup row can consume it.
      */

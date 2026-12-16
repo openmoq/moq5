@@ -1,0 +1,15 @@
+{
+  "version": "draft-01",
+  "generatedAt": 1746104606044,
+  "initDataList": [
+    { "id": "v", "type": "inline", "data": "AAAAGGZ0eXBpc282AAAAAGlzbzZjbWZj" }
+  ],
+  "tracks": [
+    { "name": "video", "packaging": "locmaf", "isLive": true, "role": "video",
+      "codec": "avc1.64001f", "initRef": "v", "packagingMetadata": "version=0.4" },
+    { "name": "old", "packaging": "locmaf", "isLive": true, "role": "video",
+      "codec": "avc1.64001f", "initRef": "v", "locmafVersion": "0.3" },
+    { "name": "plain", "packaging": "cmaf", "isLive": true, "role": "video",
+      "codec": "avc1.64001f", "initRef": "v", "packagingMetadata": "version=0.4" }
+  ]
+}

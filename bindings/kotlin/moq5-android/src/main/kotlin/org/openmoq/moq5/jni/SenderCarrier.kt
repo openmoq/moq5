@@ -57,7 +57,8 @@ internal object SendTrackScalars {
     const val MEDIA_TIMELINE_HISTORY_GROUPS = 18
     const val HAS_ALT_GROUP = 19
     const val ALT_GROUP = 20
-    const val COUNT = 21
+    const val LOCMAF_VERSION = 21
+    const val COUNT = 22
 
     /** The out block: the borrowed track token. */
     const val OUT_COUNT = 1

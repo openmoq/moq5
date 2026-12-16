@@ -1,0 +1,23 @@
+{
+  "name": "bmdt-reanchor",
+  "description": "a BMDT discontinuity mid-group re-anchors with a full header",
+  "locmafVersion": "0.4",
+  "draftCommit": "2485d93",
+  "groups": 1,
+  "objects": 4,
+  "files": {
+    "canonical/g000_o000.cmfc": "a9a54b56da06da43b58f6d839d755dfd70edda7415ed71fd36fe689776299f02",
+    "canonical/g000_o001.cmfc": "af958a5b209adb6526abd4c4dbeaaf47520e36be543ca1170936182019fd711e",
+    "canonical/g000_o002.cmfc": "f4f5eb1d69077725846e61959c6688ef3f5028e1f24955e229bfe88a7ae79537",
+    "canonical/g000_o003.cmfc": "58e8218754aaf7730065248fdb36231ad3335f1e2726ed8a3640bcf6db0620ef",
+    "effective/g000_o000.json": "72dd6246dfb941dd2561d05835e8a9b958aec267435a2565a7644da74d63b32e",
+    "effective/g000_o001.json": "ff2fca0ea2833c003bd58f49d3a2df6cab63ca1989b0fe94125839790b76175d",
+    "effective/g000_o002.json": "439865c176425f84ea0b9fb7dae1e93fddda27edccbe8a8a9427ce42ac959734",
+    "effective/g000_o003.json": "7d862b0516258283a25e108e446d92918b5aacd915ba7814eb13d975a2056fca",
+    "init.mp4": "7687cd75458963205546acc3ae5ecdce319a2a04164204de5034c06528441230",
+    "objects/g000_o000.locmafobj": "5b748c635c68420bed4e2c9982efe5339c61d4793c56b724ad3e1a1e3e5bd269",
+    "objects/g000_o001.locmafobj": "f93dfa8a7147dcb5a222e04240c40fd6b7ada15a0958f5ed21ff282841c3b1bd",
+    "objects/g000_o002.locmafobj": "3ccc44283ee79c4e2c9907b31d80783acc6222e8437c33bcd43573369a123383",
+    "objects/g000_o003.locmafobj": "bf339590767b279ba62fec7951e5a7f744a79f5cc4c49c5bbda0811cd62b35c9"
+  }
+}

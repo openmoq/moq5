@@ -55,13 +55,48 @@ const char *moq_locmaf_reason_name(moq_locmaf_reason_t reason)
     }
 }
 
+/* -- Packaging version ------------------------------------------------------ */
+
+const char *moq_locmaf_version_name(moq_locmaf_version_t version)
+{
+    switch (version) {
+    case MOQ_LOCMAF_VERSION_0_3: return "0.3";
+    case MOQ_LOCMAF_VERSION_0_4: return "0.4";
+    default:                     return "";
+    }
+}
+
+moq_locmaf_version_t moq_locmaf_version_from_name(moq_bytes_t name)
+{
+    if (!name.data || name.len != 3) return MOQ_LOCMAF_VERSION_UNSET;
+    if (memcmp(name.data, "0.3", 3) == 0) return MOQ_LOCMAF_VERSION_0_3;
+    if (memcmp(name.data, "0.4", 3) == 0) return MOQ_LOCMAF_VERSION_0_4;
+    return MOQ_LOCMAF_VERSION_UNSET;
+}
+
 /* -- Track facts ------------------------------------------------------------ */
+
+_Static_assert(offsetof(moq_locmaf_track_t, packaging_version) ==
+               MOQ_LOCMAF_TRACK_V0_SIZE,
+               "the facts block starts at the v0 record's end");
+_Static_assert(MOQ_LOCMAF_TRACK_SIZE_THROUGH_FACTS == sizeof(moq_locmaf_track_t),
+               "the facts block leaves no tail padding");
+_Static_assert(offsetof(moq_locmaf_chunk_t, _reserved_tail) == MOQ_LOCMAF_CHUNK_V0_SIZE,
+               "the chunk's appended words start at the v0 record's end");
+
+/* The largest extent size holds (size >= the v0 record). */
+static size_t track_extent(size_t size)
+{
+    return size >= MOQ_LOCMAF_TRACK_SIZE_THROUGH_FACTS
+        ? MOQ_LOCMAF_TRACK_SIZE_THROUGH_FACTS : MOQ_LOCMAF_TRACK_V0_SIZE;
+}
 
 void moq_locmaf_track_init_sized(moq_locmaf_track_t *track, size_t track_size)
 {
     if (!track || track_size < MOQ_LOCMAF_TRACK_V0_SIZE) return;
-    memset(track, 0, sizeof(*track));
-    track->struct_size = (uint32_t)sizeof(*track);
+    size_t n = track_extent(track_size);
+    memset(track, 0, n);
+    track->struct_size = (uint32_t)n;
 }
 
 moq_result_t locmaf_track_read(const moq_locmaf_track_t *track,
@@ -72,13 +107,25 @@ moq_result_t locmaf_track_read(const moq_locmaf_track_t *track,
     memcpy(&size, &track->struct_size, sizeof(size));
     if (size < MOQ_LOCMAF_TRACK_V0_SIZE) return MOQ_ERR_INVAL;
     moq_locmaf_track_t t;
-    memcpy(&t, track, MOQ_LOCMAF_TRACK_V0_SIZE);
+    memset(&t, 0, sizeof(t));
+    memcpy(&t, track, track_extent(size));
     if (t.default_per_sample_iv_size != 0 && t.default_per_sample_iv_size != 8 &&
         t.default_per_sample_iv_size != 16)
         return MOQ_ERR_INVAL;
+    /* A record that stops before the facts block is what the v0 header
+     * described: a version 0.3 track. One that covers it must choose. */
+    if (size < MOQ_LOCMAF_TRACK_SIZE_THROUGH_FACTS) {
+        t.packaging_version = MOQ_LOCMAF_VERSION_0_3;
+    } else if (t.packaging_version == MOQ_LOCMAF_VERSION_UNSET) {
+        return MOQ_ERR_INVAL;
+    } else if (t.packaging_version != MOQ_LOCMAF_VERSION_0_3 &&
+               t.packaging_version != MOQ_LOCMAF_VERSION_0_4) {
+        return MOQ_ERR_UNSUPPORTED;
+    }
     t.struct_size = (uint32_t)sizeof(t);
     t._reserved[0] = 0;
     t._reserved[1] = 0;
+    memset(t._reserved_facts, 0, sizeof(t._reserved_facts));
     *out = t;
     return MOQ_OK;
 }
@@ -91,24 +138,36 @@ moq_result_t moq_locmaf_track_from_cmaf(const moq_cmaf_init_info_t *init,
     uint32_t stamp;
     memcpy(&stamp, &init->struct_size, sizeof(stamp));
     if (stamp < MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV) return MOQ_ERR_INVAL;
-    if (init->trak_count != 1 || !init->has_trex || init->track_id == 0)
+    size_t n = track_extent(out_size);
+    bool facts = n >= MOQ_LOCMAF_TRACK_SIZE_THROUGH_FACTS;
+    if (facts && stamp < MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST) return MOQ_ERR_INVAL;
+    /* The caller's record is read from a copy of its extent. */
+    moq_cmaf_init_info_t in;
+    memset(&in, 0, sizeof(in));
+    memcpy(&in, init, stamp < sizeof(in) ? stamp : sizeof(in));
+    if (in.trak_count != 1 || !in.has_trex || in.track_id == 0)
         return MOQ_ERR_PROTO;
-    bool prot = init->has_cenc && init->default_is_protected == 1;
-    uint8_t iv = prot ? init->default_per_sample_iv_size : 0;
+    bool prot = in.has_cenc && in.default_is_protected == 1;
+    uint8_t iv = prot ? in.default_per_sample_iv_size : 0;
     if (iv != 0 && iv != 8 && iv != 16) return MOQ_ERR_PROTO;
 
     moq_locmaf_track_t t;
     memset(&t, 0, sizeof(t));
-    t.struct_size = (uint32_t)sizeof(t);
-    t.track_id = init->track_id;
+    t.struct_size = (uint32_t)n;
+    t.track_id = in.track_id;
     t.trex_default_sample_description_index =
-        init->trex_default_sample_description_index;
-    t.trex_default_sample_duration = init->trex_default_sample_duration;
-    t.trex_default_sample_size = init->trex_default_sample_size;
-    t.trex_default_sample_flags = init->trex_default_sample_flags;
+        in.trex_default_sample_description_index;
+    t.trex_default_sample_duration = in.trex_default_sample_duration;
+    t.trex_default_sample_size = in.trex_default_sample_size;
+    t.trex_default_sample_flags = in.trex_default_sample_flags;
     t.is_protected = prot;
     t.default_per_sample_iv_size = iv;
-    memcpy(out, &t, sizeof(t));
+    if (facts) {
+        t.packaging_version = MOQ_LOCMAF_VERSION_UNSET;
+        t.handler_type = in.handler_type;
+        t.has_edit_list = in.has_edit_list;
+    }
+    memcpy(out, &t, n);
     return MOQ_OK;
 }
 
@@ -585,7 +644,8 @@ moq_result_t locmaf_raw_chunk_check(const moq_locmaf_track_t *track,
             rc = rb_moof(&bx, iv);
             continue;
         }
-        if (moof || !locmaf_gen_box_type_ok(bx.type)) { rc = RB_UNSUPPORTED; break; }
+        /* Before the moof, or between it and its mdat (section 8.4). */
+        if (!locmaf_gen_box_type_ok(bx.type)) { rc = RB_UNSUPPORTED; break; }
         bool *seen = bx.type == LM_FOURCC('s','t','y','p') ? &styp
                    : bx.type == LM_FOURCC('p','r','f','t') ? &prft : NULL;
         if (seen && *seen) { rc = RB_MALFORMED; break; }
@@ -761,6 +821,7 @@ moq_result_t locmaf_tuples(moq_bytes_t block, bool is_full,
     uint64_t unknown[LM_UNKNOWN_FIELDS];
     size_t unknown_n = 0;
     size_t pos = 0;
+    const uint32_t known = locmaf_known_ids(track);
     /* The block is framed (locmaf_tuples_framing), so each read succeeds;
      * every tuple consumes at least two bytes. */
     while (pos < block.len) {
@@ -772,12 +833,16 @@ moq_result_t locmaf_tuples(moq_bytes_t block, bool is_full,
             bytes = (moq_bytes_t){ v ? block.data + pos : NULL, (size_t)v };
             pos += (size_t)v;
         }
-        if (id < LM_IDS && (LM_KNOWN_IDS & LM_BIT(id))) {
+        if (id < LM_IDS && (known & LM_BIT(id))) {
             if (out->carried & LM_BIT(id)) {
                 lm_why(why, MOQ_LOCMAF_REASON_DUPLICATE_FIELD);
                 return MOQ_ERR_PROTO;
             }
+            /* Sections 10.1, 10.5, 12.2: IDs 10 and 18 only in a full
+             * header, 20 and 27 only in a delta. */
             if ((id == MOQ_LOCMAF_FIELD_TFDT_BMDT && !is_full) ||
+                (id == MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_NUMBER && !is_full) ||
+                (id == MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_STEP && is_full) ||
                 (id == MOQ_LOCMAF_FIELD_DELETED_IDS && is_full)) {
                 lm_why(why, MOQ_LOCMAF_REASON_FIELD_KIND);
                 return MOQ_ERR_PROTO;

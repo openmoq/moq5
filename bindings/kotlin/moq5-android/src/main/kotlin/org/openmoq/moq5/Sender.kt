@@ -150,7 +150,11 @@ internal fun PackagingKind.nativeOrdinal(): Int =
  * [maxObjectSap], [trackDuration] and [altGroup]. Content-protection
  * reference ids (CMSF §4.1.2) are not carried yet. A [PackagingKind.Locmaf]
  * track takes its CMAF Header in [initData] as a CMAF track does, and each
- * write is one CMAF chunk; the C judges both.
+ * write is one CMAF chunk; the C judges both. Its [locmafVersion] is the
+ * packaging version its catalog entry names (`null` is
+ * [LocmafVersion.V0_3]); [LocmafVersion.V0_4] needs an MSF-02 sender. The C
+ * refuses a version on a track of another packaging and 0.4 on an MSF-01
+ * sender (`INVAL`), and a version it does not implement (`UNSUPPORTED`).
  */
 public data class SendTrackConfig(
     public val name: TrackName,
@@ -176,6 +180,7 @@ public data class SendTrackConfig(
     public val emitMediaTimeline: Boolean = false,
     public val mediaTimelineHistoryGroups: UInt = 8u,
     public val altGroup: Int? = null,
+    public val locmafVersion: LocmafVersion? = null,
 ) {
     init {
         require(name.size > 0) { "a track name is non-empty (moq_media_track_cfg_t.name is required)" }

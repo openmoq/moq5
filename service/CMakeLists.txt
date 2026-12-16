@@ -131,10 +131,11 @@ if(TARGET moq::mpeg2ts)
     set(_MOQ_SERVICE_TS_DEFS MOQ_SERVICE_HAVE_MPEG2TS=1)
     set(_MOQ_SERVICE_TS_LIBS moq::mpeg2ts)
 endif()
-# LOCMAF packaging (draft-einarsson-moq-locmaf-01): the receiver's decoding
-# stage and the sender's encoder come from moq::locmaf when it is in the
-# build. Without it LOCMAF tracks have no delivery path and the sender
-# refuses them (MOQ_ERR_UNSUPPORTED); the ABI is the same either way.
+# LOCMAF packaging (versions 0.3 and 0.4, draft-einarsson-moq-locmaf-01 and
+# -02): the receiver's decoding stage and the sender's encoder come from
+# moq::locmaf when it is in the build. Without it LOCMAF tracks have no
+# delivery path and the sender refuses them (MOQ_ERR_UNSUPPORTED); the ABI is
+# the same either way.
 set(_MOQ_SERVICE_LM_DEFS "")
 set(_MOQ_SERVICE_LM_LIBS "")
 set(_MOQ_SERVICE_LM_SOURCES "")

@@ -20,6 +20,10 @@ _constants = _native.constants
 # TLS NamedGroup codepoints. The native provider decides availability.
 TLS_GROUP_X25519 = _constants["TLS_GROUP_X25519"]
 TLS_GROUP_SECP256R1 = _constants["TLS_GROUP_SECP256R1"]
+# The LOCMAF packaging versions (MOQ_LOCMAF_VERSION_0_3 and _0_4 of
+# <moq/locmaf.h>, an open set): draft-einarsson-moq-locmaf-01 and -02.
+LOCMAF_VERSION_0_3 = 3
+LOCMAF_VERSION_0_4 = 4
 
 
 class Protocol(IntEnum):
@@ -557,7 +561,7 @@ class ReceiverStats:
 
     The LOCMAF block (`locmaf_objects_rebuilt` through `locmaf_resets`) is a
     second native block, all present or all None, counting LOCMAF tracks
-    (draft-einarsson-moq-locmaf-01). Each LOCMAF Object a track subscription
+    (draft-einarsson-moq-locmaf-01 and -02). Each LOCMAF Object a track subscription
     receives is counted once: `locmaf_objects_rebuilt` (decoded and handed to
     delivery as canonical CMAF; the queue may still drop it),
     `locmaf_objects_undecodable` (malformed, unsupported, without its
@@ -632,7 +636,7 @@ class ReceiverTerminal:
 
 class Packaging(IntEnum):
     """Structured media packaging; unknown future values stay integers.
-    LOCMAF (draft-einarsson-moq-locmaf-01) is a track's packaging only: the
+    LOCMAF (draft-einarsson-moq-locmaf-01 and -02) is a track's packaging only: the
     service rebuilds its Objects as canonical CMAF, so they read CMAF."""
 
     RAW = _constants["MEDIA_PACKAGING_RAW"]
@@ -1330,6 +1334,12 @@ class SendTrackConfig:
     # LOC-05, or AUTO and still unresolved with an endpoint offering draft 22
     # alone.
     codec_string_property: bool = False
+    # A LOCMAF track's packaging version (LOCMAF_VERSION_0_3 or _0_4); None
+    # is 0.3. A 0.4 track's catalog entry carries
+    # packagingMetadata "version=0.4", an MSF-02 field: the service refuses
+    # it on an MSF-01 sender, a version on another packaging, and a version
+    # it does not implement. Any value in 0..2**32-1 passes through.
+    locmaf_version: int | None = None
 
     def __post_init__(self) -> None:
         for field in ("name", "codec", "init_data", "role", "lang",
@@ -1359,6 +1369,10 @@ class SendTrackConfig:
                 self, "track_duration_ms",
                 _bounded_integer(self.track_duration_ms, "track_duration_ms",
                                  _UINT64_MAX))
+        if self.locmaf_version is not None:
+            object.__setattr__(
+                self, "locmaf_version",
+                _bounded_integer(self.locmaf_version, "locmaf_version", _UINT32_MAX))
         # value rules, mirrored from the service so a malformed track is
         # refused here rather than at the native boundary
         if not self.name:

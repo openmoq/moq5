@@ -5,8 +5,10 @@
  * parser and validator.
  */
 #include "locmaf_fixtures.h"
+#include "media_builders.h"
 
 #include <moq/cmaf.h>
+#include <moq/vi64.h>
 
 static void test_fixture_bytes(void)
 {
@@ -413,6 +415,237 @@ static void test_cross_parse(void)
     }
 }
 
+/* -- Version 0.4: the mfhd sequence number and the trun version ------------- */
+
+
+static moq_locmaf_track_t track_ver(moq_locmaf_version_t v, uint32_t handler, bool elst)
+{
+    moq_locmaf_track_t t = lm_track_v();
+    t.packaging_version = v;
+    t.handler_type = handler;
+    t.has_edit_list = elst;
+    return t;
+}
+
+typedef struct one {
+    moq_locmaf_sample_t s[4];
+    uint8_t             payload[16];
+    moq_locmaf_chunk_t  c;
+} one_t;
+
+/* A full chunk of n 4-byte samples with the given offsets. */
+static void one_chunk(one_t *o, uint32_t n, const int64_t *ctos, uint32_t seq)
+{
+    memset(o, 0, sizeof(*o));
+    lm_fill(o->payload, sizeof(o->payload), 0x11);
+    for (uint32_t i = 0; i < n; i++) {
+        o->s[i].duration = 3000;
+        o->s[i].size = 4;
+        o->s[i].flags = 0x01010000u;
+        o->s[i].composition_offset = ctos ? ctos[i] : 0;
+        o->s[i].offset = 4u * i;
+    }
+    o->c.struct_size = (uint32_t)MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER;
+    o->c.kind = MOQ_LOCMAF_OBJECT_FULL;
+    o->c.sample_description_index = 1;
+    o->c.sample_count = n;
+    o->c.samples = n ? o->s : NULL;
+    o->c.mdat_payload = (moq_bytes_t){ n ? o->payload : NULL, 4u * n };
+    o->c.sequence_number = seq;
+}
+
+static moq_result_t write_one(const moq_locmaf_track_t *t, const one_t *o, uint8_t *out,
+                              size_t cap, size_t *len)
+{
+    return moq_locmaf_write_cmaf(t, &o->c, out, cap, len);
+}
+
+/* The trun version byte of a written chunk; -1 without a trun. */
+static int trun_version(const uint8_t *b, size_t n, uint32_t *flags)
+{
+    size_t at = lm_find_box(b, n, "trun");
+    if (at == SIZE_MAX || at + 12 > n) return -1;
+    if (flags) *flags = ((uint32_t)b[at + 9] << 16) | ((uint32_t)b[at + 10] << 8) | b[at + 11];
+    return b[at + 8];
+}
+
+static void test_v04_sequence_number(void)
+{
+    uint8_t out[256];
+    size_t len = 0;
+    one_t o;
+    moq_locmaf_track_t t4 = track_ver(MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_SOUN, false);
+    moq_locmaf_track_t t3 = track_ver(MOQ_LOCMAF_VERSION_0_3, MOQ_TEST_HANDLER_SOUN, false);
+
+    /* mfhd_seq: the effective number at moof + 20 (moof and mfhd headers,
+     * then the mfhd version and flags). */
+    one_chunk(&o, 1, NULL, 0x01020304u);
+    CHECK_RC(write_one(&t4, &o, out, sizeof(out), &len), MOQ_OK);
+    CHECK(len > 24 && memcmp(out + 12, "mfhd", 4) == 0);
+    CHECK(out[20] == 0x01 && out[21] == 0x02 && out[22] == 0x03 && out[23] == 0x04);
+    one_chunk(&o, 1, NULL, 0xFFFFFFFFu);
+    CHECK_RC(write_one(&t4, &o, out, sizeof(out), &len), MOQ_OK);
+    CHECK(out[20] == 0xFF && out[21] == 0xFF && out[22] == 0xFF && out[23] == 0xFF);
+
+    /* A chunk record that stops before sequence_number writes 0: the word
+     * is not read. */
+    one_chunk(&o, 1, NULL, 0x01020304u);
+    o.c.struct_size = (uint32_t)MOQ_LOCMAF_CHUNK_V0_SIZE;
+    CHECK_RC(write_one(&t4, &o, out, sizeof(out), &len), MOQ_OK);
+    CHECK(out[20] == 0 && out[21] == 0 && out[22] == 0 && out[23] == 0);
+    CHECK_RC(write_one(&t3, &o, out, sizeof(out), &len), MOQ_OK);
+    CHECK(out[20] == 0 && out[23] == 0);
+
+    /* 0.3: sequence_number 0 only. */
+    one_chunk(&o, 1, NULL, 0);
+    CHECK_RC(write_one(&t3, &o, out, sizeof(out), &len), MOQ_OK);
+    CHECK(out[20] == 0 && out[23] == 0);
+    one_chunk(&o, 1, NULL, 7);
+    memset(out, 0xA5, sizeof(out));
+    CHECK_RC(write_one(&t3, &o, out, sizeof(out), &len), MOQ_ERR_INVAL);
+    CHECK(out[0] == 0xA5);
+}
+
+static void test_v04_trun_version(void)
+{
+    static const int64_t zeros[2] = { 0, 0 }, pos[2] = { 0, 3000 },
+                         neg[2] = { -3000, 3000 }, aneg[2] = { -1, 0 };
+    static const struct {
+        moq_locmaf_version_t v; uint32_t handler; bool elst;
+        uint32_t n; const int64_t *ctos; int version; bool cto_flag;
+    } rows[] = {
+        /* trun_v04_vide_no_elst: version 1 in every chunk, with no
+         * composition-offset flag when every offset is 0 */
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_VIDE, false, 2, zeros, 1, false },
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_VIDE, false, 2, pos, 1, true },
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_VIDE, false, 0, NULL, 1, false },
+        /* trun_v04_vide_elst: version 0 unless an offset is negative */
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_VIDE, true, 2, pos, 0, true },
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_VIDE, true, 2, neg, 1, true },
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_VIDE, true, 0, NULL, 0, false },
+        /* trun_v04_other: by the offsets alone, edit list or not */
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_SOUN, false, 2, zeros, 0, false },
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_SOUN, false, 2, aneg, 1, true },
+        { MOQ_LOCMAF_VERSION_0_4, 0, false, 2, zeros, 0, false },
+        { MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_SOUN, false, 0, NULL, 0, false },
+        /* trun_v03: by the offsets alone, whatever the handler */
+        { MOQ_LOCMAF_VERSION_0_3, MOQ_TEST_HANDLER_VIDE, false, 2, zeros, 0, false },
+        { MOQ_LOCMAF_VERSION_0_3, MOQ_TEST_HANDLER_VIDE, false, 0, NULL, 0, false },
+        { MOQ_LOCMAF_VERSION_0_3, MOQ_TEST_HANDLER_VIDE, false, 2, neg, 1, true },
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        moq_locmaf_track_t t = track_ver(rows[i].v, rows[i].handler, rows[i].elst);
+        one_t o;
+        one_chunk(&o, rows[i].n, rows[i].ctos, 0);
+        uint8_t out[256];
+        size_t len = 0;
+        moq_result_t rc = write_one(&t, &o, out, sizeof(out), &len);
+        CHECK_RC(rc, MOQ_OK);
+        if (rc != MOQ_OK) continue;
+        uint32_t flags = 0;
+        int got = trun_version(out, len, &flags);
+        if (got != rows[i].version) fprintf(stderr, "  trun row %zu\n", i);
+        CHECK_EQ(got, rows[i].version);
+        CHECK_EQ((flags & 0x800u) != 0, rows[i].cto_flag);
+    }
+}
+
+/* Version 0.4 video without an edit list: an offset above INT32_MAX fits no
+ * trun the track can write, so the writer and the decoder both refuse it.
+ * Other tracks write it in a version 0 trun. */
+static void test_v04_wide_offset(void)
+{
+    static const int64_t wide[1] = { (int64_t)INT32_MAX + 1 };
+    static const struct { uint32_t handler; bool elst; moq_result_t wr; } rows[] = {
+        { MOQ_TEST_HANDLER_VIDE, false, MOQ_ERR_INVAL },
+        { MOQ_TEST_HANDLER_VIDE, true, MOQ_OK },
+        { MOQ_TEST_HANDLER_SOUN, false, MOQ_OK },
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        moq_locmaf_track_t t = track_ver(MOQ_LOCMAF_VERSION_0_4, rows[i].handler, rows[i].elst);
+        one_t o;
+        one_chunk(&o, 1, wide, 0);
+        uint8_t out[256];
+        size_t len = 0;
+        CHECK_RC(write_one(&t, &o, out, sizeof(out), &len), rows[i].wr);
+        if (rows[i].wr == MOQ_OK) CHECK_EQ(trun_version(out, len, NULL), 0);
+
+        /* The same offset in a full header: BMDT 0, one sample, ID 5 =
+         * [zigzag 2^31]. */
+        uint8_t props[32], obj[64];
+        size_t p = 0;
+        props[p++] = 0x0A; props[p++] = 0x00;
+        props[p++] = 0x0E; props[p++] = 0x01;
+        uint8_t elem[16];
+        size_t el = moq_vi64_encode((uint64_t)1 << 32, elem, sizeof(elem));
+        props[p++] = 0x05;
+        p += moq_vi64_encode(el, props + p, sizeof(props) - p);
+        memcpy(props + p, elem, el);
+        p += el;
+        size_t n = 0;
+        n += moq_vi64_encode(MOQ_LOCMAF_ELEMENT_FULL_HEADER, obj + n, sizeof(obj) - n);
+        n += moq_vi64_encode(p, obj + n, sizeof(obj) - n);
+        memcpy(obj + n, props, p);
+        n += p;
+        lm_fill(obj + n, 4, 0x22);
+        n += 4;
+        lm_dec_t dec;
+        CHECK_RC(lm_dec_open(&dec, &t, 0, 0, 0), MOQ_OK);
+        moq_locmaf_chunk_t ch;
+        moq_locmaf_reason_t why = MOQ_LOCMAF_REASON_NONE;
+        moq_result_t rc = moq_locmaf_decoder_push(&dec.d, 0, 0, (moq_bytes_t){ obj, n }, &ch,
+                                                  sizeof(ch), &why);
+        if (rows[i].wr == MOQ_OK) {
+            CHECK_RC(rc, MOQ_OK);
+            if (rc == MOQ_OK) CHECK(ch.samples[0].composition_offset == (int64_t)INT32_MAX + 1);
+        } else {
+            CHECK_RC(rc, MOQ_ERR_PROTO);
+            CHECK_EQ(why, MOQ_LOCMAF_REASON_VALUE_RANGE);
+        }
+        lm_dec_close(&dec);
+    }
+}
+
+/* fixture_goldens_v04: the golden sequences decoded and written on a 0.4
+ * track. With seq 0 the only change is the trun version byte, and only on
+ * a video track without an edit list. */
+static void test_v04_fixture_bytes(void)
+{
+    static const struct { uint32_t handler; bool elst; } kinds[] = {
+        { MOQ_TEST_HANDLER_VIDE, false }, { MOQ_TEST_HANDLER_VIDE, true }, { MOQ_TEST_HANDLER_SOUN, false },
+    };
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+        for (size_t s = 0; s < lm_sequence_count; s++) {
+            const lm_sequence_t *seq = &lm_sequences[s];
+            moq_locmaf_track_t track = lm_fixture_track(&seq->items[0]);
+            track.packaging_version = MOQ_LOCMAF_VERSION_0_4;
+            track.handler_type = kinds[k].handler;
+            track.has_edit_list = kinds[k].elst;
+            lm_dec_t dec;
+            CHECK_RC(lm_dec_open(&dec, &track, 0, 0, 0), MOQ_OK);
+            for (size_t i = 0; i < seq->count; i++) {
+                const lm_fixture_t *f = &seq->items[i];
+                uint8_t obj[512], want[512], got[512];
+                size_t on = lm_fixture_object(f, obj, sizeof(obj));
+                size_t wn = lm_fixture_canonical(f, want, sizeof(want));
+                size_t gn = 0;
+                moq_locmaf_reason_t why;
+                moq_result_t rc = lm_decode_write(&dec, &track, 0, f->object_id, obj, on, got,
+                                                  sizeof(got), &gn, &why);
+                if (rc != MOQ_OK) fprintf(stderr, "  fixture %s (%s) kind %zu\n", f->name,
+                                          moq_locmaf_reason_name(why), k);
+                CHECK_RC(rc, MOQ_OK);
+                if (rc != MOQ_OK) continue;
+                size_t at = lm_find_box(want, wn, "trun");
+                if (kinds[k].handler == MOQ_TEST_HANDLER_VIDE && !kinds[k].elst && at != SIZE_MAX)
+                    want[at + 8] = 1;
+                CHECK_BYTES(got, gn, want, wn);
+            }
+            lm_dec_close(&dec);
+        }
+    }
+}
+
 int main(void)
 {
     test_fixture_bytes();
@@ -420,5 +653,9 @@ int main(void)
     test_consistency();
     test_raw_boxes_refused();
     test_cross_parse();
+    test_v04_sequence_number();
+    test_v04_trun_version();
+    test_v04_wide_offset();
+    test_v04_fixture_bytes();
     return lm_finish("locmaf_write");
 }

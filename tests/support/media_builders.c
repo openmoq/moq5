@@ -266,19 +266,21 @@ size_t moq_test_build_cmaf_init_cenc_ex(uint8_t *out, uint32_t track_id,
     return p;
 }
 
-size_t moq_test_build_cmaf_init_trex(uint8_t *out, uint32_t track_id,
-                                     uint32_t timescale,
-                                     const uint32_t trex4[4],
-                                     unsigned traks, bool with_mvex)
+static size_t build_cmaf_init_trex(uint8_t *out, uint32_t track_id,
+                                   uint32_t timescale, const uint32_t trex4[4],
+                                   unsigned traks, bool with_mvex,
+                                   bool with_hdlr, uint32_t handler)
 {
     static const uint8_t avcc[] = { 0x01, 0x64, 0x00, 0x1E, 0xFF };
-    /* One trak: tkhd(24) mdia(mdhd(28) minf(stbl(stsd(avc1(78 + avcC))))). */
+    /* One trak: tkhd(24) mdia(mdhd(28) [hdlr(33)]
+     * minf(stbl(stsd(avc1(78 + avcC))))). */
     size_t avcc_box = 8 + sizeof(avcc);
     size_t avc1_box = 8 + 78 + avcc_box;
     size_t stsd_box = 8 + 8 + avc1_box;
     size_t stbl_box = 8 + stsd_box;
     size_t minf_box = 8 + stbl_box;
-    size_t mdia_box = 8 + 28 + minf_box;
+    size_t hdlr_box = with_hdlr ? 33 : 0;
+    size_t mdia_box = 8 + 28 + hdlr_box + minf_box;
     size_t trak_box = 8 + 24 + mdia_box;
     size_t moov_box = 8 + (size_t)traks * trak_box + (with_mvex ? 40 : 0);
 
@@ -303,6 +305,15 @@ size_t moq_test_build_cmaf_init_trex(uint8_t *out, uint32_t track_id,
         wr32(out + p, 0); p += 4;
         wr32(out + p, timescale); p += 4;
         wr32(out + p, 0); p += 4;
+        if (with_hdlr) {
+            /* version and flags, pre_defined, handler_type, three reserved
+             * words, an empty name. */
+            p += moq_test_box_hdr(out + p, 33, "hdlr");
+            wr32(out + p, 0); p += 4;
+            wr32(out + p, 0); p += 4;
+            wr32(out + p, handler); p += 4;
+            memset(out + p, 0, 13); p += 13;
+        }
         p += moq_test_box_hdr(out + p, (uint32_t)minf_box, "minf");
         p += moq_test_box_hdr(out + p, (uint32_t)stbl_box, "stbl");
         p += moq_test_box_hdr(out + p, (uint32_t)stsd_box, "stsd");
@@ -319,4 +330,23 @@ size_t moq_test_build_cmaf_init_trex(uint8_t *out, uint32_t track_id,
     if (with_mvex)
         p += put_mvex_trex(out + p, track_id, trex4);
     return p;
+}
+
+size_t moq_test_build_cmaf_init_trex(uint8_t *out, uint32_t track_id,
+                                     uint32_t timescale,
+                                     const uint32_t trex4[4],
+                                     unsigned traks, bool with_mvex)
+{
+    return build_cmaf_init_trex(out, track_id, timescale, trex4, traks,
+                                with_mvex, false, 0);
+}
+
+size_t moq_test_build_cmaf_init_trex_hdlr(uint8_t *out, uint32_t track_id,
+                                          uint32_t timescale,
+                                          const uint32_t trex4[4],
+                                          unsigned traks, bool with_mvex,
+                                          uint32_t handler)
+{
+    return build_cmaf_init_trex(out, track_id, timescale, trex4, traks,
+                                with_mvex, true, handler);
 }

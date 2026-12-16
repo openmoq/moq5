@@ -1287,7 +1287,13 @@ PIN_AT(moq_cmaf_init_info_t, default_skip_byte_block, 130, 98, 98);
 PIN_AT(moq_cmaf_init_info_t, default_constant_iv, 136, 100, 100);
 _Static_assert(MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV == ABI_PICK(152, 108, 108),
                "moq_cmaf_init_info_t: extent through default_constant_iv");
-PIN_SIZE(moq_cmaf_init_info_t, 152, 108, 108);
+/* The edit-list block starts where default_constant_iv ends, with no tail
+ * padding before it on any data model, and ends the struct. */
+PIN_AT(moq_cmaf_init_info_t, handler_type, 152, 108, 108);
+PIN_AT(moq_cmaf_init_info_t, has_edit_list, 156, 112, 112);
+_Static_assert(MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST == ABI_PICK(160, 116, 116),
+               "moq_cmaf_init_info_t: extent through _reserved_edit_list");
+PIN_SIZE(moq_cmaf_init_info_t, 160, 116, 116);
 PIN_AT(moq_media_receiver_info_t, max_bytes, 16, 16, 16);
 PIN_AT(moq_media_receiver_info_t, companion_profile, 28, 28, 28);
 PIN_AT(moq_media_receiver_info_t, track_events_polled, 40, 40, 40);
@@ -1355,6 +1361,7 @@ PIN_AFTER(moq_media_track_cfg_t, mpeg2ts_forward_before_random_access,
           dynamic_groups);
 PIN_AFTER(moq_media_track_cfg_t, label, group_order);
 PIN_AFTER(moq_media_track_cfg_t, group_order, track_loc_ext);
+PIN_AFTER(moq_media_track_cfg_t, track_loc_ext, locmaf_version);
 PIN_AFTER(moq_media_send_object_t, metadata, loc_ext);
 _Static_assert(offsetof(moq_media_track_cfg_t, track_properties) ==
                ABI_SIZEOF_THROUGH(moq_media_track_cfg_t,

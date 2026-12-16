@@ -96,7 +96,7 @@ moq_result_t moq_locmaf_encoder_init(moq_locmaf_encoder_t *e, size_t e_size,
     e->_max_subsamples = lim.subsamples;
     e->_max_gen_boxes = lim.gen_boxes;
     (void)encoder_layout(&lim, c.storage, e, &need);
-    e->_stats.struct_size = (uint32_t)MOQ_LOCMAF_ENCODER_STATS_V0_SIZE;
+    e->_stats.struct_size = (uint32_t)sizeof(e->_stats);
     return MOQ_OK;
 }
 
@@ -107,9 +107,15 @@ moq_result_t moq_locmaf_encoder_get_stats(const moq_locmaf_encoder_t *e,
     if (!e || !out || out_size < MOQ_LOCMAF_ENCODER_STATS_V0_SIZE ||
         e->struct_size != sizeof(*e))
         return MOQ_ERR_INVAL;
+    _Static_assert(MOQ_LOCMAF_ENCODER_STATS_SIZE_THROUGH_BOXES_NOT_CARRIED ==
+                       sizeof(moq_locmaf_encoder_stats_t),
+                   "boxes_not_carried is the stats record's last extent");
+    size_t n = out_size >= MOQ_LOCMAF_ENCODER_STATS_SIZE_THROUGH_BOXES_NOT_CARRIED
+                   ? MOQ_LOCMAF_ENCODER_STATS_SIZE_THROUGH_BOXES_NOT_CARRIED
+                   : MOQ_LOCMAF_ENCODER_STATS_V0_SIZE;
     moq_locmaf_encoder_stats_t s = e->_stats;
-    s.struct_size = (uint32_t)MOQ_LOCMAF_ENCODER_STATS_V0_SIZE;
-    memcpy(out, &s, MOQ_LOCMAF_ENCODER_STATS_V0_SIZE);
+    s.struct_size = (uint32_t)n;
+    memcpy(out, &s, n);
     return MOQ_OK;
 }
 
@@ -136,6 +142,8 @@ typedef struct rep {
     const moq_locmaf_sample_t    *samples;
     const moq_locmaf_subsample_t *subs;
     const uint8_t                *ivs;
+    uint32_t                      seq;   /* 0.4: the mfhd sequence_number; 0.3: 0 */
+    int32_t                       step;  /* the sequence step a delta leaves */
 } rep_t;
 
 static int64_t rep_elem(const rep_t *r, unsigned id, size_t i)
@@ -215,6 +223,16 @@ static void stage_rep(moq_locmaf_ref_state_t *slot, const rep_t *r)
         if (id == 9 && r->count[9]) memcpy(slot->_ivs, r->ivs, r->count[9]);
     }
     slot->_scalar[MOQ_LOCMAF_FIELD_TFDT_BMDT] = r->scalar[MOQ_LOCMAF_FIELD_TFDT_BMDT];
+    slot->_seq = r->seq;
+    slot->_step = r->step;
+}
+
+/* Section 12.3: the step from the previous sequence number, reduced modulo
+ * 2^32 into [-2^31, 2^31 - 1], so 0xFFFFFFFF to 0 is +1. */
+static int32_t seq_step(uint32_t prev, uint32_t cur)
+{
+    uint32_t d = cur - prev;
+    return d <= (uint32_t)INT32_MAX ? (int32_t)d : -(int32_t)(UINT32_MAX - d) - 1;
 }
 
 /* -- Emission -------------------------------------------------------------------- */
@@ -301,8 +319,21 @@ static void emit_props(sink_t *s, const rep_t *cur, const moq_locmaf_ref_state_t
             emit_list(s, id, cur, prev, delta);
         }
     }
-    if (!delta) return;
-    /* Section 12.3: the fields that leave the reference, in one list. */
+    /* Section 12.3: a full header carries the number when it is not 0; a
+     * delta carries the step's change whenever the step changes, never a
+     * deletion of it. On 0.3 both stay 0, so neither is written. */
+    if (!delta) {
+        if (cur->seq) {
+            s_vi(s, MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_NUMBER);
+            s_vi(s, cur->seq);
+        }
+        return;
+    }
+    if (cur->step != prev->_step) {
+        s_vi(s, MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_STEP);
+        s_vi(s, locmaf_zz_enc((int64_t)cur->step - prev->_step));
+    }
+    /* Section 12.4: the fields that leave the reference, in one list. */
     uint32_t gone = prev->_present & ~cur->present & LM_KNOWN_IDS;
     if (!gone) return;
     size_t len = 0;
@@ -389,6 +420,29 @@ static void stage_position(moq_locmaf_enc_position_t *p, uint64_t g, uint64_t o)
     p->_next_object = p->_position_at_end ? 0 : o + 1;
 }
 
+/* Write boxes as a rawBoxes Object and stage the reference reset it leaves
+ * (section 9.3). The caller checked the boxes. */
+static moq_result_t stage_raw(moq_locmaf_encoder_t *e, uint64_t group_id, uint64_t object_id,
+                              moq_bytes_t boxes, uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    size_t need;
+    if (!lm_size_add(boxes.len, 1, &need)) return MOQ_ERR_INVAL;
+    *out_len = need;
+    if (out_cap < need) return MOQ_ERR_BUFFER;
+    out[0] = MOQ_LOCMAF_ELEMENT_RAW_BOXES;
+    memcpy(out + 1, boxes.data, boxes.len);
+
+    if (e->_has_stage) e->_stats.stages_replaced++;
+    moq_locmaf_enc_position_t *st = &e->_staged;
+    memset(st, 0, sizeof(*st));
+    stage_position(st, group_id, object_id);
+    st->_after_raw_boxes = true;
+    e->_has_stage = true;
+    e->_stage_raw_boxes = true;
+    e->_stats.raw_boxes_written++;
+    return MOQ_OK;
+}
+
 moq_result_t moq_locmaf_encode_chunk(moq_locmaf_encoder_t *e, uint64_t group_id,
                                      uint64_t object_id, moq_bytes_t cmaf_chunk,
                                      uint8_t *out, size_t out_cap, size_t *out_len,
@@ -404,6 +458,15 @@ moq_result_t moq_locmaf_encode_chunk(moq_locmaf_encoder_t *e, uint64_t group_id,
     moq_locmaf_reason_t why = MOQ_LOCMAF_REASON_NONE;
     moq_result_t rc = read_source(e, cmaf_chunk, &src, &scr, &why);
     if (rc != MOQ_OK) { lm_why(reason, why); return rc; }
+    if (src.raw.len) {
+        /* Sections 8.4, 15.6: the chunk rides verbatim. */
+        rc = stage_raw(e, group_id, object_id, src.raw, out, out_cap, out_len);
+        if (rc == MOQ_OK) {
+            e->_stats.chunks_encoded++;
+            e->_stats.boxes_not_carried += src.not_carried;
+        }
+        return rc;
+    }
 
     rep_t cur;
     represent(&e->_track, &src, &scr, &cur);
@@ -417,6 +480,10 @@ moq_result_t moq_locmaf_encode_chunk(moq_locmaf_encoder_t *e, uint64_t group_id,
                  !c->_after_raw_boxes &&
                  locmaf_u64_add(c->_bmdt, c->_duration_sum, &next_bmdt) &&
                  next_bmdt == src.bmdt;
+    if (locmaf_v04(&e->_track)) {
+        cur.seq = src.seq;
+        cur.step = delta ? seq_step(prev->_seq, src.seq) : 0;
+    }
 
     sink_t size = { NULL, 0 };
     emit_object(&size, &src, &scr, &cur, prev, delta);
@@ -446,6 +513,7 @@ moq_result_t moq_locmaf_encode_chunk(moq_locmaf_encoder_t *e, uint64_t group_id,
     e->_stats.chunks_encoded++;
     if (delta) e->_stats.delta_headers_written++;
     else e->_stats.full_headers_written++;
+    e->_stats.boxes_not_carried += src.not_carried;
     return MOQ_OK;
 }
 
@@ -473,22 +541,7 @@ moq_result_t moq_locmaf_encode_raw_boxes(moq_locmaf_encoder_t *e, uint64_t group
         lm_why(reason, why);
         return rc;
     }
-    size_t need;
-    if (!lm_size_add(boxes.len, 1, &need)) return MOQ_ERR_INVAL;
-    *out_len = need;
-    if (out_cap < need) return MOQ_ERR_BUFFER;
-    out[0] = MOQ_LOCMAF_ELEMENT_RAW_BOXES;
-    memcpy(out + 1, boxes.data, boxes.len);
-
-    if (e->_has_stage) e->_stats.stages_replaced++;
-    moq_locmaf_enc_position_t *st = &e->_staged;
-    memset(st, 0, sizeof(*st));
-    stage_position(st, group_id, object_id);
-    st->_after_raw_boxes = true;
-    e->_has_stage = true;
-    e->_stage_raw_boxes = true;
-    e->_stats.raw_boxes_written++;
-    return MOQ_OK;
+    return stage_raw(e, group_id, object_id, boxes, out, out_cap, out_len);
 }
 
 void moq_locmaf_encoder_commit(moq_locmaf_encoder_t *e)

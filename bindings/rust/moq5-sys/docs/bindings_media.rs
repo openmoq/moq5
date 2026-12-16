@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: unknown (not a git checkout)
+// libmoq commit: 02f3f74b9105 (native headers modified in the worktree)
 // SDK: libmoq5-service.pc Requires: libmoq5; libmoq5-locmaf.pc Requires: libmoq5-core; libmoq5-sim.pc Requires: libmoq5-core
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -36,7 +36,8 @@ pub const MOQ_MSF_MPEG2TS_F_TIMESTAMP_MODE: u32 = 256;
 pub const MOQ_MSF_MPEG2TS_F_SCTE35_PID: u32 = 512;
 pub const MOQ_MSF_SUPPLEMENT_F_NAMESPACE: u32 = 1;
 pub const MOQ_MSF_SUPPLEMENT_F_PARENT_NAMESPACE: u32 = 2;
-pub const MOQ_MSF_LOCMAF_VERSION: &[u8; 4] = b"0.3\0";
+pub const MOQ_MSF_LOCMAF_VERSION_0_3: &[u8; 4] = b"0.3\0";
+pub const MOQ_MSF_LOCMAF_VERSION_0_4: &[u8; 4] = b"0.4\0";
 pub const MOQ_MSF_LOCMAF_F_VERSION: u32 = 1;
 pub const MOQ_MSF_EXT_NONE: u32 = 0;
 pub const MOQ_MSF_EXT_MPEG2TS: u32 = 1;
@@ -403,10 +404,16 @@ pub struct moq_cmaf_init_info {
     pub default_crypt_byte_block: u8,
     pub default_skip_byte_block: u8,
     pub default_constant_iv: moq_bytes_t,
+    #[doc = " The trak's mdia/hdlr handler_type, its four bytes read big-endian\n ('vide', 'soun', 'subt', ...); 0 when the trak has no well-formed hdlr\n (reported, never a parse failure)."]
+    pub handler_type: u32,
+    #[doc = " The trak has an EditListBox (trak/edts/elst). Presence only; its\n entries are not read."]
+    pub has_edit_list: bool,
+    #[doc = " zero; never read"]
+    pub _reserved_edit_list: [u8; 3usize],
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of moq_cmaf_init_info"][::std::mem::size_of::<moq_cmaf_init_info>() - 152usize];
+    ["Size of moq_cmaf_init_info"][::std::mem::size_of::<moq_cmaf_init_info>() - 160usize];
     ["Alignment of moq_cmaf_init_info"][::std::mem::align_of::<moq_cmaf_init_info>() - 8usize];
     ["Offset of field: moq_cmaf_init_info::struct_size"]
         [::std::mem::offset_of!(moq_cmaf_init_info, struct_size) - 0usize];
@@ -462,6 +469,12 @@ const _: () = {
         [::std::mem::offset_of!(moq_cmaf_init_info, default_skip_byte_block) - 130usize];
     ["Offset of field: moq_cmaf_init_info::default_constant_iv"]
         [::std::mem::offset_of!(moq_cmaf_init_info, default_constant_iv) - 136usize];
+    ["Offset of field: moq_cmaf_init_info::handler_type"]
+        [::std::mem::offset_of!(moq_cmaf_init_info, handler_type) - 152usize];
+    ["Offset of field: moq_cmaf_init_info::has_edit_list"]
+        [::std::mem::offset_of!(moq_cmaf_init_info, has_edit_list) - 156usize];
+    ["Offset of field: moq_cmaf_init_info::_reserved_edit_list"]
+        [::std::mem::offset_of!(moq_cmaf_init_info, _reserved_edit_list) - 157usize];
 };
 impl Default for moq_cmaf_init_info {
     fn default() -> Self {
@@ -480,7 +493,7 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     #[must_use]
-    #[doc = " Parse the first trak from a CMAF init segment into the caller's record of\n out_size bytes (sizeof the caller's record).\n\n On MOQ_OK, the largest capability extent that out_size holds is written\n and stamped in out->struct_size: the v0 prefix, then through sample_entry,\n through _reserved_sample_entry, through default_constant_iv, and the whole\n current record. Bytes past the stamp are never touched, so a size that\n cuts a field gets the extent before it. Only the first sample entry of the\n first trak is read; trak_count counts every trak in moov.\n\n Returns MOQ_ERR_INVAL, writing nothing, if init_segment.data or out is\n NULL, or out_size is below MOQ_CMAF_INIT_INFO_V0_SIZE.\n Returns MOQ_ERR_PROTO on malformed boxes or missing required data; the\n record is then left as moq_cmaf_init_info_init_sized(out, out_size) leaves\n it, carrying no partial observation."]
+    #[doc = " Parse the first trak from a CMAF init segment into the caller's record of\n out_size bytes (sizeof the caller's record).\n\n On MOQ_OK, the largest capability extent that out_size holds is written\n and stamped in out->struct_size: the v0 prefix, then through sample_entry,\n through _reserved_sample_entry, through default_constant_iv, through\n _reserved_edit_list, and the whole current record. Bytes past the stamp\n are never touched, so a size that cuts a field gets the extent before it.\n Only the first sample entry of the first trak is read; trak_count counts\n every trak in moov.\n\n Returns MOQ_ERR_INVAL, writing nothing, if init_segment.data or out is\n NULL, or out_size is below MOQ_CMAF_INIT_INFO_V0_SIZE.\n Returns MOQ_ERR_PROTO on malformed boxes or missing required data; the\n record is then left as moq_cmaf_init_info_init_sized(out, out_size) leaves\n it, carrying no partial observation."]
     pub fn moq_cmaf_parse_init_sized(
         init_segment: moq_bytes_t,
         out: *mut moq_cmaf_init_info_t,
@@ -1329,10 +1342,16 @@ pub struct moq_msf_locmaf {
     pub version: moq_bytes_t,
     #[doc = " MOQ_MSF_LOCMAF_F_*"]
     pub malformed: u32,
+    #[doc = " covers malformed's tail padding; never read"]
+    pub _reserved_malformed: u32,
+    #[doc = " packagingMetadata, where the supplement\ndoes not hold it (above)"]
+    pub has_packaging_metadata: bool,
+    #[doc = " BORROWED from the DOM; verbatim"]
+    pub packaging_metadata: moq_bytes_t,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of moq_msf_locmaf"][::std::mem::size_of::<moq_msf_locmaf>() - 32usize];
+    ["Size of moq_msf_locmaf"][::std::mem::size_of::<moq_msf_locmaf>() - 56usize];
     ["Alignment of moq_msf_locmaf"][::std::mem::align_of::<moq_msf_locmaf>() - 8usize];
     ["Offset of field: moq_msf_locmaf::struct_size"]
         [::std::mem::offset_of!(moq_msf_locmaf, struct_size) - 0usize];
@@ -1342,6 +1361,12 @@ const _: () = {
         [::std::mem::offset_of!(moq_msf_locmaf, version) - 8usize];
     ["Offset of field: moq_msf_locmaf::malformed"]
         [::std::mem::offset_of!(moq_msf_locmaf, malformed) - 24usize];
+    ["Offset of field: moq_msf_locmaf::_reserved_malformed"]
+        [::std::mem::offset_of!(moq_msf_locmaf, _reserved_malformed) - 28usize];
+    ["Offset of field: moq_msf_locmaf::has_packaging_metadata"]
+        [::std::mem::offset_of!(moq_msf_locmaf, has_packaging_metadata) - 32usize];
+    ["Offset of field: moq_msf_locmaf::packaging_metadata"]
+        [::std::mem::offset_of!(moq_msf_locmaf, packaging_metadata) - 40usize];
 };
 impl Default for moq_msf_locmaf {
     fn default() -> Self {
@@ -2238,14 +2263,21 @@ unsafe extern "C" {
         mode: moq_msf_mpeg2ts_timestamp_mode_t,
     ) -> *const ::std::os::raw::c_char;
 }
+unsafe extern "C" {
+    #[doc = " The packaging version a \"locmaf\" track signals, as the catalog spells it:\n the \"version\" key of its packagingMetadata (draft-einarsson-moq-locmaf-02\n section 5), else its locmafVersion (draft -01). The key is read from the\n track supplement, else from the LOCMAF record (see moq_msf_locmaf_t). On\n true, *out borrows the catalog. False when the deciding carrier gives no\n non-empty value, for NULL arguments, or for packaging other than \"locmaf\".\n Observing."]
+    pub fn moq_msf_track_locmaf_version(
+        track: *const moq_msf_track_t,
+        out: *mut moq_bytes_t,
+    ) -> bool;
+}
 pub const MOQ_MSF_LOCMAF_OK: moq_msf_locmaf_error = 0;
 #[doc = " packaging is not \"locmaf\""]
 pub const MOQ_MSF_LOCMAF_ERR_NOT_LOCMAF: moq_msf_locmaf_error = 1;
-#[doc = " locmafVersion: required"]
+#[doc = " no version: required"]
 pub const MOQ_MSF_LOCMAF_ERR_VERSION_MISSING: moq_msf_locmaf_error = 2;
 #[doc = " not a non-empty string"]
 pub const MOQ_MSF_LOCMAF_ERR_VERSION_MALFORMED: moq_msf_locmaf_error = 3;
-#[doc = " not MOQ_MSF_LOCMAF_VERSION"]
+#[doc = " a version this build does not implement"]
 pub const MOQ_MSF_LOCMAF_ERR_VERSION_UNSUPPORTED: moq_msf_locmaf_error = 4;
 #[doc = " Why a track is not a usable LOCMAF track."]
 pub type moq_msf_locmaf_error = ::std::os::raw::c_uint;
@@ -2253,7 +2285,7 @@ pub type moq_msf_locmaf_error = ::std::os::raw::c_uint;
 pub use self::moq_msf_locmaf_error as moq_msf_locmaf_error_t;
 unsafe extern "C" {
     #[must_use]
-    #[doc = " The subscriber's check of one LOCMAF track (draft-einarsson-moq-locmaf-01\n section 5): packaging \"locmaf\", and a locmafVersion this build supports. A\n receiver MUST NOT subscribe to a track whose version it does not support.\n\n Returns MOQ_OK; MOQ_ERR_PROTO with *reason VERSION_MISSING or\n VERSION_MALFORMED; MOQ_ERR_UNSUPPORTED with *reason VERSION_UNSUPPORTED (a\n well-formed version this build does not implement); MOQ_ERR_INVAL for a\n NULL track, a record below MOQ_MSF_LOCMAF_V0_SIZE, or packaging other than\n \"locmaf\" (*reason NOT_LOCMAF). reason may be NULL."]
+    #[doc = " The subscriber's check of one LOCMAF track (draft-einarsson-moq-locmaf-02\n section 5): packaging \"locmaf\", and a packaging version this build\n supports, 0.3 or 0.4, resolved as moq_msf_track_locmaf_version() does. A\n receiver MUST NOT subscribe to a track whose version is missing or that it\n does not support.\n\n Returns MOQ_OK; MOQ_ERR_PROTO with *reason VERSION_MISSING (neither\n carrier) or VERSION_MALFORMED (a locmafVersion that is not a non-empty\n String, or an empty \"version\" value); MOQ_ERR_UNSUPPORTED with *reason\n VERSION_UNSUPPORTED (a well-formed version this build does not implement);\n MOQ_ERR_INVAL for a NULL track, a record below MOQ_MSF_LOCMAF_V0_SIZE, or\n packaging other than \"locmaf\" (*reason NOT_LOCMAF). reason may be NULL."]
     pub fn moq_msf_track_locmaf_check(
         track: *const moq_msf_track_t,
         reason: *mut moq_msf_locmaf_error_t,
@@ -2261,7 +2293,7 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     #[must_use]
-    #[doc = " Encode an MSF catalog to JSON.\n\n Produces a UTF-8 JSON string in an moq_rcbuf_t.\n String fields in the catalog are borrowed moq_bytes_t and must\n remain valid for the duration of this call.\n\n Returns MOQ_OK on success with *out_json set.\n Returns MOQ_ERR_INVAL if alloc, cat, or out_json is NULL, if\n   version != MOQ_MSF_VERSION, or if a string field has data==NULL\n   with len > 0, or if an mpeg2ts rule below is broken.\n Returns MOQ_ERR_NOMEM on allocation failure (*out_json is NULL).\n\n mpeg2ts tracks (draft-gregoire-moq-msfts) are authored strictly, from each\n track's MOQ_MSF_EXT_MPEG2TS record (the extension-list rules are under\n moq_msf_track_ext_t):\n   - an independent track with packaging \"mpeg2ts\" must pass\n     moq_msf_track_mpeg2ts_check(), carry a timestamp mode only of a\n     recognized value, and, when it has initRef, reference an \"inline\"\n     initDataList entry whose Base64 data decodes to whole source packets\n     (Use of MSF Initialization Data);\n   - a delta \"add\" track carrying mpeg2ts fields must have packaging\n     \"mpeg2ts\" and pass the same check;\n   - a delta \"clone\" track's mpeg2ts overrides must each be valid on their\n     own (in range, not malformed, a recognized mode, 188 or 192, and no\n     pair of overrides that the rules forbid together); the fields it\n     inherits are judged when the delta is applied;\n   - mpeg2ts fields on any other packaging are refused.\n\n LOCMAF tracks (draft-einarsson-moq-locmaf-01 section 5), from each track's\n MOQ_MSF_EXT_LOCMAF record, in either revision:\n   - an independent track or a delta \"add\" track with packaging \"locmaf\"\n     carries a record with a version (non-empty UTF-8, malformed 0);\n   - a record on any other packaging is refused;\n   - a delta \"clone\" or \"update\" track's record carries a version, as\n     above; the packaging it inherits is judged when the delta is applied,\n     where a version left on a track whose packaging is not \"locmaf\" is\n     MOQ_ERR_PROTO.\n\n The catalog's revision (moq_msf_catalog_t.revision, read when struct_size\n covers the block that starts there) selects the spelling and the rules:\n   - MSF-01: version \"1\" or \"draft-01\" by version_form. The \"update\" op,\n     Number \"depends\" entries and the other MSF-02-only supplement fields\n     are refused; timelines carry mimeType \"application/json\", and an event\n     timeline also carries depends. A track, or a delta \"add\" track, whose\n     role is \"audio\" or \"video\" carries codec (5.2.18) and bitrate (5.2.22),\n     and an \"audio\" one also samplerate (5.2.28) and channelConfig (5.2.29);\n     an \"mpeg2ts\" track, a multiplex, needs only the bitrate. Other roles,\n     and a track without one, have no such requirement.\n   - MSF-02: version \"draft-02\". A delta carries generatedAt and no other\n     root field than deltaUpdate (5.3): nonzero init_data_count or\n     content_protection_count, or a parsed delta whose JSON held another\n     root key, even an empty one, is refused (an MSF-01 delta is written\n     without those fields, as before). Names\n     are non-empty, naming strings are UTF-8 without NUL and namespaces split\n     into 1..32 non-empty fields (5.2.2, 5.2.3, 11.2); a track carries the\n     fields its (packaging, role) requires (5.2.4.1); tracks of one altGroup\n     carry one accessibleWindowTime (5.2.45); keyframeSpacing is above 0;\n     packagingMetadata is \"key=value\" pairs, and a \"loc\" streamMapping is\n     \"group\" or \"object\" (4.1.1, 5.2.5); an initDataList entry is \"inline\",\n     \"track-property\" or \"object-property\", the last two naming a property\n     type in hex (5.1.7). A media timeline carries depends (7.2). The\n     catalog passes moq_msf_catalog_check (its \"depends\" entries resolve,\n     5.2.15).\n Full Track Names are unique within tracks and, separately, within\n publish_tracks, which are emitted after tracks and before initDataList.\n MOQ_ERR_INVAL also covers a struct_size that covers part of the block at\n `revision`, a revision this build does not know, and publish_tracks on a\n delta."]
+    #[doc = " Encode an MSF catalog to JSON.\n\n Produces a UTF-8 JSON string in an moq_rcbuf_t.\n String fields in the catalog are borrowed moq_bytes_t and must\n remain valid for the duration of this call.\n\n Returns MOQ_OK on success with *out_json set.\n Returns MOQ_ERR_INVAL if alloc, cat, or out_json is NULL, if\n   version != MOQ_MSF_VERSION, or if a string field has data==NULL\n   with len > 0, or if an mpeg2ts rule below is broken.\n Returns MOQ_ERR_NOMEM on allocation failure (*out_json is NULL).\n\n mpeg2ts tracks (draft-gregoire-moq-msfts) are authored strictly, from each\n track's MOQ_MSF_EXT_MPEG2TS record (the extension-list rules are under\n moq_msf_track_ext_t):\n   - an independent track with packaging \"mpeg2ts\" must pass\n     moq_msf_track_mpeg2ts_check(), carry a timestamp mode only of a\n     recognized value, and, when it has initRef, reference an \"inline\"\n     initDataList entry whose Base64 data decodes to whole source packets\n     (Use of MSF Initialization Data);\n   - a delta \"add\" track carrying mpeg2ts fields must have packaging\n     \"mpeg2ts\" and pass the same check;\n   - a delta \"clone\" track's mpeg2ts overrides must each be valid on their\n     own (in range, not malformed, a recognized mode, 188 or 192, and no\n     pair of overrides that the rules forbid together); the fields it\n     inherits are judged when the delta is applied;\n   - mpeg2ts fields on any other packaging are refused.\n\n LOCMAF tracks (draft-einarsson-moq-locmaf-01 and -02 section 5):\n   - an independent track or a delta \"add\" track with packaging \"locmaf\"\n     signals its version in exactly one carrier: 0.3 in a MOQ_MSF_EXT_LOCMAF\n     record's locmafVersion (non-empty UTF-8, malformed 0, any value but\n     \"0.4\"), in either revision; 0.4 in the \"version\" key of its\n     supplement's packagingMetadata (non-empty, any value but \"0.3\"), only\n     in MSF-02, and with initRef;\n   - a record's packaging_metadata is never authored (the receive path\n     writes it back only in an MSF-01 catalog);\n   - a record on any other packaging is refused;\n   - a delta \"clone\" or \"update\" track's record carries a version, as\n     above; the packaging it inherits is judged when the delta is applied,\n     where a version left on a track whose packaging is not \"locmaf\" is\n     MOQ_ERR_PROTO.\n\n The catalog's revision (moq_msf_catalog_t.revision, read when struct_size\n covers the block that starts there) selects the spelling and the rules:\n   - MSF-01: version \"1\" or \"draft-01\" by version_form. The \"update\" op,\n     Number \"depends\" entries and the other MSF-02-only supplement fields\n     are refused; timelines carry mimeType \"application/json\", and an event\n     timeline also carries depends. A track, or a delta \"add\" track, whose\n     role is \"audio\" or \"video\" carries codec (5.2.18) and bitrate (5.2.22),\n     and an \"audio\" one also samplerate (5.2.28) and channelConfig (5.2.29);\n     an \"mpeg2ts\" track, a multiplex, needs only the bitrate. Other roles,\n     and a track without one, have no such requirement.\n   - MSF-02: version \"draft-02\". A delta carries generatedAt and no other\n     root field than deltaUpdate (5.3): nonzero init_data_count or\n     content_protection_count, or a parsed delta whose JSON held another\n     root key, even an empty one, is refused (an MSF-01 delta is written\n     without those fields, as before). Names\n     are non-empty, naming strings are UTF-8 without NUL and namespaces split\n     into 1..32 non-empty fields (5.2.2, 5.2.3, 11.2); a track carries the\n     fields its (packaging, role) requires (5.2.4.1); tracks of one altGroup\n     carry one accessibleWindowTime (5.2.45); keyframeSpacing is above 0;\n     packagingMetadata is \"key=value\" pairs, and a \"loc\" streamMapping is\n     \"group\" or \"object\" (4.1.1, 5.2.5); an initDataList entry is \"inline\",\n     \"track-property\" or \"object-property\", the last two naming a property\n     type in hex (5.1.7). A media timeline carries depends (7.2). The\n     catalog passes moq_msf_catalog_check (its \"depends\" entries resolve,\n     5.2.15).\n Full Track Names are unique within tracks and, separately, within\n publish_tracks, which are emitted after tracks and before initDataList.\n MOQ_ERR_INVAL also covers a struct_size that covers part of the block at\n `revision`, a revision this build does not know, and publish_tracks on a\n delta."]
     pub fn moq_msf_catalog_encode(
         alloc: *const moq_alloc_t,
         cat: *const moq_msf_catalog_t,

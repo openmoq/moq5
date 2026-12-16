@@ -82,11 +82,23 @@ static inline bool fuzz_msf_locmaf_eq(const moq_msf_locmaf_t *a,
     if (!a || !b) return a == b;
     if (a->has_version != b->has_version || a->malformed != b->malformed)
         return false;
-    return !a->has_version ||
-           (a->version.len == b->version.len &&
-            (a->version.len == 0 ||
-             (a->version.data && b->version.data &&
-              memcmp(a->version.data, b->version.data, a->version.len) == 0)));
+    if (a->has_version &&
+        (a->version.len != b->version.len ||
+         (a->version.len != 0 &&
+          (!a->version.data || !b->version.data ||
+           memcmp(a->version.data, b->version.data, a->version.len) != 0))))
+        return false;
+    /* A parsed record is always whole: its packagingMetadata block too. */
+    if (a->struct_size < MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA ||
+        b->struct_size < MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA)
+        return false;
+    if (a->has_packaging_metadata != b->has_packaging_metadata) return false;
+    return !a->has_packaging_metadata ||
+           (a->packaging_metadata.len == b->packaging_metadata.len &&
+            (a->packaging_metadata.len == 0 ||
+             (a->packaging_metadata.data && b->packaging_metadata.data &&
+              memcmp(a->packaging_metadata.data, b->packaging_metadata.data,
+                     a->packaging_metadata.len) == 0)));
 }
 
 /* Parsed/encoded lists contain at most one record per known kind. Preserve

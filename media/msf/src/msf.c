@@ -384,10 +384,15 @@ const moq_msf_mpeg2ts_t *moq_msf_track_mpeg2ts(const moq_msf_track_t *track)
                  : NULL;
 }
 
-/* moq_msf_locmaf_t has one extent: the whole struct, through `malformed`. */
+/* moq_msf_locmaf_t has two extents: the first published layout, through
+ * `malformed`, and the whole struct, through the packagingMetadata block. */
 _Static_assert(MOQ_MSF_LOCMAF_V0_SIZE ==
                offsetof(moq_msf_locmaf_t, malformed) + sizeof(uint32_t),
                "msf locmaf record floor");
+_Static_assert(MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA == sizeof(moq_msf_locmaf_t),
+               "the packagingMetadata block ends the record");
+_Static_assert(offsetof(moq_msf_locmaf_t, _reserved_malformed) == MOQ_MSF_LOCMAF_V0_SIZE,
+               "the block starts at the first extent's end");
 
 void moq_msf_locmaf_init_sized(moq_msf_locmaf_t *m, size_t m_size)
 {
@@ -687,6 +692,8 @@ static void *parse_ext_rec(const moq_alloc_t *alloc, moq_msf_track_t *t,
     }
     return rec;
 }
+
+static void lm_keep_own_metadata(moq_msf_track_t *t, bool got_packaging);  /* below */
 
 /* After a track's keys: drop records that ended up holding nothing (a key
  * whose value was malformed and so absent), and the block with them, so a
@@ -1171,6 +1178,7 @@ static moq_result_t parse_track(parse_ctx_t *pc,
             }
         }
     }
+    lm_keep_own_metadata(t, got_packaging);
     parse_ext_finish(alloc, t);
     /* A delta's revision follows the vocabulary its op tracks use. */
     if (pc->delta && moq_msf_supplement_has_r02_fields(moq_msf_supplement_of(t)))
@@ -2721,7 +2729,7 @@ moq_result_t moq_msf_track_mpeg2ts_check(const moq_msf_track_t *t,
     return ts_check(t, m ? m : &none, reason);
 }
 
-/* -- LOCMAF track fields (draft-einarsson-moq-locmaf-01 section 5) ------- */
+/* -- LOCMAF track fields (draft-einarsson-moq-locmaf-01 and -02 section 5) */
 
 /* A version an author may write: present, a JSON String, non-empty UTF-8. */
 static bool locmaf_version_authorable(const moq_msf_locmaf_t *m)
@@ -2729,6 +2737,68 @@ static bool locmaf_version_authorable(const moq_msf_locmaf_t *m)
     return m->has_version && m->malformed == 0 && m->version.len > 0 &&
            m->version.data != NULL &&
            moq_msf_utf8_valid(m->version.data, m->version.len);
+}
+
+/* The record's extent, copied into a zeroed record of the current size: the
+ * record may be the caller's, as large as its own struct_size and no larger.
+ * False for no record or one below the v0 extent. */
+static bool lm_record_copy(const moq_msf_locmaf_t *m, moq_msf_locmaf_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    if (!m || m->struct_size < MOQ_MSF_LOCMAF_V0_SIZE) return false;
+    memcpy(r, m, m->struct_size < sizeof(*r) ? m->struct_size : sizeof(*r));
+    return true;
+}
+
+/* The record's packagingMetadata, read only when struct_size covers the
+ * block. */
+static bool lm_record_metadata(const moq_msf_locmaf_t *m, moq_bytes_t *pm)
+{
+    moq_msf_locmaf_t r;
+    if (!lm_record_copy(m, &r) ||
+        r.struct_size < MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA ||
+        !r.has_packaging_metadata)
+        return false;
+    *pm = r.packaging_metadata;
+    return true;
+}
+
+/* A "locmaf" track's packagingMetadata: its supplement's (an MSF-02
+ * catalog's, or a delta op's override), else its LOCMAF record's (an MSF-01
+ * catalog's, or a parse into the MSF-01 extent). */
+static bool lm_metadata(const moq_msf_track_t *t, moq_bytes_t *pm)
+{
+    const moq_msf_track_supplement_t *s = moq_msf_supplement_of(t);
+    if (s && s->has_packaging_metadata) {
+        *pm = s->packaging_metadata;
+        return true;
+    }
+    return lm_record_metadata(moq_msf_track_locmaf(t), pm);
+}
+
+/* draft-einarsson-moq-locmaf-02 section 5: the "version" key, when the
+ * track's packagingMetadata has one. */
+static bool lm_version_key(const moq_msf_track_t *t, moq_bytes_t *v)
+{
+    moq_bytes_t pm;
+    return lm_metadata(t, &pm) && moq_msf_packaging_metadata_find(pm, "version", v);
+}
+
+bool moq_msf_track_locmaf_version(const moq_msf_track_t *t, moq_bytes_t *out)
+{
+    if (!t || !out || !bytes_eq_lit(t->packaging, "locmaf")) return false;
+    moq_bytes_t v;
+    if (lm_version_key(t, &v)) {
+        if (v.len == 0) return false;
+        *out = v;
+        return true;
+    }
+    moq_msf_locmaf_t r;
+    if (!lm_record_copy(moq_msf_track_locmaf(t), &r) || !r.has_version ||
+        r.malformed || r.version.len == 0 || !r.version.data)
+        return false;
+    *out = r.version;
+    return true;
 }
 
 moq_result_t moq_msf_track_locmaf_check(const moq_msf_track_t *t,
@@ -2742,22 +2812,67 @@ moq_result_t moq_msf_track_locmaf_check(const moq_msf_track_t *t,
     }
     const moq_msf_locmaf_t *m = moq_msf_track_locmaf(t);
     if (m && m->struct_size < MOQ_MSF_LOCMAF_V0_SIZE) return MOQ_ERR_INVAL;
+    moq_msf_locmaf_t r;
+    bool have = lm_record_copy(m, &r);
     moq_msf_locmaf_error_t why = MOQ_MSF_LOCMAF_OK;
     moq_result_t rc = MOQ_OK;
-    if (!m || !m->has_version) {
+    moq_bytes_t v = { NULL, 0 };
+    /* -02 section 5 signals the version with packagingMetadata's "version"
+     * key, -01 section 5 with locmafVersion; neither says which wins when a
+     * track carries both. This library takes the "version" key when present
+     * and locmafVersion otherwise. */
+    if (lm_version_key(t, &v)) {
+        if (v.len == 0) {
+            why = MOQ_MSF_LOCMAF_ERR_VERSION_MALFORMED;
+            rc = MOQ_ERR_PROTO;
+        }
+    } else if (!have || !r.has_version) {
         why = MOQ_MSF_LOCMAF_ERR_VERSION_MISSING;
         rc = MOQ_ERR_PROTO;
-    } else if (m->malformed || m->version.len == 0 || !m->version.data) {
+    } else if (r.malformed || r.version.len == 0 || !r.version.data) {
         why = MOQ_MSF_LOCMAF_ERR_VERSION_MALFORMED;
         rc = MOQ_ERR_PROTO;
-    } else if (!bytes_eq_lit(m->version, MOQ_MSF_LOCMAF_VERSION)) {
-        /* Section 5: the version names behaviour the wire bytes cannot show,
-         * so an unknown one is never decoded. */
+    } else {
+        v = r.version;
+    }
+    if (rc == MOQ_OK && !bytes_eq_lit(v, MOQ_MSF_LOCMAF_VERSION_0_3) &&
+        !bytes_eq_lit(v, MOQ_MSF_LOCMAF_VERSION_0_4)) {
+        /* -02 section 5: the version names behaviour the wire bytes cannot
+         * show, so an unknown one is never decoded. */
         why = MOQ_MSF_LOCMAF_ERR_VERSION_UNSUPPORTED;
         rc = MOQ_ERR_UNSUPPORTED;
     }
     if (reason) *reason = why;
     return rc;
+}
+
+/* An authored LOCMAF record: an authorable locmafVersion, never "0.4" (a
+ * 0.4 track signals with the "version" key), and no packaging_metadata. */
+static bool lm_record_authorable(const moq_msf_locmaf_t *m)
+{
+    moq_msf_locmaf_t r;
+    moq_bytes_t pm;
+    return lm_record_copy(m, &r) && locmaf_version_authorable(&r) &&
+           !bytes_eq_lit(r.version, MOQ_MSF_LOCMAF_VERSION_0_4) &&
+           !lm_record_metadata(&r, &pm);
+}
+
+/* An authored "locmaf" track signals its version in exactly one carrier
+ * (draft-einarsson-moq-locmaf-02 section 5): 0.3 in locmafVersion, or 0.4
+ * in the supplement's "version" key, which MSF-02 defines and which needs
+ * initRef on every role. */
+static bool lm_track_authorable(const moq_msf_track_t *t, moq_msf_revision_t rev)
+{
+    moq_msf_locmaf_t r;
+    const moq_msf_track_supplement_t *s = moq_msf_supplement_of(t);
+    moq_bytes_t v = { NULL, 0 };
+    bool keyed = s && s->has_packaging_metadata &&
+                 moq_msf_packaging_metadata_find(s->packaging_metadata, "version", &v);
+    bool recorded = lm_record_copy(moq_msf_track_locmaf(t), &r) && r.has_version;
+    if (keyed == recorded) return false;
+    if (recorded) return lm_record_authorable(&r);
+    return rev == MOQ_MSF_REVISION_02 && t->has_init_ref && v.len > 0 &&
+           !bytes_eq_lit(v, MOQ_MSF_LOCMAF_VERSION_0_3);
 }
 
 /* Resolve initRef and check the entry: "inline", Base64, whole packets of
@@ -2949,9 +3064,9 @@ static moq_result_t validate_track(const moq_msf_track_t *t, bool strict,
      * (Mode and Packet Size are required). */
     if (strict && bytes_eq_lit(t->packaging, "mpeg2ts") && !track_ts(t))
         return MOQ_ERR_INVAL;
-    /* draft-einarsson-moq-locmaf-01 section 5: an authored locmaf track
-     * carries locmafVersion. */
-    if (strict && bytes_eq_lit(t->packaging, "locmaf") && !moq_msf_track_locmaf(t))
+    /* draft-einarsson-moq-locmaf-02 section 5: an authored locmaf track
+     * signals its version in exactly one carrier. */
+    if (strict && bytes_eq_lit(t->packaging, "locmaf") && !lm_track_authorable(t, rev))
         return MOQ_ERR_INVAL;
     /* MSF-02 authoring: names map to bytes and namespaces split (11.2), and
      * the fields its (packaging, role) requires are present (5.2.4.1). */
@@ -3038,11 +3153,10 @@ static moq_result_t validate_delta_track(moq_msf_delta_op_kind_t op,
         if (strict && t->has_packaging && bytes_eq_lit(t->packaging, "mpeg2ts") &&
             !has_ts)
             return MOQ_ERR_INVAL;            /* Mode and Packet Size missing */
-        /* LOCMAF: an added track is a whole track, with its version exactly
-         * when its packaging is "locmaf". */
-        if (strict && (lm || (t->has_packaging && bytes_eq_lit(t->packaging, "locmaf"))) &&
-            (!lm || !t->has_packaging || !bytes_eq_lit(t->packaging, "locmaf") ||
-             !locmaf_version_authorable(lm)))
+        /* LOCMAF: an added track is a whole track, with a LOCMAF record only
+         * when its packaging is "locmaf", and its version in one carrier. */
+        bool lm_pkg = t->has_packaging && bytes_eq_lit(t->packaging, "locmaf");
+        if (strict && ((lm && !lm_pkg) || (lm_pkg && !lm_track_authorable(t, rev))))
             return MOQ_ERR_INVAL;
         return MOQ_OK;
     }
@@ -3070,7 +3184,7 @@ static moq_result_t validate_delta_track(moq_msf_delta_op_kind_t op,
      * judged when the delta is applied. */
     if (strict && lm &&
         ((t->has_packaging && !bytes_eq_lit(t->packaging, "locmaf")) ||
-         !locmaf_version_authorable(lm)))
+         !lm_record_authorable(lm)))
         return MOQ_ERR_INVAL;
     return MOQ_OK;
 }
@@ -3464,20 +3578,29 @@ static void lm_init(void *rec)
 }
 
 /* locmafVersion, in both extents and both revisions (C.3 of the
- * composition: a packaging extension's keys are not MSF-02 vocabulary). */
+ * composition: a packaging extension's keys are not MSF-02 vocabulary); and
+ * packagingMetadata wherever the supplement does not read it (see
+ * moq_msf_locmaf_t). */
 static bool lm_key_known(const json_string_t *name, unsigned caps)
 {
-    (void)caps;
-    return str_eq(name, "locmafVersion");
+    return str_eq(name, "locmafVersion") ||
+           (!(caps & MSF_CAP_R02) && str_eq(name, "packagingMetadata"));
 }
 
-/* A String is the version; any other JSON value is present and malformed,
- * so that the track check refuses the track. */
+/* For locmafVersion, a String is the version; any other JSON value is
+ * present and malformed, so that the track check refuses the track. For
+ * packagingMetadata, a value that is not a String is absent, as in the
+ * supplement. */
 static moq_result_t lm_parse_key(const moq_alloc_t *alloc,
                                  const json_object_element_t *e, void *rec)
 {
     (void)alloc;
     moq_msf_locmaf_t *m = (moq_msf_locmaf_t *)rec;
+    if (str_eq(e->name, "packagingMetadata")) {
+        m->has_packaging_metadata = get_string(e, &m->packaging_metadata);
+        if (!m->has_packaging_metadata) m->packaging_metadata = (moq_bytes_t){ NULL, 0 };
+        return MOQ_OK;
+    }
     m->has_version = true;
     if (get_string(e, &m->version)) {
         m->malformed &= ~MOQ_MSF_LOCMAF_F_VERSION;
@@ -3489,12 +3612,18 @@ static moq_result_t lm_parse_key(const moq_alloc_t *alloc,
 }
 
 /* An override that carries locmafVersion replaces the inherited one,
- * malformed bit included. */
+ * malformed bit included; one that carries packagingMetadata replaces that.
+ * dst is a whole record (the merge stamps it). */
 static void lm_merge(void *dst, const void *o, moq_msf_revision_t rev)
 {
     (void)rev;
     moq_msf_locmaf_t *d = (moq_msf_locmaf_t *)dst;
     const moq_msf_locmaf_t *c = (const moq_msf_locmaf_t *)o;
+    moq_bytes_t pm;
+    if (lm_record_metadata(c, &pm)) {
+        d->has_packaging_metadata = true;
+        d->packaging_metadata = pm;
+    }
     if (!c->has_version) return;
     d->has_version = true;
     d->version = c->version;
@@ -3505,7 +3634,23 @@ static void lm_merge(void *dst, const void *o, moq_msf_revision_t rev)
 static bool lm_storage_ok(const void *rec)
 {
     const moq_msf_locmaf_t *m = (const moq_msf_locmaf_t *)rec;
-    return !m->has_version || validate_bytes(m->version);
+    moq_bytes_t pm;
+    return (!m->has_version || validate_bytes(m->version)) &&
+           (!lm_record_metadata(m, &pm) || validate_bytes(pm));
+}
+
+/* A parsed record's packagingMetadata belongs to a "locmaf" track only: on
+ * any other packaging the key stays ignored, as MSF-01 ignores it. An op
+ * track that names no packaging keeps it for the one it inherits, which the
+ * encoder checks. */
+static void lm_keep_own_metadata(moq_msf_track_t *t, bool got_packaging)
+{
+    msf_ext_block_t *b = (msf_ext_block_t *)(uintptr_t)t->extensions;
+    if (!b || !(b->present & (1u << MSF_ROW_LOCMAF))) return;
+    moq_msf_locmaf_t *m = (moq_msf_locmaf_t *)block_record(b, MSF_ROW_LOCMAF);
+    if (!got_packaging || bytes_eq_lit(t->packaging, "locmaf")) return;
+    m->has_packaging_metadata = false;
+    m->packaging_metadata = (moq_bytes_t){ NULL, 0 };
 }
 
 /* Section 5: locmafVersion is present when packaging is "locmaf" and absent
@@ -3521,7 +3666,7 @@ static moq_result_t lm_validate(const void *rec, const moq_msf_track_t *t,
     const moq_msf_locmaf_t *m = (const moq_msf_locmaf_t *)rec;
     bool present = m->has_version || m->malformed != 0;
     if (present && !bytes_eq_lit(t->packaging, "locmaf")) return MOQ_ERR_INVAL;
-    if (strict && !locmaf_version_authorable(m)) return MOQ_ERR_INVAL;
+    if (strict && !lm_record_authorable(m)) return MOQ_ERR_INVAL;
     return MOQ_OK;
 }
 
@@ -3553,14 +3698,18 @@ static bool lm_equal(const void *pa, const void *pb)
     const moq_msf_locmaf_t *a = (const moq_msf_locmaf_t *)pa;
     const moq_msf_locmaf_t *b = (const moq_msf_locmaf_t *)pb;
     if (!a || !b) return a == b;
+    moq_bytes_t pa_pm = { NULL, 0 }, pb_pm = { NULL, 0 };
+    bool ha = lm_record_metadata(a, &pa_pm), hb = lm_record_metadata(b, &pb_pm);
     return a->has_version == b->has_version && a->malformed == b->malformed &&
-           (!a->has_version || bytes_eq(a->version, b->version));
+           (!a->has_version || bytes_eq(a->version, b->version)) &&
+           ha == hb && (!ha || bytes_eq(pa_pm, pb_pm));
 }
 
 static bool lm_is_empty(const void *rec)
 {
     const moq_msf_locmaf_t *m = (const moq_msf_locmaf_t *)rec;
-    return !m->has_version && m->malformed == 0;
+    moq_bytes_t pm;
+    return !m->has_version && m->malformed == 0 && !lm_record_metadata(m, &pm);
 }
 
 /* In ascending kind order; the parse block holds the records at the same
@@ -3709,6 +3858,16 @@ static void enc_track_optionals(enc_buf_t *b, const moq_msf_track_t *t, bool *f,
         const moq_msf_track_ext_t *e = moq_msf_ext_find(
             t->extensions, t->extension_count, moq_msf_ext_kinds[r].kind);
         if (e) moq_msf_ext_kinds[r].encode(b, moq_msf_ext_record(e), rev, f);
+    }
+    /* An MSF-01 "locmaf" track keeps the packagingMetadata a parse gave it
+     * (see moq_msf_locmaf_t): an op's override in its supplement before the
+     * track's own. Only the receive path gets here; authoring refuses the
+     * key in MSF-01. */
+    moq_bytes_t pm;
+    if (rev == MOQ_MSF_REVISION_01 && bytes_eq_lit(t->packaging, "locmaf") &&
+        lm_metadata(t, &pm)) {
+        enc_comma(b, f);
+        enc_key_string(b, "packagingMetadata", pm);
     }
 }
 

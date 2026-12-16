@@ -103,7 +103,27 @@ _Static_assert(MOQ_MSF_TRACK_SUPPLEMENT_V0_SIZE ==
 _Static_assert(offsetof(moq_msf_locmaf_t, struct_size) == 0 &&
                MOQ_MSF_LOCMAF_V0_SIZE ==
                offsetof(moq_msf_locmaf_t, malformed) + sizeof(uint32_t),
-               "the LOCMAF record's one extent ends with malformed");
+               "the LOCMAF record's first extent ends with malformed");
+/* The LOCMAF record on each data model: LP64, ILP32 with uint64_t aligned
+ * to 4 (i686) and to 8 (ARM). The appended block starts at the first
+ * extent's end (a reserved word covers LP64's tail padding there) and ends
+ * the struct. */
+typedef struct abi_u64_probe { char c; uint64_t v; } abi_u64_probe_t;
+#define ABI_U64_ALIGN offsetof(abi_u64_probe_t, v)
+#define ABI_PICK(lp64, ilp32_a4, ilp32_a8) \
+    (sizeof(void *) == 8 ? (size_t)(lp64) \
+     : ABI_U64_ALIGN == 4 ? (size_t)(ilp32_a4) : (size_t)(ilp32_a8))
+_Static_assert(MOQ_MSF_LOCMAF_V0_SIZE == ABI_PICK(28, 20, 20),
+               "moq_msf_locmaf_t: the first extent");
+_Static_assert(offsetof(moq_msf_locmaf_t, _reserved_malformed) == ABI_PICK(28, 20, 20),
+               "moq_msf_locmaf_t: the block starts at the first extent's end");
+_Static_assert(offsetof(moq_msf_locmaf_t, has_packaging_metadata) == ABI_PICK(32, 24, 24),
+               "moq_msf_locmaf_t.has_packaging_metadata");
+_Static_assert(offsetof(moq_msf_locmaf_t, packaging_metadata) == ABI_PICK(40, 28, 28),
+               "moq_msf_locmaf_t.packaging_metadata");
+_Static_assert(MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA == ABI_PICK(56, 36, 36) &&
+               sizeof(moq_msf_locmaf_t) == MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA,
+               "moq_msf_locmaf_t: the block ends the struct");
 _Static_assert(sizeof(((moq_msf_track_ext_t *)0)->u) == sizeof(void *),
                "the extension union stays one pointer wide");
 _Static_assert(offsetof(moq_msf_validate_cfg_t, struct_size) == 0 &&

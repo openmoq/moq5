@@ -7,15 +7,15 @@
 //! streams ([`Sender::write_mpeg2ts`]) and described by their records
 //! ([`Mpeg2tsRecordRef`]); LOCMAF tracks ([`Packaging::Locmaf`]) are
 //! written and received as CMAF chunks, the service encoding and decoding
-//! them; on draft 22, objects carry their LOC-04 metadata
-//! ([`ObjectMetadata`]) and their track's Track Properties, and a
-//! subscription can ask for a fill of what a relay retains
-//! ([`FillOptions`]). With the `player` feature, the `player` module plays
-//! a receiver's tracks for the application's decoders. The raw C API stays
-//! available as [`sys`] (the `moq5-sys` crate), whose header comments are
-//! the contract; its generated names are used qualified
-//! (`sys::moq_endpoint_cfg_t`) rather than imported, as one large group of
-//! generated types.
+//! them at the track's packaging version ([`LocmafVersion`]); on draft 22,
+//! objects carry their LOC-04 metadata ([`ObjectMetadata`]) and their
+//! track's Track Properties, and a subscription can ask for a fill of what
+//! a relay retains ([`FillOptions`]). With the `player` feature, the
+//! `player` module plays a receiver's tracks for the application's
+//! decoders. The raw C API stays available as [`sys`] (the `moq5-sys`
+//! crate), whose header comments are the contract; its generated names are
+//! used qualified (`sys::moq_endpoint_cfg_t`) rather than imported, as one
+//! large group of generated types.
 //!
 //! What the types enforce that C leaves to documentation:
 //!
@@ -104,8 +104,8 @@ pub use moq5_core::{
     Result, SliceError, Version,
 };
 pub use moq5_media::{
-    cmaf, CompanionProfile, LocMetadata, LocmafRecordRef, Marking, MediaType, Mpeg2tsKeys,
-    Mpeg2tsMode, Mpeg2tsRecord, Mpeg2tsRecordRef, Mpeg2tsTimestampMode, MsfRevision,
+    cmaf, CompanionProfile, LocMetadata, LocmafRecordRef, LocmafVersion, Marking, MediaType,
+    Mpeg2tsKeys, Mpeg2tsMode, Mpeg2tsRecord, Mpeg2tsRecordRef, Mpeg2tsTimestampMode, MsfRevision,
     ObjectMetadata, Packaging, SapType, TimeDomain, TrackExtension,
 };
 

@@ -12,7 +12,9 @@ application holds.
 - The MPEG-TS catalog record of draft-gregoire-moq-msfts: what a track
   declares (`Mpeg2tsRecord`) and what a received catalog carries
   (`Mpeg2tsRecordRef`, `TrackExtension`); likewise the LOCMAF catalog
-  record of draft-einarsson-moq-locmaf-01 (`LocmafRecordRef`).
+  record (`LocmafRecordRef`) and packaging version (`LocmafVersion`, for
+  packaging versions 0.3 of draft-einarsson-moq-locmaf-01 and 0.4 of
+  draft-einarsson-moq-locmaf-02, section 5).
 - The media value types: `MediaType`, `Packaging` (`Packaging::Locmaf` for
   packaging code 4, which earlier releases of this crate reported as
   `Packaging::Other(4)`), `SapType`, `CompanionProfile` and `TimeDomain`.

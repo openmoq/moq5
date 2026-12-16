@@ -120,4 +120,18 @@ size_t moq_test_build_cmaf_init_trex(uint8_t *out, uint32_t track_id,
                                      const uint32_t trex4[4],
                                      unsigned traks, bool with_mvex);
 
+/* The hdlr handler types (ISO/IEC 14496-12 8.4.3) a LOCMAF 0.4 track's
+ * rules read. */
+#define MOQ_TEST_HANDLER_VIDE 0x76696465u   /* 'vide' */
+#define MOQ_TEST_HANDLER_SOUN 0x736f756eu   /* 'soun' */
+
+/* The same, with a 33-byte hdlr after each trak's mdhd naming `handler`
+ * (e.g. MOQ_TEST_HANDLER_VIDE), and no edit list. Returns bytes written (at
+ * most 160 + 165 * traks). */
+size_t moq_test_build_cmaf_init_trex_hdlr(uint8_t *out, uint32_t track_id,
+                                          uint32_t timescale,
+                                          const uint32_t trex4[4],
+                                          unsigned traks, bool with_mvex,
+                                          uint32_t handler);
+
 #endif /* MOQ_TEST_MEDIA_BUILDERS_H */

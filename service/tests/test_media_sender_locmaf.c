@@ -1,14 +1,26 @@
 /*
- * LOCMAF tracks (draft-einarsson-moq-locmaf-01) end to end over a simulated
- * session: a production media sender publishes a "locmaf" track from CMAF
- * chunks, and a production media receiver subscribes, decodes and delivers
- * them, on drafts 16, 18 and 22, under both catalog revisions and each
- * companion. The sender's Objects are observed on their way to the facade
- * (the test-only emit hook).
+ * LOCMAF tracks (draft-einarsson-moq-locmaf-01 and -02) end to end over a
+ * simulated session: a production media sender publishes a "locmaf" track
+ * from CMAF chunks, and a production media receiver subscribes, decodes and
+ * delivers them, on drafts 16, 18 and 22, under both catalog revisions and
+ * each companion, at packaging version 0.3 and (MSF-02) 0.4. The sender's
+ * Objects are observed on their way to the facade (the test-only emit
+ * hook).
  *
  * Pinned:
- * - the catalog entry: packaging "locmaf", locmafVersion "0.3", the CMAF
- *   Header inline by initRef, in either revision;
+ * - the catalog entry: packaging "locmaf", the CMAF Header inline by
+ *   initRef, and the version: locmafVersion "0.3" by default, in either
+ *   revision; packagingMetadata "version=0.4" and no locmafVersion for a
+ *   0.4 track;
+ * - add_track refuses 0.4 on an MSF-01 sender, a version this build does
+ *   not implement, a version on another packaging, and an application's
+ *   packagingMetadata on a LOCMAF track; a cfg that stops before
+ *   locmaf_version is a 0.3 track;
+ * - on 0.4 the source's mfhd sequence numbers reach the receiver, wrapping,
+ *   and a video track without an edit list gets trun version 1;
+ * - with validate_cmaf off, a chunk with a box between moof and mdat goes
+ *   out as a rawBoxes Object carrying it verbatim, on either version; the
+ *   receiver rebuilds it and its CMAF normalizer refuses it (a parse drop);
  * - on the wire the first Object of every Group is a full header and the
  *   rest are deltas; the receiver delivers every chunk byte for byte, as
  *   CMAF, with no loss, and then TRACK_ENDED;
@@ -127,6 +139,8 @@ typedef struct fx {
     moq_media_track_t    *st;        /* the sender's track */
     moq_media_track_t    *rt;        /* the receiver's */
     moq_locmaf_track_t    facts;
+    uint32_t              lm_version;   /* the cfg's (0: the default) */
+    uint32_t              handler;      /* the Header's hdlr (0: none) */
     /* The emit hook: every Object offered to the facade, and the results
      * to stand in for the facade's (MOQ_OK lets the write through). */
     wire_rec_t            wire[MAX_WIRE];
@@ -163,6 +177,15 @@ static size_t init_bytes(uint8_t *out)
 {
     static const uint32_t trex4[4] = { 1, 1024, 0, 0x02000000u };
     return moq_test_build_cmaf_init_trex(out, 1, 48000, trex4, 1, true);
+}
+
+/* The same Header, with an hdlr of `handler` when it is nonzero. */
+static size_t init_bytes_h(uint8_t *out, uint32_t handler)
+{
+    static const uint32_t trex4[4] = { 1, 1024, 0, 0x02000000u };
+    return handler
+        ? moq_test_build_cmaf_init_trex_hdlr(out, 1, 48000, trex4, 1, true, handler)
+        : init_bytes(out);
 }
 
 static bool fx_pair(fx_t *f, moq_version_t v)
@@ -211,12 +234,14 @@ typedef struct opts {
     uint32_t queue_objects;
     bool receiver;
     bool no_validate;     /* validate_cmaf off: the encoder's own checks */
+    uint32_t lm_version;  /* cfg.locmaf_version */
+    uint32_t handler;     /* the Header's hdlr (0: none) */
 } opts_t;
 
 static moq_result_t add_lm(fx_t *f, moq_media_track_t **out)
 {
     uint8_t init[512];
-    size_t n = init_bytes(init);
+    size_t n = init_bytes_h(init, f->handler);
     moq_media_track_cfg_t tc;
     moq_media_track_cfg_init(&tc);
     tc.name = (moq_bytes_t){ (const uint8_t *)"v", 1 };
@@ -228,6 +253,7 @@ static moq_result_t add_lm(fx_t *f, moq_media_track_t **out)
     tc.timescale = 48000;
     tc.init_data = (moq_bytes_t){ init, n };
     tc.is_live = true;
+    tc.locmaf_version = f->lm_version;
     return moq_media_sender_add_track(f->s, &tc, out);
 }
 
@@ -237,6 +263,8 @@ static bool fx_open(fx_t *f, const opts_t *o)
 {
     memset(f, 0, sizeof(*f));
     f->alloc = (moq_alloc_t){ &f->cnt, cnt_alloc, cnt_realloc, cnt_free };
+    f->lm_version = o->lm_version;
+    f->handler = o->handler;
     if (!fx_pair(f, o->v)) return false;
     g_ns_parts[0] = MOQ_BYTES_LITERAL("svc");
     g_ns_parts[1] = MOQ_BYTES_LITERAL("lm");
@@ -261,9 +289,10 @@ static bool fx_open(fx_t *f, const opts_t *o)
     uint8_t init[512];
     moq_cmaf_init_info_t ii;
     moq_cmaf_init_info_init_sized(&ii, sizeof(ii));
-    MOQ_TEST_CHECK(moq_cmaf_parse_init_sized((moq_bytes_t){ init, init_bytes(init) },
-                                             &ii, sizeof(ii)) == MOQ_OK);
+    MOQ_TEST_CHECK(moq_cmaf_parse_init_sized(
+        (moq_bytes_t){ init, init_bytes_h(init, f->handler) }, &ii, sizeof(ii)) == MOQ_OK);
     MOQ_TEST_CHECK(moq_locmaf_track_from_cmaf(&ii, &f->facts, sizeof(f->facts)) == MOQ_OK);
+    f->facts.packaging_version = f->lm_version ? f->lm_version : MOQ_LOCMAF_VERSION_0_3;
     moq_session_t *srv = moq_simpair_server(f->sp);
     moq_event_t ev;
     for (int i = 0; i < 12 && !moq_media_sender_is_ready(f->s); i++) {
@@ -335,6 +364,14 @@ static void fx_close(fx_t *f)
     MOQ_TEST_CHECK(f->cnt.bytes == 0 && f->cnt.blocks == 0);
 }
 
+/* The mfhd sequence number of Object k of a Group (index gi): rising and
+ * wrapping within the stream on 0.4; 0 on 0.3, which does not carry it. */
+static uint32_t chunk_seq(const fx_t *f, uint64_t gi, uint64_t k)
+{
+    return f->facts.packaging_version == MOQ_LOCMAF_VERSION_0_4
+        ? 0xFFFFFFF8u + (uint32_t)(gi * 4u + k) : 0u;
+}
+
 /* The canonical chunk of Object k of a Group (index gi in the stream): one
  * sample whose size varies, sync at the Group's start. */
 static size_t chunk(const fx_t *f, uint64_t gi, uint64_t k, uint8_t *out, size_t cap)
@@ -356,6 +393,7 @@ static size_t chunk(const fx_t *f, uint64_t gi, uint64_t k, uint8_t *out, size_t
     c.sample_count = 1;
     c.samples = &s;
     c.mdat_payload = (moq_bytes_t){ payload, size };
+    c.sequence_number = chunk_seq(f, gi, k);
     size_t len = 0;
     MOQ_TEST_CHECK(moq_locmaf_write_cmaf(&f->facts, &c, out, cap, &len) == MOQ_OK);
     return len;
@@ -443,6 +481,7 @@ static void check_wire(fx_t *f, size_t from)
         if (i > from && w->group == f->wire[i - 1].group && w->object == f->wire[i - 1].object)
             continue;   /* a resend of the same Object */
         moq_locmaf_chunk_t c;
+        memset(&c, 0, sizeof(c));
         moq_locmaf_reason_t why = 0;
         moq_result_t rc = moq_locmaf_decoder_push(&d, w->group, w->object,
             (moq_bytes_t){ w->bytes, w->len }, &c, sizeof(c), &why);
@@ -453,17 +492,26 @@ static void check_wire(fx_t *f, size_t from)
         MOQ_TEST_CHECK(rc == MOQ_OK);
         /* A full header (element 2) opens each Group, deltas (3) follow. */
         MOQ_TEST_CHECK(w->len > 0 && w->bytes[0] == (w->object == 0 ? 0x02 : 0x03));
+        /* The source's sequence number, on 0.4 only. */
+        uint32_t want = chunk_seq(f, w->group - f->wire[from].group, w->object);
+        if (rc == MOQ_OK && c.sequence_number != want)
+            fprintf(stderr, "  wire %zu: sequence %u, want %u\n", i,
+                    (unsigned)c.sequence_number, (unsigned)want);
+        MOQ_TEST_CHECK(rc != MOQ_OK || c.sequence_number == want);
     }
     free(mem);
 }
 
+static size_t find_box(const uint8_t *b, size_t n, const char type[4]);
+
 /* -- End to end ------------------------------------------------------------------- */
 
 static void test_e2e(const char *name, moq_version_t v,
-                     moq_media_companion_profile_t companion, moq_msf_revision_t rev)
+                     moq_media_companion_profile_t companion, moq_msf_revision_t rev,
+                     uint32_t lm_version, uint32_t handler)
 {
     fx_t f;
-    opts_t o = { v, companion, rev, 0, 0, true, false };
+    opts_t o = { v, companion, rev, 0, 0, true, false, lm_version, handler };
     if (fx_open(&f, &o)) {
         /* The catalog entry. */
         moq_rcbuf_t *json = NULL;
@@ -481,11 +529,37 @@ static void test_e2e(const char *name, moq_version_t v,
             MOQ_TEST_CHECK(t && t->has_init_ref && cat.init_data_count == 1);
             MOQ_TEST_CHECK(t && moq_msf_track_locmaf_check(t, NULL) == MOQ_OK);
             MOQ_TEST_CHECK(cat.revision == rev);
+            /* The version, in its one carrier. */
+            bool v04 = lm_version == MOQ_LOCMAF_VERSION_0_4;
+            moq_bytes_t ver = { NULL, 0 };
+            MOQ_TEST_CHECK(t && moq_msf_track_locmaf_version(t, &ver) && ver.len == 3 &&
+                           memcmp(ver.data, v04 ? "0.4" : "0.3", 3) == 0);
+            const moq_msf_track_supplement_t *sp = t ? moq_msf_track_supplement(t) : NULL;
+            MOQ_TEST_CHECK(t && (moq_msf_track_locmaf(t) != NULL) == !v04);
+            MOQ_TEST_CHECK((sp && sp->has_packaging_metadata) == v04);
+            static const char key[] = "\"packagingMetadata\":\"version=0.4\"";
+            static const char rec[] = "\"locmafVersion\"";
+            bool has_key = false, has_rec = false;
+            for (size_t i = 0; i + sizeof(rec) - 1 <= jb.len; i++) {
+                if (i + sizeof(key) - 1 <= jb.len &&
+                    memcmp(jb.data + i, key, sizeof(key) - 1) == 0) has_key = true;
+                if (memcmp(jb.data + i, rec, sizeof(rec) - 1) == 0) has_rec = true;
+            }
+            MOQ_TEST_CHECK(has_key == v04 && has_rec == !v04);
             moq_msf_catalog_cleanup(moq_alloc_default(), &cat);
             moq_rcbuf_decref(json);
         }
         const moq_media_track_desc_t *d = moq_media_track_desc_get(f.rt);
         MOQ_TEST_CHECK(d && d->info.packaging == MOQ_MEDIA_PACKAGING_LOCMAF && d->cmaf);
+        /* The chunks this run writes: trun version 1 for video without an
+         * edit list on 0.4 (section 15.6). */
+        {
+            uint8_t c0[OBJ_CAP];
+            size_t n0 = chunk(&f, 0, 0, c0, sizeof(c0));
+            size_t tr = find_box(c0, n0, "trun");
+            bool v1 = lm_version == MOQ_LOCMAF_VERSION_0_4 && handler == MOQ_TEST_HANDLER_VIDE;
+            MOQ_TEST_CHECK(tr != 0 && c0[tr + 8] == (v1 ? 1 : 0));
+        }
         for (uint64_t g = 0; g < 3; g++)
             for (uint64_t k = 0; k < 4; k++) MOQ_TEST_CHECK(write_chunk(&f, g, k) == MOQ_OK);
         MOQ_TEST_CHECK(moq_media_sender_end_track(f.s, f.st) == MOQ_OK);
@@ -512,6 +586,250 @@ static void test_e2e(const char *name, moq_version_t v,
     else fprintf(stderr, "FAIL: e2e %s\n", name);
 }
 
+/* -- Packaging versions ------------------------------------------------------------ */
+
+/* A LOCMAF track cfg named `name` with `version`, on the fixture's Header. */
+static void lm_cfg(moq_media_track_cfg_t *tc, uint8_t *init, const char *name,
+                   uint32_t version)
+{
+    moq_media_track_cfg_init(tc);
+    tc->name = (moq_bytes_t){ (const uint8_t *)name, strlen(name) };
+    tc->media_type = MOQ_MEDIA_TYPE_VIDEO;
+    tc->packaging = MOQ_MEDIA_PACKAGING_LOCMAF;
+    tc->codec = (moq_bytes_t){ (const uint8_t *)"avc1.64001f", 11 };
+    tc->bitrate = 1000000;
+    tc->framerate_millis = 30000;
+    tc->init_data = (moq_bytes_t){ init, init_bytes(init) };
+    tc->is_live = true;
+    tc->locmaf_version = version;
+}
+
+/* The version the sender's catalog gives track `name` ("" when the track
+ * is not there or resolves to none), and whether it carries a LOCMAF
+ * record and keyframeSpacing. */
+static void catalog_version(fx_t *f, const char *name, char out[8], bool *record,
+                            bool *spacing)
+{
+    out[0] = '\0';
+    *record = *spacing = false;
+    moq_rcbuf_t *json = NULL;
+    MOQ_TEST_CHECK(moq_media_sender_test_build_catalog(f->s, &json) == MOQ_OK);
+    if (!json) return;
+    moq_msf_catalog_t cat;
+    moq_bytes_t jb = { moq_rcbuf_data(json), moq_rcbuf_len(json) };
+    if (moq_msf_catalog_parse(moq_alloc_default(), jb, &cat) == MOQ_OK) {
+        for (size_t i = 0; i < cat.track_count; i++) {
+            const moq_msf_track_t *t = &cat.tracks[i];
+            if (t->name.len != strlen(name) || memcmp(t->name.data, name, t->name.len))
+                continue;
+            moq_bytes_t v;
+            if (moq_msf_track_locmaf_version(t, &v) && v.len < 8) {
+                memcpy(out, v.data, v.len);
+                out[v.len] = '\0';
+            }
+            *record = moq_msf_track_locmaf(t) != NULL;
+            const moq_msf_track_supplement_t *sp = moq_msf_track_supplement(t);
+            *spacing = sp && sp->has_keyframe_spacing && sp->keyframe_spacing == 60;
+        }
+        moq_msf_catalog_cleanup(moq_alloc_default(), &cat);
+    }
+    moq_rcbuf_decref(json);
+}
+
+static void test_versions(void)
+{
+    uint8_t init[512];
+    moq_media_track_cfg_t tc;
+    moq_media_track_t *t = NULL;
+    char ver[8];
+    bool record = false, spacing = false;
+    /* An MSF-01 sender: 0.3 only. */
+    {
+        fx_t f;
+        opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
+                     MOQ_MSF_REVISION_01, 0, 0, false, false, 0, 0 };
+        if (fx_open(&f, &o)) {
+            size_t count = moq_media_sender_test_track_count(f.s);
+            lm_cfg(&tc, init, "a", MOQ_LOCMAF_VERSION_0_4);
+            MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_ERR_INVAL && !t);
+            lm_cfg(&tc, init, "a", MOQ_LOCMAF_VERSION_0_3);
+            MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_OK && t);
+            catalog_version(&f, "a", ver, &record, &spacing);
+            MOQ_TEST_CHECK(strcmp(ver, "0.3") == 0 && record);
+            MOQ_TEST_CHECK(moq_media_sender_test_track_count(f.s) == count + 1);
+        }
+        fx_close(&f);
+    }
+    /* An MSF-02 sender. */
+    fx_t f;
+    opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
+                 MOQ_MSF_REVISION_02, 0, 0, false, false, 0, 0 };
+    if (fx_open(&f, &o)) {
+        size_t count = moq_media_sender_test_track_count(f.s);
+        /* The default track the fixture added: 0.3, by locmafVersion. */
+        catalog_version(&f, "v", ver, &record, &spacing);
+        MOQ_TEST_CHECK(strcmp(ver, "0.3") == 0 && record);
+        /* Versions this build does not implement: 0.5 and 1.0. */
+        t = NULL;
+        lm_cfg(&tc, init, "b", 0x00000005u);
+        MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_ERR_UNSUPPORTED && !t);
+        lm_cfg(&tc, init, "b", 0x00010000u);
+        MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_ERR_UNSUPPORTED && !t);
+        /* A version on another packaging. */
+        lm_cfg(&tc, init, "b", MOQ_LOCMAF_VERSION_0_3);
+        tc.packaging = MOQ_MEDIA_PACKAGING_CMAF;
+        MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_ERR_INVAL && !t);
+        tc.locmaf_version = 0;
+        MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_OK && t);
+        count++;
+        /* An application's packagingMetadata on a LOCMAF track, at either
+         * version; the same supplement on a CMAF track is the control. */
+        moq_msf_track_supplement_t sup;
+        moq_msf_track_supplement_init(&sup);
+        sup.has_packaging_metadata = true;
+        sup.packaging_metadata = (moq_bytes_t){ (const uint8_t *)"streamMapping=group", 19 };
+        moq_msf_track_ext_t ext = { .kind = MOQ_MSF_EXT_SUPPLEMENT,
+                                    .u = { .supplement = &sup } };
+        for (uint32_t v = MOQ_LOCMAF_VERSION_0_3; v <= MOQ_LOCMAF_VERSION_0_4; v++) {
+            t = NULL;
+            lm_cfg(&tc, init, "c", v);
+            tc.extensions = &ext;
+            tc.extension_count = 1;
+            MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_ERR_INVAL && !t);
+        }
+        t = NULL;
+        lm_cfg(&tc, init, "c", 0);
+        tc.packaging = MOQ_MEDIA_PACKAGING_CMAF;
+        tc.extensions = &ext;
+        tc.extension_count = 1;
+        MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_OK && t);
+        count++;
+        /* A 0.4 track with an application supplement (keyframeSpacing):
+         * the service adds its packagingMetadata beside it. */
+        moq_msf_track_supplement_init(&sup);
+        sup.has_keyframe_spacing = true;
+        sup.keyframe_spacing = 60;
+        t = NULL;
+        lm_cfg(&tc, init, "d", MOQ_LOCMAF_VERSION_0_4);
+        tc.extensions = &ext;
+        tc.extension_count = 1;
+        MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_OK && t);
+        count++;
+        catalog_version(&f, "d", ver, &record, &spacing);
+        MOQ_TEST_CHECK(strcmp(ver, "0.4") == 0 && !record && spacing);
+        /* 0.4 without one. */
+        t = NULL;
+        lm_cfg(&tc, init, "e", MOQ_LOCMAF_VERSION_0_4);
+        MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_OK && t);
+        count++;
+        catalog_version(&f, "e", ver, &record, &spacing);
+        MOQ_TEST_CHECK(strcmp(ver, "0.4") == 0 && !record && !spacing);
+        /* A cfg that stops before locmaf_version is a 0.3 track, whatever
+         * lies past its struct_size. */
+        t = NULL;
+        lm_cfg(&tc, init, "g", MOQ_LOCMAF_VERSION_0_4);
+        tc.struct_size = (uint32_t)offsetof(moq_media_track_cfg_t, locmaf_version);
+        MOQ_TEST_CHECK(moq_media_sender_add_track(f.s, &tc, &t) == MOQ_OK && t);
+        count++;
+        catalog_version(&f, "g", ver, &record, &spacing);
+        MOQ_TEST_CHECK(strcmp(ver, "0.3") == 0 && record);
+        MOQ_TEST_CHECK(moq_media_sender_test_track_count(f.s) == count);
+    }
+    int before = failures;
+    fx_close(&f);
+    if (failures == before) printf("PASS: versions\n");
+}
+
+/* With validate_cmaf off, a chunk with a box between its moof and mdat
+ * (section 8.4) goes out as a rawBoxes Object carrying it verbatim, and the
+ * next chunk of the Group opens with a full header. The receiver rebuilds
+ * all three; the rebuilt chunk with the box is not a moof followed by its
+ * mdat, which the receiver's CMAF normalizer refuses as it would on a CMAF
+ * track, so it is a parse drop, counted, and the Objects around it are
+ * delivered. On either packaging version. */
+static void be32_add(uint8_t *p, uint32_t d);
+
+static void test_between_raw(void)
+{
+    static const uint8_t FREE[8] = { 0, 0, 0, 8, 'f', 'r', 'e', 'e' };
+    for (int v = 0; v < 2; v++) {
+        bool v04 = v != 0;
+        fx_t f;
+        opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
+                     v04 ? MOQ_MSF_REVISION_02 : MOQ_MSF_REVISION_01, 0, 0, true, true,
+                     v04 ? MOQ_LOCMAF_VERSION_0_4 : 0, 0 };
+        if (fx_open(&f, &o)) {
+            uint8_t a[OBJ_CAP], g[OBJ_CAP + 8];
+            size_t na = chunk(&f, 0, 1, a, sizeof(a));
+            size_t mdat = find_box(a, na, "mdat");
+            size_t trun = find_box(a, na, "trun");
+            MOQ_TEST_CHECK(mdat + 8 <= na && trun != 0 && (a[trun + 11] & 0x01u));
+            memcpy(g, a, mdat);
+            memcpy(g + mdat, FREE, sizeof(FREE));
+            memcpy(g + mdat + sizeof(FREE), a + mdat, na - mdat);
+            if (trun) be32_add(g + trun + 16, sizeof(FREE));   /* data_offset */
+            size_t ng = na + sizeof(FREE);
+            MOQ_TEST_CHECK(write_chunk(&f, 0, 0) == MOQ_OK);
+            MOQ_TEST_CHECK(write_bytes(&f, g, ng, false) == MOQ_OK);
+            MOQ_TEST_CHECK(write_chunk(&f, 0, 2) == MOQ_OK);
+            MOQ_TEST_CHECK(moq_media_sender_end_track(f.s, f.st) == MOQ_OK);
+            bool ended = false;
+            int got = 0;
+            for (int cycle = 0; cycle < 32 && (got < 2 || !ended); cycle++) {
+                if (!pump_both(&f)) break;
+                moq_media_track_event_t te;
+                while (moq_media_receiver_poll_track(f.r, &te, sizeof(te)) == MOQ_OK)
+                    if (te.kind == MOQ_MEDIA_TRACK_ENDED && te.track == f.rt) ended = true;
+                moq_media_object_t ob;
+                while (moq_media_receiver_poll_object(f.r, &ob, sizeof(ob)) == MOQ_OK) {
+                    uint8_t want[OBJ_CAP];
+                    size_t wn = chunk(&f, 0, ob.object_id, want, sizeof(want));
+                    bool ok = ob.object_id == (got ? 2u : 0u) &&
+                              ob.packaging == MOQ_MEDIA_PACKAGING_CMAF &&
+                              ob.fragment.len == wn &&
+                              memcmp(ob.fragment.data, want, wn) == 0;
+                    if (!ok)
+                        fprintf(stderr, "  between_raw object %d at %llu: packaging %u "
+                                "frag %zu/%zu payload %zu\n", got,
+                                (unsigned long long)ob.object_id, (unsigned)ob.packaging,
+                                ob.fragment.len, wn, ob.payload.len);
+                    MOQ_TEST_CHECK(ok);
+                    got++;
+                    if (ob.samples_owned) {
+                        f.alloc.free(ob.samples_owned,
+                                     ob.sample_count * sizeof(moq_cmaf_sample_t),
+                                     f.alloc.ctx);
+                        ob.samples_owned = NULL;
+                    }
+                    moq_media_object_cleanup(&ob);
+                }
+            }
+            moq_media_receiver_stats_t rs;
+            moq_media_receiver_get_stats(f.r, &rs, sizeof(rs));
+            if (got != 2 || rs.parse_drops != 1)
+                fprintf(stderr, "  between_raw: %d delivered; rebuilt %llu undecodable %llu "
+                        "parse_drops %llu\n", got,
+                        (unsigned long long)rs.locmaf_objects_rebuilt,
+                        (unsigned long long)rs.locmaf_objects_undecodable,
+                        (unsigned long long)rs.parse_drops);
+            MOQ_TEST_CHECK(got == 2 && ended);
+            MOQ_TEST_CHECK(rs.locmaf_objects_rebuilt == 3 &&
+                           rs.locmaf_objects_undecodable == 0 && rs.parse_drops == 1);
+            MOQ_TEST_CHECK(f.wire_count == 3);
+            if (f.wire_count == 3) {
+                MOQ_TEST_CHECK(f.wire[0].bytes[0] == MOQ_LOCMAF_ELEMENT_FULL_HEADER);
+                MOQ_TEST_CHECK(f.wire[1].len == ng + 1 &&
+                               f.wire[1].bytes[0] == MOQ_LOCMAF_ELEMENT_RAW_BOXES &&
+                               memcmp(f.wire[1].bytes + 1, g, ng) == 0);
+                MOQ_TEST_CHECK(f.wire[2].bytes[0] == MOQ_LOCMAF_ELEMENT_FULL_HEADER);
+            }
+        }
+        int before = failures;
+        fx_close(&f);
+        if (failures == before) printf("PASS: between_raw %s\n", v04 ? "0.4" : "0.3");
+    }
+}
+
 /* -- Refusals ---------------------------------------------------------------------- */
 
 static void be32_add(uint8_t *p, uint32_t d)
@@ -536,7 +854,7 @@ static void test_refusals(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, false, true };
+                 MOQ_MSF_REVISION_01, 0, 0, false, true, 0, 0 };
     if (fx_open(&f, &o)) {
         moq_media_sender_stats_t before, after;
         moq_media_sender_get_stats(f.s, &before, sizeof(before));
@@ -667,7 +985,7 @@ static void test_oom_add_track(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, false, false };
+                 MOQ_MSF_REVISION_01, 0, 0, false, false, 0, 0 };
     if (fx_open(&f, &o)) {
         bool added = false;
         for (uint64_t k = 1; k < 64 && !added; k++) {
@@ -707,7 +1025,7 @@ static void test_oom_write_and_wrap(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_18, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, true, false };
+                 MOQ_MSF_REVISION_01, 0, 0, true, false, 0, 0 };
     if (fx_open(&f, &o)) {
         /* The wire buffer at write(): NOMEM, the caller keeps its payload,
          * nothing is queued. */
@@ -762,7 +1080,7 @@ static void test_would_block_retry(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, true, false };
+                 MOQ_MSF_REVISION_01, 0, 0, true, false, 0, 0 };
     if (fx_open(&f, &o)) {
         /* The second Object is refused twice, then taken. */
         f.refuse[0] = MOQ_OK;
@@ -793,7 +1111,7 @@ static void test_eviction(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, MOQ_MEDIA_SEND_BP_DROP_GROUP, 4, true, false };
+                 MOQ_MSF_REVISION_01, MOQ_MEDIA_SEND_BP_DROP_GROUP, 4, true, false, 0, 0 };
     if (fx_open(&f, &o)) {
         for (uint64_t g = 0; g < 3; g++)
             for (uint64_t k = 0; k < 3; k++) MOQ_TEST_CHECK(write_chunk(&f, g, k) == MOQ_OK);
@@ -821,7 +1139,7 @@ static void test_wire_queued_at_destroy(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, false, false };
+                 MOQ_MSF_REVISION_01, 0, 0, false, false, 0, 0 };
     if (fx_open(&f, &o)) {
         for (uint64_t k = 0; k < 3; k++) MOQ_TEST_CHECK(write_chunk(&f, 0, k) == MOQ_OK);
         (void)pump_sender(&f);
@@ -838,7 +1156,7 @@ static void test_wire_kept_by_facade_after_destroy(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_18, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, true, false };
+                 MOQ_MSF_REVISION_01, 0, 0, true, false, 0, 0 };
     if (fx_open(&f, &o)) {
         f.keep_next = true;                  /* the hook keeps one reference */
         MOQ_TEST_CHECK(write_chunk(&f, 0, 0) == MOQ_OK);
@@ -861,7 +1179,7 @@ static void test_wire_failed_publish(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, true, false };
+                 MOQ_MSF_REVISION_01, 0, 0, true, false, 0, 0 };
     if (fx_open(&f, &o)) {
         f.refuse[0] = MOQ_ERR_INTERNAL;
         f.refuse_count = 1;
@@ -878,7 +1196,7 @@ static void test_wire_evicted_after_wrap(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, MOQ_MEDIA_SEND_BP_DROP_GROUP, 3, true, false };
+                 MOQ_MSF_REVISION_01, MOQ_MEDIA_SEND_BP_DROP_GROUP, 3, true, false, 0, 0 };
     if (fx_open(&f, &o)) {
         /* Group 0's first Object is wrapped and refused, then its Group is
          * evicted by later ones. */
@@ -902,7 +1220,7 @@ static void test_wire_remove_track_queued(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, false, false };
+                 MOQ_MSF_REVISION_01, 0, 0, false, false, 0, 0 };
     if (fx_open(&f, &o)) {
         for (uint64_t k = 0; k < 3; k++) MOQ_TEST_CHECK(write_chunk(&f, 0, k) == MOQ_OK);
         MOQ_TEST_CHECK(moq_media_sender_remove_track(f.s, f.st) == MOQ_OK);
@@ -919,7 +1237,7 @@ static void test_queue_charge(void)
 {
     fx_t f;
     opts_t o = { MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                 MOQ_MSF_REVISION_01, 0, 0, false, false };
+                 MOQ_MSF_REVISION_01, 0, 0, false, false, 0, 0 };
     if (fx_open(&f, &o)) {
         uint8_t c[OBJ_CAP];
         size_t n = chunk(&f, 0, 0, c, sizeof(c));
@@ -967,8 +1285,24 @@ int main(void)
             char name[64];
             snprintf(name, sizeof(name), "%s r%02d", rows[i].name, rev + 1);
             test_e2e(name, rows[i].v, rows[i].c,
-                     rev ? MOQ_MSF_REVISION_02 : MOQ_MSF_REVISION_01);
+                     rev ? MOQ_MSF_REVISION_02 : MOQ_MSF_REVISION_01, 0, 0);
         }
+    /* Packaging version 0.4 (MSF-02): video without an edit list, and a
+     * Header without hdlr. */
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        char name[64];
+        snprintf(name, sizeof(name), "%s r02 v0.4 video", rows[i].name);
+        test_e2e(name, rows[i].v, rows[i].c, MOQ_MSF_REVISION_02,
+                 MOQ_LOCMAF_VERSION_0_4, MOQ_TEST_HANDLER_VIDE);
+    }
+    test_e2e("legacy-16 r02 v0.4", MOQ_VERSION_DRAFT_16,
+             MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01, MOQ_MSF_REVISION_02,
+             MOQ_LOCMAF_VERSION_0_4, 0);
+    test_e2e("legacy-16 r01 v0.3 video", MOQ_VERSION_DRAFT_16,
+             MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01, MOQ_MSF_REVISION_01,
+             MOQ_LOCMAF_VERSION_0_3, MOQ_TEST_HANDLER_VIDE);
+    test_versions();
+    test_between_raw();
     test_refusals();
     test_protected_init();
     test_oom_add_track();

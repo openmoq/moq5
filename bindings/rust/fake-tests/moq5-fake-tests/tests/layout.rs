@@ -73,7 +73,7 @@ fn rust_side() -> BTreeMap<String, Entry> {
             emit_media_timeline, media_timeline_history_groups, has_alt_group, alt_group,
             has_publisher_priority, publisher_priority, extensions, extension_count,
             mpeg2ts_app_objects, track_properties, dynamic_groups, has_render_group,
-            render_group, has_label, label, group_order, track_loc_ext,
+            render_group, has_label, label, group_order, track_loc_ext, locmaf_version,
         }
         moq_media_send_object_t {
             struct_size, payload, properties, is_sync, starts_group, ends_group, decode_time_us,
@@ -113,7 +113,7 @@ fn rust_side() -> BTreeMap<String, Entry> {
             trak_count, has_trex, trex_default_sample_description_index,
             trex_default_sample_duration, trex_default_sample_size, trex_default_sample_flags,
             tenc_version, default_crypt_byte_block, default_skip_byte_block,
-            default_constant_iv,
+            default_constant_iv, handler_type, has_edit_list, _reserved_edit_list,
         }
         moq_cmaf_sample_t { duration, size, flags, composition_offset }
         moq_msf_media_template_t {
@@ -207,7 +207,10 @@ fn rust_side() -> BTreeMap<String, Entry> {
             has_key_id, key_id, has_track_base_key, track_base_key, has_depends,
             depends_render_groups, depends_render_group_count, malformed,
         }
-        moq_msf_locmaf_t { struct_size, has_version, version, malformed }
+        moq_msf_locmaf_t {
+            struct_size, has_version, version, malformed, _reserved_malformed,
+            has_packaging_metadata, packaging_metadata,
+        }
         moq_loc_metadata_t {
             struct_size, present, timestamp, timescale, marking_len, marking, audio_level,
             reserved, video_config, audio_config,
@@ -327,6 +330,15 @@ fn rust_side() -> BTreeMap<String, Entry> {
             sys::MOQ_MSF_TRACK_SUPPLEMENT_V0_SIZE,
         ),
         ("MOQ_MSF_LOCMAF_V0_SIZE", sys::MOQ_MSF_LOCMAF_V0_SIZE),
+        // The appended blocks' extents, as the crates compute them.
+        (
+            "MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA",
+            offset_of!(sys::moq_msf_locmaf_t, packaging_metadata) + size_of::<sys::moq_bytes_t>(),
+        ),
+        (
+            "MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST",
+            offset_of!(sys::moq_cmaf_init_info_t, _reserved_edit_list) + size_of::<[u8; 3]>(),
+        ),
         ("MOQ_MSF_EXT_LOCMAF", sys::MOQ_MSF_EXT_LOCMAF as usize),
         (
             "MOQ_MSF_LOCMAF_F_VERSION",
@@ -394,7 +406,8 @@ fn locmaf_side(v: &mut BTreeMap<String, Entry>) {
         moq_locmaf_track_t {
             struct_size, track_id, trex_default_sample_description_index,
             trex_default_sample_duration, trex_default_sample_size, trex_default_sample_flags,
-            is_protected, default_per_sample_iv_size, _reserved,
+            is_protected, default_per_sample_iv_size, _reserved, packaging_version,
+            handler_type, has_edit_list, _reserved_facts,
         }
         moq_locmaf_gen_box_t { type_, _reserved, payload }
         moq_locmaf_sample_t {
@@ -406,6 +419,7 @@ fn locmaf_side(v: &mut BTreeMap<String, Entry>) {
             struct_size, kind, base_media_decode_time, sample_description_index, sample_count,
             samples, per_sample_iv_size, has_aux_info, has_subsamples, _reserved, ivs,
             subsamples, subsample_total, gen_boxes, gen_box_count, mdat_payload, raw_boxes,
+            _reserved_tail, sequence_number,
         }
         moq_locmaf_decoder_cfg_t {
             struct_size, max_samples, max_subsamples, max_gen_boxes, track, storage,
@@ -423,7 +437,7 @@ fn locmaf_side(v: &mut BTreeMap<String, Entry>) {
         moq_locmaf_encoder_stats_t {
             struct_size, last_reason, chunks_encoded, full_headers_written,
             delta_headers_written, raw_boxes_written, chunks_refused, stages_committed,
-            stages_replaced,
+            stages_replaced, boxes_not_carried,
         }
         moq_locmaf_decoder_t {}
         moq_locmaf_encoder_t {}
@@ -462,6 +476,31 @@ fn locmaf_side(v: &mut BTreeMap<String, Entry>) {
         (
             "MOQ_LOCMAF_OBJECT_RAW_BOXES",
             sys::MOQ_LOCMAF_OBJECT_RAW_BOXES as usize,
+        ),
+        (
+            "MOQ_LOCMAF_VERSION_UNSET",
+            sys::MOQ_LOCMAF_VERSION_UNSET as usize,
+        ),
+        (
+            "MOQ_LOCMAF_VERSION_0_3",
+            sys::MOQ_LOCMAF_VERSION_0_3 as usize,
+        ),
+        (
+            "MOQ_LOCMAF_VERSION_0_4",
+            sys::MOQ_LOCMAF_VERSION_0_4 as usize,
+        ),
+        // The appended blocks' extents, as moq5-media computes them.
+        (
+            "MOQ_LOCMAF_TRACK_SIZE_THROUGH_FACTS",
+            offset_of!(sys::moq_locmaf_track_t, _reserved_facts) + size_of::<[u8; 3]>(),
+        ),
+        (
+            "MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER",
+            offset_of!(sys::moq_locmaf_chunk_t, sequence_number) + size_of::<u32>(),
+        ),
+        (
+            "MOQ_LOCMAF_ENCODER_STATS_SIZE_THROUGH_BOXES_NOT_CARRIED",
+            offset_of!(sys::moq_locmaf_encoder_stats_t, boxes_not_carried) + size_of::<u64>(),
         ),
     ] {
         v.insert(name.into(), Entry::Value(value));

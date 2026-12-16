@@ -1,5 +1,5 @@
-//! LOCMAF: Low Overhead CMAF for Media over QUIC
-//! (draft-einarsson-moq-locmaf-01; Object encoding version "0.3").
+//! LOCMAF: Low Overhead CMAF for Media over QUIC (packaging versions 0.3
+//! and 0.4: draft-einarsson-moq-locmaf-01 and -02).
 //!
 //! A LOCMAF Object carries one CMAF chunk: the boxes before its moof as
 //! generic box elements, the moof as tagged fields (absolute in a full
@@ -8,7 +8,8 @@
 //! CMAF chunks into Objects; a [`Decoder`] turns Objects into the chunk's
 //! effective values ([`Chunk`]), and [`write_cmaf`] writes the canonical
 //! CMAF chunk those values define. Both are relative to the facts of the
-//! track's CMAF Header ([`Track`]).
+//! track's CMAF Header and the packaging version its catalog entry names
+//! ([`Track`], [`LocmafVersion`]).
 //!
 //! An application on the service tier does not need this module: a
 //! receiver's LOCMAF track delivers the canonical CMAF chunks, and a
@@ -50,10 +51,32 @@ use std::ptr::{self, NonNull};
 use moq5_core::{Error, Result};
 
 use crate::cmaf::{InitInfo, Trex};
-use crate::{ffi, sys};
+use crate::{ffi, sys, LocmafVersion};
 
 /// The alignment the library requires of decoder and encoder storage.
 const STORAGE_ALIGN: usize = sys::MOQ_LOCMAF_STORAGE_ALIGN as usize;
+
+/// A track record through its facts block (packaging version, handler
+/// type, edit list), which [`Track`]'s accessors read and write.
+const TRACK_SIZE_THROUGH_FACTS: usize =
+    ffi::field_end!(sys::moq_locmaf_track_t, _reserved_facts, [u8; 3]);
+
+/// A chunk record through its sequence number, which
+/// [`Chunk::sequence_number`] reads.
+const CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER: usize =
+    ffi::field_end!(sys::moq_locmaf_chunk_t, sequence_number, u32);
+
+/// Validate the stamp on a track record this crate passed `passed` bytes
+/// for: it must cover the facts block.
+fn check_track_stamp(stamp: u32, passed: usize) -> Result<()> {
+    ffi::check_stamp(stamp, TRACK_SIZE_THROUGH_FACTS, passed)
+}
+
+/// Validate the stamp on a decoded chunk this crate passed `passed` bytes
+/// for: it must cover the sequence number.
+fn check_chunk_stamp(stamp: u32, passed: usize) -> Result<()> {
+    ffi::check_stamp(stamp, CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER, passed)
+}
 
 // -- reasons -----------------------------------------------------------------
 
@@ -107,31 +130,66 @@ impl fmt::Debug for Reason {
 
 // -- track facts ---------------------------------------------------------------
 
-/// The CMAF Header facts a track's encoding is relative to
-/// (`moq_locmaf_track_t`, section 6): the single trak's track_ID, its trex
-/// defaults and its encryption defaults.
+/// The facts a track's encoding is relative to (`moq_locmaf_track_t`):
+/// from its CMAF Header (section 6), the single trak's track_ID, its trex
+/// defaults, its encryption defaults, its handler type and whether it has
+/// an edit list; from its catalog entry, the packaging version.
 #[derive(Clone, Copy)]
 pub struct Track(sys::moq_locmaf_track_t);
 
 impl Track {
-    /// The facts of a parsed CMAF Header. Reads `init` only; nothing is
-    /// retained.
+    /// The facts of a parsed CMAF Header, with no packaging version: the
+    /// version is the catalog's, set with
+    /// [`with_packaging_version`](Track::with_packaging_version) before a
+    /// [`Decoder`], an [`Encoder`] or [`write_cmaf`] uses the facts (each
+    /// refuses an unset version with [`Error::INVAL`]). Reads `init` only;
+    /// nothing is retained.
     ///
     /// # Errors
     /// [`Error::PROTO`] for a header LOCMAF cannot use: not exactly one
     /// trak (sections 4.1, 6), no trex for the track, track_ID 0, or a
     /// protected track whose default per-sample IV size is not 0, 8 or 16.
-    /// [`Error::INVAL`] for a record without the header facts (one an older
-    /// library stamped), and [`Error::ABI_MISMATCH`] when the library
-    /// stamps the facts outside their size contract.
+    /// [`Error::INVAL`] for an `init` record that does not cover the header
+    /// facts, the handler type and edit-list presence among them, and
+    /// [`Error::ABI_MISMATCH`] when the library's stamp on the facts does not
+    /// cover their packaging version, handler type and edit-list block, or
+    /// exceeds the record.
     pub fn from_init(init: InitInfo<'_>) -> Result<Track> {
         let mut raw = sys::moq_locmaf_track_t::default();
         let size = mem::size_of_val(&raw);
         // SAFETY: the init record is valid for the call (InitInfo's
         // contract) and only read; raw is writable for the size passed.
         ffi::check(unsafe { sys::moq_locmaf_track_from_cmaf(init.raw(), &mut raw, size) })?;
-        ffi::check_stamp(raw.struct_size, sys::MOQ_LOCMAF_TRACK_V0_SIZE, size)?;
+        check_track_stamp(raw.struct_size, size)?;
         Ok(Track(raw))
+    }
+
+    /// The facts at packaging version `version`, which the track's catalog
+    /// entry names. A version this build does not implement is refused
+    /// where the facts are used, with [`Error::UNSUPPORTED`].
+    #[must_use]
+    pub fn with_packaging_version(mut self, version: LocmafVersion) -> Track {
+        self.0.packaging_version = version.code();
+        self
+    }
+
+    /// The packaging version; `None` until one is set.
+    #[must_use]
+    pub fn packaging_version(&self) -> Option<LocmafVersion> {
+        (self.0.packaging_version != 0).then(|| LocmafVersion::from_code(self.0.packaging_version))
+    }
+
+    /// The trak's mdia/hdlr handler_type as its four bytes (`vide`, `soun`,
+    /// `subt`, ...), all zero when the trak has no well-formed hdlr.
+    #[must_use]
+    pub fn handler_type(&self) -> [u8; 4] {
+        self.0.handler_type.to_be_bytes()
+    }
+
+    /// The trak has an edit list (edts/elst).
+    #[must_use]
+    pub fn has_edit_list(&self) -> bool {
+        self.0.has_edit_list
     }
 
     /// tkhd track_ID, nonzero.
@@ -181,6 +239,9 @@ impl fmt::Debug for Track {
                 "default_per_sample_iv_size",
                 &self.default_per_sample_iv_size(),
             )
+            .field("packaging_version", &self.packaging_version())
+            .field("handler_type", &self.handler_type())
+            .field("has_edit_list", &self.has_edit_list())
             .finish()
     }
 }
@@ -261,8 +322,10 @@ impl Decoder {
     /// reference.
     ///
     /// # Errors
-    /// [`Error::INVAL`] for a limit above its maximum, and
-    /// [`Error::NOMEM`] when the storage cannot be allocated.
+    /// [`Error::INVAL`] for a limit above its maximum or a track with no
+    /// packaging version, [`Error::UNSUPPORTED`] for a packaging version
+    /// this build does not implement, and [`Error::NOMEM`] when the storage
+    /// cannot be allocated.
     pub fn new(track: &Track, limits: Limits) -> Result<Decoder> {
         let mut cfg = sys::moq_locmaf_decoder_cfg_t::default();
         // SAFETY: a writable cfg of exactly the size passed.
@@ -341,7 +404,7 @@ impl Decoder {
                 ptr::null_mut(),
             )
         })?;
-        ffi::check_stamp(raw.struct_size, sys::MOQ_LOCMAF_CHUNK_V0_SIZE, size)?;
+        check_chunk_stamp(raw.struct_size, size)?;
         Ok(Chunk {
             raw,
             _decoder: PhantomData,
@@ -517,6 +580,13 @@ impl<'object> Chunk<'_, 'object> {
     #[must_use]
     pub fn sample_description_index(&self) -> u32 {
         self.raw.sample_description_index
+    }
+
+    /// The effective mfhd sequence_number (section 15.1): the source's on
+    /// a 0.4 track, 0 on a 0.3 track.
+    #[must_use]
+    pub fn sequence_number(&self) -> u32 {
+        self.raw.sequence_number
     }
 
     /// The samples' effective values, in decode order.
@@ -731,9 +801,11 @@ pub struct GenBox<'object> {
 /// same bytes for the same facts and chunk.
 ///
 /// # Errors
-/// [`Error::INVAL`] for a chunk that is not consistent with `track` (a
-/// chunk decoded for another track's facts); one decoded with the same
-/// facts always is.
+/// [`Error::INVAL`] for a track with no packaging version, or a chunk that
+/// is not consistent with `track` (a chunk decoded for another track's
+/// facts; one decoded with the same facts always is), and
+/// [`Error::UNSUPPORTED`] for a packaging version this build does not
+/// implement.
 pub fn write_cmaf(track: &Track, chunk: &Chunk<'_, '_>) -> Result<Vec<u8>> {
     sized_output(|out, cap, len| {
         // SAFETY: the track and the chunk are valid for the call, and the
@@ -793,8 +865,10 @@ impl Encoder {
     /// reference: its first chunk is a full header.
     ///
     /// # Errors
-    /// [`Error::INVAL`] for a limit above its maximum, and
-    /// [`Error::NOMEM`] when the storage cannot be allocated.
+    /// [`Error::INVAL`] for a limit above its maximum or a track with no
+    /// packaging version, [`Error::UNSUPPORTED`] for a packaging version
+    /// this build does not implement, and [`Error::NOMEM`] when the storage
+    /// cannot be allocated.
     pub fn new(track: &Track, limits: Limits) -> Result<Encoder> {
         let mut cfg = sys::moq_locmaf_encoder_cfg_t::default();
         // SAFETY: a writable cfg of exactly the size passed.
@@ -957,6 +1031,11 @@ impl Encoder {
             chunks_refused: raw.chunks_refused,
             stages_committed: raw.stages_committed,
             stages_replaced: raw.stages_replaced,
+            boxes_not_carried: ffi::covers(
+                raw.struct_size,
+                ffi::field_end!(sys::moq_locmaf_encoder_stats_t, boxes_not_carried, u64),
+            )
+            .then_some(raw.boxes_not_carried),
         })
     }
 }
@@ -991,4 +1070,40 @@ pub struct EncoderStats {
     pub stages_committed: u64,
     /// Uncommitted stages a later encode replaced.
     pub stages_replaced: u64,
+    /// On a 0.4 track, boxes ahead of a segment's styp, which belong to
+    /// neither segment and are not carried (section 8.4); `None` when the
+    /// library did not report it.
+    pub boxes_not_carried: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_track_record_stamped_short_of_its_facts_is_refused() {
+        let passed = mem::size_of::<sys::moq_locmaf_track_t>();
+        let v0 = u32::try_from(sys::MOQ_LOCMAF_TRACK_V0_SIZE).expect("a record size fits u32");
+        let full = u32::try_from(TRACK_SIZE_THROUGH_FACTS).expect("a record size fits u32");
+        assert_eq!(check_track_stamp(v0, passed), Err(Error::ABI_MISMATCH));
+        assert_eq!(
+            check_track_stamp(full - 1, passed),
+            Err(Error::ABI_MISMATCH)
+        );
+        assert_eq!(check_track_stamp(full, passed), Ok(()));
+    }
+
+    #[test]
+    fn a_chunk_record_stamped_short_of_its_sequence_number_is_refused() {
+        let passed = mem::size_of::<sys::moq_locmaf_chunk_t>();
+        let v0 = u32::try_from(sys::MOQ_LOCMAF_CHUNK_V0_SIZE).expect("a record size fits u32");
+        let full =
+            u32::try_from(CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER).expect("a record size fits u32");
+        assert_eq!(check_chunk_stamp(v0, passed), Err(Error::ABI_MISMATCH));
+        assert_eq!(
+            check_chunk_stamp(full - 1, passed),
+            Err(Error::ABI_MISMATCH)
+        );
+        assert_eq!(check_chunk_stamp(full, passed), Ok(()));
+    }
 }

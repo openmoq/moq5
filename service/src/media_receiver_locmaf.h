@@ -4,11 +4,11 @@
 /*
  * The receiver's LOCMAF stage (internal; never exported).
  *
- * A LOCMAF Object (draft-einarsson-moq-locmaf-01) is a delta against the
- * previous Object of its MOQT Group, so it is decoded by a decoder that saw
- * that Object, and the canonical CMAF chunk it encodes (section 15) is what
- * the application receives. This stage decodes the live subscription of one
- * LOCMAF track; each fill of the track has a decoder of its own
+ * A LOCMAF Object (draft-einarsson-moq-locmaf-01 and -02) is a delta against
+ * the previous Object of its MOQT Group, so it is decoded by a decoder that
+ * saw that Object, and the canonical CMAF chunk it encodes (section 15) is
+ * what the application receives. This stage decodes the live subscription of
+ * one LOCMAF track; each fill of the track has a decoder of its own
  * (receiver_lm_dec_t), driven by the caller.
  *
  * Groups (section 3): every Object of a Group is on one subgroup, so each

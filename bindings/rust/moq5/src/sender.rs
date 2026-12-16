@@ -8,8 +8,8 @@ use std::{fmt, mem, ptr};
 use crate::endpoint::Endpoint;
 use crate::mpeg2ts::{Mpeg2tsInput, Mpeg2tsTrackStats, Mpeg2tsWriteError};
 use crate::{
-    ffi, sys, Buffer, CompanionProfile, Error, LocMetadata, MediaType, Mpeg2tsRecord, Namespace,
-    Packaging, Result, SapType, WaitResult,
+    ffi, sys, Buffer, CompanionProfile, Error, LocMetadata, LocmafVersion, MediaType,
+    Mpeg2tsRecord, Namespace, Packaging, Result, SapType, WaitResult,
 };
 
 /// Distinguishes the senders and receivers of this process, so a track
@@ -278,7 +278,8 @@ impl SenderConfig {
 /// ([`mpeg2ts`](SendTrackConfig::mpeg2ts)) and a bitrate, and no codec. A
 /// LOCMAF track ([`Packaging::Locmaf`]) needs its CMAF Header as its
 /// [`init_data`](SendTrackConfig::init_data), as a CMAF track does; the
-/// service declares its locmafVersion.
+/// service declares its packaging version
+/// ([`locmaf_version`](SendTrackConfig::locmaf_version)).
 ///
 /// The C configuration is built with the sized initializer, so every field
 /// reaches the service.
@@ -313,6 +314,7 @@ pub struct SendTrackConfig {
     track_properties: Vec<u8>,
     dynamic_groups: bool,
     codec_string_property: bool,
+    locmaf_version: Option<LocmafVersion>,
 }
 
 impl SendTrackConfig {
@@ -354,6 +356,7 @@ impl SendTrackConfig {
             track_properties: Vec::new(),
             dynamic_groups: false,
             codec_string_property: false,
+            locmaf_version: None,
         }
     }
 
@@ -531,6 +534,20 @@ impl SendTrackConfig {
     #[must_use]
     pub fn codec_string_property(mut self, state: bool) -> Self {
         self.codec_string_property = state;
+        self
+    }
+    /// A LOCMAF track's packaging version; without one, 0.3. A 0.3 track's
+    /// catalog entry carries locmafVersion "0.3" (draft-einarsson-moq-locmaf-01
+    /// section 5); a 0.4 track's carries packagingMetadata "version=0.4"
+    /// (draft-einarsson-moq-locmaf-02 section 5), which needs an MSF-02
+    /// catalog, and its Objects keep the source chunks' mfhd sequence
+    /// numbers. [`Sender::add_track`] refuses with [`Error::INVAL`] a
+    /// version on a track of another packaging and 0.4 on an MSF-01 sender,
+    /// and with [`Error::UNSUPPORTED`] a version the library does not
+    /// implement.
+    #[must_use]
+    pub fn locmaf_version(mut self, version: LocmafVersion) -> Self {
+        self.locmaf_version = Some(version);
         self
     }
 }
@@ -998,6 +1015,9 @@ impl Sender {
             .then(|| loc_codec_ext(&config.codec));
         if let Some(ext) = &track_ext {
             raw_config.track_loc_ext = ext as *const _;
+        }
+        if let Some(version) = config.locmaf_version {
+            raw_config.locmaf_version = version.code();
         }
         let mut raw = ptr::null_mut();
         // SAFETY: every pointer in raw_config points into config, ref_ids,

@@ -19,4 +19,6 @@ moq_locmaf_parse_object
 moq_locmaf_reason_name
 moq_locmaf_track_from_cmaf
 moq_locmaf_track_init_sized
+moq_locmaf_version_from_name
+moq_locmaf_version_name
 moq_locmaf_write_cmaf

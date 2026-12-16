@@ -1,0 +1,20 @@
+{
+  "name": "list-grow-shrink",
+  "description": "sample count 2 → 4 → 1 across deltas: list grow (absolute-as-zigzag) and shrink (truncate)",
+  "locmafVersion": "0.4",
+  "draftCommit": "2485d93",
+  "groups": 1,
+  "objects": 3,
+  "files": {
+    "canonical/g000_o000.cmfc": "3bf4a2b5c9da7ae3374668a1afb3ae81ecc8e7dc8b26e29d9178ea3f22a359c1",
+    "canonical/g000_o001.cmfc": "8cfa8b99af9da3ddb83ad4fcb73ca3c32c7fce40474bfd1a37de457d3230089d",
+    "canonical/g000_o002.cmfc": "72bc3739eccec2c07af450e43b2b399d0ef43e02a13361ffa8114b6974ed8b82",
+    "effective/g000_o000.json": "22fa052fd4f60f7940d3306942355828b5475c06c8fe0d1e82ff089683a7ffa8",
+    "effective/g000_o001.json": "14bcea17e4b0920c837ae01253adfb930be3712bb35cd51840aaa085ab3365dd",
+    "effective/g000_o002.json": "03c6fd1dd54d1d715fbbb14c1f292ef4d87e56dc55dd56607d7ea2f9a22c538f",
+    "init.mp4": "7687cd75458963205546acc3ae5ecdce319a2a04164204de5034c06528441230",
+    "objects/g000_o000.locmafobj": "9717a36f640a73815bcf7ea85ebfb8de6dad55451bb4905b9b727c85b293c58a",
+    "objects/g000_o001.locmafobj": "74567a5606f57642e288cb61985e707f48ab27c15c3dd4b8dae60d60fcc1dd11",
+    "objects/g000_o002.locmafobj": "feedb96dfd248765ad401464b845ea600a97a411255af98944e2a7d83492da9d"
+  }
+}

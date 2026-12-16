@@ -453,6 +453,8 @@ static void sender_track_cfg_read(const moq_media_track_cfg_t *in,
         TCFG_COPY(group_order);
     if (TCFG_HAS(track_loc_ext))
         TCFG_COPY(track_loc_ext);
+    if (TCFG_HAS(locmaf_version))
+        TCFG_COPY(locmaf_version);
 #undef TCFG_COPY
 #undef TCFG_HAS
     out->struct_size = (uint32_t)sizeof(*out);
@@ -578,6 +580,23 @@ moq_result_t moq_media_sender_add_track(moq_media_sender_t *s,
 #ifndef MOQ_SERVICE_HAVE_LOCMAF
     if (is_lm) return MOQ_ERR_UNSUPPORTED;   /* not in this build */
 #endif
+    /* The LOCMAF packaging version (see moq_media_track_cfg_t.
+     * locmaf_version). */
+    uint32_t lm_version = 0;
+    if (!is_lm && cfg->locmaf_version != 0) return MOQ_ERR_INVAL;
+#ifdef MOQ_SERVICE_HAVE_LOCMAF
+    if (is_lm) {
+        lm_version = cfg->locmaf_version ? cfg->locmaf_version
+                                         : MOQ_LOCMAF_VERSION_0_3;
+        if (lm_version != MOQ_LOCMAF_VERSION_0_3 &&
+            lm_version != MOQ_LOCMAF_VERSION_0_4)
+            return MOQ_ERR_UNSUPPORTED;
+        /* The revision is fixed at creation: read without the lock. */
+        if (lm_version == MOQ_LOCMAF_VERSION_0_4 &&
+            s->catalog_revision != MOQ_MSF_REVISION_02)
+            return MOQ_ERR_INVAL;
+    }
+#endif
     const moq_msf_mpeg2ts_t *ts_rec = NULL;
     const moq_msf_track_supplement_t *supp_rec = NULL;
     {
@@ -620,7 +639,7 @@ moq_result_t moq_media_sender_add_track(moq_media_sender_t *s,
      * transport. Refuse missing init before allocation or registration,
      * including unresolved AUTO. Object validation opt-out does not waive it. */
     /* A LOCMAF track's header is a CMAF Header, carried the same way
-     * (draft-einarsson-moq-locmaf-01 section 6). */
+     * (draft-einarsson-moq-locmaf-01 and -02 section 6). */
     if ((cfg->packaging == MOQ_MEDIA_PACKAGING_CMAF || is_lm) &&
         cfg->init_data.len == 0)
         return MOQ_ERR_INVAL;
@@ -871,6 +890,7 @@ moq_result_t moq_media_sender_add_track(moq_media_sender_t *s,
     t->bitrate = cfg->bitrate;
 
     /* The packaging-extension records, and an MPEG2TS track's own rules. */
+    t->lm_version = lm_version;
     {
         moq_result_t xrc = sender_copy_extensions(s, t, ts_rec, supp_rec);
         if (xrc == MOQ_OK && is_ts) xrc = sender_ts_prepare(s, t, cfg);

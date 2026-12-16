@@ -3045,6 +3045,7 @@ static bool tk_pool_exhausted;
 static text_t tcfg_name, tcfg_codec, tcfg_init_data, tcfg_role, tcfg_lang,
               tcfg_channel_config, tcfg_track_properties;
 static bool tcfg_dynamic_groups;
+static uint32_t tcfg_locmaf_version;
 /* A scripted pending new-group request per pool index (-1 = none). */
 static int64_t tk_new_group[FIXTURE_SEND_TRACKS];
 static uint32_t tcfg_struct_size;
@@ -3090,6 +3091,7 @@ static void tcfg_clear(void)
     memset(&tcfg_channel_config, 0, sizeof(tcfg_channel_config));
     memset(&tcfg_track_properties, 0, sizeof(tcfg_track_properties));
     tcfg_dynamic_groups = false;
+    tcfg_locmaf_version = 0;
     tcfg_struct_size = 0; tcfg_full_size = false;
     tcfg_media_type = tcfg_packaging = 0;
     tcfg_timescale = tcfg_width = tcfg_height = tcfg_samplerate = 0;
@@ -3146,6 +3148,7 @@ static bool tcfg_record(const moq_media_track_cfg_t *cfg)
     tcfg_take(&tcfg_track_properties, cfg->track_properties,
               "track_properties exceeds fixture capacity");
     tcfg_dynamic_groups = cfg->dynamic_groups;
+    tcfg_locmaf_version = cfg->locmaf_version;
     tcfg_media_type = (int)cfg->media_type;
     tcfg_packaging = (int)cfg->packaging;
     tcfg_timescale = cfg->timescale;
@@ -5330,16 +5333,20 @@ PyObject *test_send_track_config(PyObject *self, PyObject *args)
         PyObject *props = PyBytes_FromStringAndSize(
             (const char *)tcfg_track_properties.data,
             (Py_ssize_t)tcfg_track_properties.len);
-        if (!props ||
+        PyObject *version = props ? PyLong_FromUnsignedLong(tcfg_locmaf_version) : NULL;
+        if (!props || !version ||
             PyDict_SetItemString(r, "track_properties", props) < 0 ||
             PyDict_SetItemString(r, "dynamic_groups",
-                                 tcfg_dynamic_groups ? Py_True : Py_False) < 0) {
+                                 tcfg_dynamic_groups ? Py_True : Py_False) < 0 ||
+            PyDict_SetItemString(r, "locmaf_version", version) < 0) {
             Py_XDECREF(props);
+            Py_XDECREF(version);
             Py_DECREF(r);
             pthread_mutex_unlock(&mutex);
             return NULL;
         }
         Py_DECREF(props);
+        Py_DECREF(version);
     }
     pthread_mutex_unlock(&mutex);
     return r;

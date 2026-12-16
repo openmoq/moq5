@@ -115,6 +115,12 @@ _Static_assert(offsetof(moq_cmaf_init_info_t, _reserved_sample_entry) ==
 _Static_assert(offsetof(moq_cmaf_init_info_t, trak_count) ==
                MOQ_CMAF_INIT_INFO_V0_SIZE + 2 * sizeof(uint32_t),
                "the header-facts block starts past every released sizeof");
+_Static_assert(offsetof(moq_cmaf_init_info_t, handler_type) ==
+               MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV,
+               "the edit-list block starts where the header-facts block ends");
+_Static_assert(MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST ==
+               sizeof(moq_cmaf_init_info_t),
+               "the edit-list block leaves no tail padding");
 
 void moq_cmaf_init_info_init_sized(moq_cmaf_init_info_t *info, size_t info_size)
 {
@@ -478,6 +484,30 @@ static void count_traks_and_trex(const uint8_t *moov_body, size_t len,
     if (mvex) read_trex(mvex, mvex_len, track_id, out);
 }
 
+/* The trak's mdia/hdlr handler_type (ISO/IEC 14496-12 8.4.3: version and
+ * flags, pre_defined, then handler_type) and whether trak/edts holds an elst
+ * (8.6.5, 8.6.6). Facts only: a missing or malformed box leaves its field 0
+ * and never fails the parse. */
+static void read_hdlr_and_elst(const uint8_t *trak_body, size_t trak_len,
+                               const uint8_t *mdia_body, size_t mdia_len,
+                               moq_cmaf_init_info_t *out)
+{
+    const uint8_t *hdlr;
+    if (find_box_rc(mdia_body, mdia_len, FOURCC('h','d','l','r'), &hdlr) == 0) {
+        box_t hb;
+        if (read_box(&hb, hdlr, mdia_len - (size_t)(hdlr - mdia_body)) == 0 &&
+            hb.size - hb.hdr >= 12)
+            out->handler_type = rd32(hdlr + hb.hdr + 8);
+    }
+    const uint8_t *edts, *elst;
+    if (find_box_rc(trak_body, trak_len, FOURCC('e','d','t','s'), &edts) == 0) {
+        box_t eb;
+        if (read_box(&eb, edts, trak_len - (size_t)(edts - trak_body)) == 0)
+            out->has_edit_list = find_box_rc(edts + eb.hdr, eb.size - eb.hdr,
+                                             FOURCC('e','l','s','t'), &elst) == 0;
+    }
+}
+
 /* The one init parser: fills a complete, zeroed current-size record. */
 static moq_result_t parse_init_full(moq_bytes_t init_segment,
                                     moq_cmaf_init_info_t *out)
@@ -528,6 +558,8 @@ static moq_result_t parse_init_full(moq_bytes_t init_segment,
 
     const uint8_t *mdia_body = mdia + mdia_box.hdr;
     size_t mdia_len = mdia_box.size - mdia_box.hdr;
+
+    read_hdlr_and_elst(trak_body, trak_len, mdia_body, mdia_len, out);
 
     /* Timescale from mdhd — required. */
     const uint8_t *mdhd;
@@ -586,6 +618,7 @@ static size_t init_info_extent(size_t out_size)
         MOQ_CMAF_INIT_INFO_SIZE_THROUGH_SAMPLE_ENTRY,
         MOQ_CMAF_INIT_INFO_SIZE_THROUGH_RESERVED,
         MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV,
+        MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST,
         sizeof(moq_cmaf_init_info_t),
     };
     size_t w = MOQ_CMAF_INIT_INFO_V0_SIZE;

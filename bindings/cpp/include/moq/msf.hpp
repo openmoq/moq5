@@ -64,14 +64,19 @@ public:
     iterator end() const { return iterator(items_ ? items_ + count_ : nullptr); }
 };
 
-/// draft-einarsson-moq-locmaf-01 section 5: a track's LOCMAF record, read
-/// through moq_msf_track_locmaf. Borrows from the owning parsed_catalog.
-/// Judge it with parsed_catalog::locmaf_check before subscribing.
+/// A track's LOCMAF record (moq_msf_locmaf_t), read through
+/// moq_msf_track_locmaf. Borrows from the owning parsed_catalog. Judge the
+/// track with parsed_catalog::locmaf_check before subscribing; its version
+/// is track_view::locmaf_packaging_version.
 struct locmaf_view {
-    /// locmafVersion: nullopt when the key is absent; empty when its value
-    /// was not a JSON string (malformed then has MOQ_MSF_LOCMAF_F_VERSION).
+    /// locmafVersion (draft-einarsson-moq-locmaf-01 section 5): nullopt when
+    /// the key is absent; empty when its value was not a JSON string
+    /// (malformed then has MOQ_MSF_LOCMAF_F_VERSION).
     std::optional<std::string_view> version;
     uint32_t                        malformed = 0;   ///< MOQ_MSF_LOCMAF_F_*
+    /// An MSF-01 catalog's packagingMetadata on the track, verbatim; nullopt
+    /// when it has none. An MSF-02 catalog's is supplement->packaging_metadata.
+    std::optional<std::string_view> packaging_metadata;
 };
 
 struct track_view {
@@ -137,8 +142,16 @@ struct track_view {
     const moq_msf_track_supplement_t *supplement = nullptr;
 
     /// The LOCMAF record: nullopt unless the track carries a locmafVersion
-    /// key, on any packaging.
+    /// key, on any packaging, or (MSF-01) a "locmaf" track carries
+    /// packagingMetadata.
     std::optional<locmaf_view> locmaf;
+
+    /// The LOCMAF packaging version the track's entry signals, read through
+    /// moq_msf_track_locmaf_version: the "version" key of its
+    /// packagingMetadata (draft-einarsson-moq-locmaf-02 section 5) when that
+    /// has one, else locmafVersion (-01 section 5); nullopt when neither
+    /// carries one. "0.3" and "0.4" are the versions this build implements.
+    std::optional<std::string_view> locmaf_packaging_version;
 };
 
 struct init_data_view {
@@ -267,8 +280,13 @@ inline track_view view_from(const moq_msf_track_t &t) {
         locmaf_view lv;
         if (lm->has_version) lv.version = sv(lm->version);
         lv.malformed = lm->malformed;
+        if (lm->struct_size >= MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA &&
+            lm->has_packaging_metadata)
+            lv.packaging_metadata = sv(lm->packaging_metadata);
         v.locmaf = lv;
     }
+    moq_bytes_t lmv;
+    if (moq_msf_track_locmaf_version(&t, &lmv)) v.locmaf_packaging_version = sv(lmv);
     return v;
 }
 
@@ -387,10 +405,11 @@ public:
     }
 
     /// The subscriber's check of track i as a LOCMAF track
-    /// (draft-einarsson-moq-locmaf-01 section 5): MOQ_MSF_LOCMAF_OK, or why
-    /// it must not be subscribed. MOQ_MSF_LOCMAF_ERR_NOT_LOCMAF for another
-    /// packaging; VERSION_UNSUPPORTED for a version this build does not
-    /// decode.
+    /// (draft-einarsson-moq-locmaf-02 section 5): MOQ_MSF_LOCMAF_OK, or why
+    /// it must not be subscribed, for the version
+    /// locmaf_packaging_version() resolves (0.3 and 0.4 are decoded).
+    /// MOQ_MSF_LOCMAF_ERR_NOT_LOCMAF for another packaging;
+    /// VERSION_UNSUPPORTED for a version this build does not decode.
     moq_msf_locmaf_error_t locmaf_check(size_t i) const {
         moq_msf_locmaf_error_t why = MOQ_MSF_LOCMAF_OK;
         (void)moq_msf_track_locmaf_check(&cat_.tracks[i], &why);
@@ -600,10 +619,12 @@ struct track {
     std::vector<int> depends_render_groups;
 
     // draft-einarsson-moq-locmaf-01 section 5 locmafVersion, handed to the C
-    // track as its MOQ_MSF_EXT_LOCMAF record. Owned by the track. Required on
-    // a "locmaf" track (MOQ_MSF_LOCMAF_VERSION is the version this build
-    // decodes) and refused on any other packaging; a "clone" or "update" op
-    // track may carry it as an override.
+    // track as its MOQ_MSF_EXT_LOCMAF record. Owned by the track. A "locmaf"
+    // track carries exactly one version: this, at packaging version 0.3
+    // (MOQ_MSF_LOCMAF_VERSION_0_3), or, in an MSF-02 catalog with init_ref,
+    // packaging_metadata "version=0.4" (draft-einarsson-moq-locmaf-02 section
+    // 5). Refused on any other packaging; a "clone" or "update" op track may
+    // carry it as an override.
     std::optional<std::string> locmaf_version;
 };
 

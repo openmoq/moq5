@@ -13,10 +13,10 @@ use std::time::Duration;
 use moq5::cmaf::CmafSample;
 use moq5::{
     CompanionProfile, DeliveryOrigin, Endpoint, EndpointConfig, Error, FillError, FillOptions,
-    FillReason, GroupOrder, InitSource, Location, LocationFilter, MediaType, Mpeg2tsKeys,
-    Mpeg2tsMode, Mpeg2tsTimestampMode, MsfRevision, Namespace, ObjectStatus, OverflowPolicy,
-    Packaging, ParseDropClass, PollWithin, Receiver, ReceiverConfig, SapType, StartMode,
-    StreamTerminalKind, SubscribeOptions, TimeDomain, TimeMode, Track, TrackEventKind,
+    FillReason, GroupOrder, InitSource, Location, LocationFilter, LocmafVersion, MediaType,
+    Mpeg2tsKeys, Mpeg2tsMode, Mpeg2tsTimestampMode, MsfRevision, Namespace, ObjectStatus,
+    OverflowPolicy, Packaging, ParseDropClass, PollWithin, Receiver, ReceiverConfig, SapType,
+    StartMode, StreamTerminalKind, SubscribeOptions, TimeDomain, TimeMode, Track, TrackEventKind,
     TrackExtension, TrackState, Version, WaitResult,
 };
 use moq5_fake_tests as fake;
@@ -2324,10 +2324,11 @@ fn descriptions_carry_their_extension_records() {
 static LOCMAF: &[u8] = b"locmaf";
 static LOCMAF_VERSION: &[u8] = b"0.3";
 
-/// A LOCMAF track (draft-einarsson-moq-locmaf-01) is described as one, with
-/// the parsed record of its CMAF Header and its catalog record; its Objects
-/// reach the application as the CMAF chunks they stand for, through the
-/// ordinary CMAF object path.
+/// A LOCMAF track (draft-einarsson-moq-locmaf-01 and -02) is described as
+/// one, with the parsed record of its CMAF Header, its catalog record and
+/// the packaging version the catalog signals; its Objects reach the
+/// application as the CMAF chunks they stand for, through the ordinary CMAF
+/// object path.
 #[test]
 fn locmaf_tracks_describe_their_header_and_deliver_cmaf() {
     let s = fake::suite();
@@ -2343,7 +2344,7 @@ fn locmaf_tracks_describe_their_header_and_deliver_cmaf() {
         struct_size: std::mem::size_of::<sys::moq_msf_locmaf_t>() as u32,
         has_version: true,
         version: fake::span(LOCMAF_VERSION),
-        malformed: 0,
+        ..Default::default()
     };
     let entries = [sys::moq_msf_track_ext_t {
         kind: sys::MOQ_MSF_EXT_LOCMAF,
@@ -2379,8 +2380,46 @@ fn locmaf_tracks_describe_their_header_and_deliver_cmaf() {
     };
     assert_eq!(view.version(), Some(LOCMAF_VERSION));
     assert!(!view.version_malformed());
+    assert_eq!(view.packaging_metadata(), None);
     assert!(format!("{view:?}").contains("version"));
     assert!(copy.mpeg2ts().is_none());
+    assert_eq!(copy.locmaf_version(), Some(LOCMAF_VERSION));
+    assert_eq!(
+        copy.locmaf_version().and_then(LocmafVersion::from_name),
+        Some(LocmafVersion::V0_3)
+    );
+
+    // An MSF-01 catalog's 0.4 track: the record carries its packagingMetadata,
+    // whose "version" key decides over a locmafVersion.
+    let v04 = sys::moq_msf_locmaf_t {
+        has_packaging_metadata: true,
+        packaging_metadata: fake::span(b"version=0.4"),
+        ..locmaf
+    };
+    let entries = [sys::moq_msf_track_ext_t {
+        kind: sys::MOQ_MSF_EXT_LOCMAF,
+        u: sys::moq_msf_track_ext__bindgen_ty_1 { locmaf: &v04 },
+    }];
+    description.extensions = entries.as_ptr();
+    set_description(&receiver, 0, &description);
+    let copy = receiver
+        .track_description(track)
+        .expect("the description of a discovered track copies");
+    let Some(TrackExtension::Locmaf(view)) = copy.extensions().next() else {
+        panic!("the LOCMAF record is listed");
+    };
+    assert_eq!(view.packaging_metadata(), Some(&b"version=0.4"[..]));
+    assert_eq!(copy.locmaf_version(), Some(&b"0.4"[..]));
+    assert_eq!(
+        copy.locmaf_version().and_then(LocmafVersion::from_name),
+        Some(LocmafVersion::V0_4)
+    );
+    let entries = [sys::moq_msf_track_ext_t {
+        kind: sys::MOQ_MSF_EXT_LOCMAF,
+        u: sys::moq_msf_track_ext__bindgen_ty_1 { locmaf: &locmaf },
+    }];
+    description.extensions = entries.as_ptr();
+    set_description(&receiver, 0, &description);
 
     // A malformed version is present, empty and flagged; a record below its
     // first published size is not read as one.

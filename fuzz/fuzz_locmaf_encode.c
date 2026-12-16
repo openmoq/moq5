@@ -1,7 +1,9 @@
 /*
  * libFuzzer target for the LOCMAF encoder (media/locmaf/include/moq/locmaf.h).
  *
- * Byte 0 picks the mode and the track (clear, cenc 8-byte IV, cbcs).
+ * Byte 0 picks the mode and the track (clear, cenc 8-byte IV, cbcs), and its
+ * packaging version (bit 0x08: 0.4, where bit 0x04 makes it video and bit
+ * 0x02 gives it an edit list).
  *   Raw mode: the rest of the input is one CMAF chunk.
  *   Sequence mode: the rest seeds the test generator, which draws a group
  *   of up to eight muxer-style chunks.
@@ -14,7 +16,8 @@
  *      encoded alone as a full header, decoded and written (canonicalize).
  *   3. Re-encoding the canonical chunks, in the same Locations, gives the
  *      same Objects.
- *   4. After every chunk the decoder's reference equals the encoder's.
+ *   4. After every chunk carried in a header, the decoder's reference
+ *      equals the encoder's.
  */
 
 #include "locmaf_fixtures.h"
@@ -49,7 +52,8 @@ static bool canonicalize(const moq_locmaf_track_t *t, const uint8_t *x, size_t n
 
 static bool refs_equal(const moq_locmaf_ref_state_t *a, const moq_locmaf_ref_state_t *b)
 {
-    if (a->_present != b->_present || memcmp(a->_scalar, b->_scalar, sizeof(a->_scalar)))
+    if (a->_present != b->_present || memcmp(a->_scalar, b->_scalar, sizeof(a->_scalar)) ||
+        a->_seq != b->_seq || a->_step != b->_step)
         return false;
     for (unsigned id = 1; id <= 15; id += 2) {
         if (!(a->_present & (1u << id))) continue;
@@ -104,7 +108,9 @@ static void run(const moq_locmaf_track_t *t, item_t *items, size_t count)
         if (moq_locmaf_write_cmaf(t, &ch, w, MAXB, &wn) != MOQ_OK) __builtin_trap();
         if (!canonicalize(t, it->src, it->n, canon, &cn)) __builtin_trap();
         if (wn != cn || memcmp(w, canon, wn) != 0) __builtin_trap();
-        if (!refs_equal(&d.d._ref, &e.e._ref[e.e._committed_slot])) __builtin_trap();
+        if (it->obj[0] != MOQ_LOCMAF_ELEMENT_RAW_BOXES &&
+            !refs_equal(&d.d._ref, &e.e._ref[e.e._committed_slot]))
+            __builtin_trap();
         memcpy(it->src, canon, cn);                 /* for invariant 3 */
         it->n = cn;
         accepted++;
@@ -133,6 +139,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (size < 1 || size > MAXB) return 0;
     moq_locmaf_track_t t = (data[0] % 3) == 1 ? lm_track_p8()
                          : (data[0] % 3) == 2 ? lm_track_p0() : lm_track_a();
+    if (data[0] & 0x08) {
+        t.packaging_version = MOQ_LOCMAF_VERSION_0_4;
+        t.handler_type = (data[0] & 0x04) ? 0x76696465u : 0x736f756eu;   /* vide, soun */
+        t.has_edit_list = (data[0] & 0x02) != 0;
+    }
     if (data[0] & 0x80) {
         memcpy(items[0].src, data + 1, size - 1);
         items[0].n = size - 1;

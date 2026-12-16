@@ -2101,12 +2101,13 @@ static PyObject *send_track_activate_py(PyObject *module, PyObject *args)
     PyObject *media_type, *packaging, *bitrate, *timescale, *width, *height;
     PyObject *framerate, *samplerate, *is_live, *duration;
     PyObject *properties, *dynamic_groups, *codec_property = Py_False;
-    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOOOOOO|O:send_track_activate",
+    PyObject *locmaf_version = Py_None;
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOOOOOO|OO:send_track_activate",
                           &capsule, &media_type, &packaging, &codec, &bitrate,
                           &timescale, &init_data, &role, &lang, &is_live,
                           &width, &height, &framerate, &samplerate,
                           &channel_config, &duration, &properties,
-                          &dynamic_groups, &codec_property))
+                          &dynamic_groups, &codec_property, &locmaf_version))
         return NULL;
     send_track_handle_t *handle = send_track_get(capsule, 1, 0, 0);
     if (!handle) return NULL;
@@ -2154,6 +2155,13 @@ static PyObject *send_track_activate_py(PyObject *module, PyObject *args)
     if (has_duration && uint_value(duration, UINT64_MAX, "track_duration_ms",
                                    &dur) < 0)
         goto abort_prepared;
+    /* The LOCMAF packaging version: 0, which the service reads as 0.3, when
+     * not set; any other value reaches the service, which refuses what it
+     * does not implement. */
+    uint64_t lm_version = 0;
+    if (locmaf_version != Py_None &&
+        uint_value(locmaf_version, UINT32_MAX, "locmaf_version", &lm_version) < 0)
+        goto abort_prepared;
     /* Defensive re-check. uint_value requires PyLong and binary_value requires
      * bytes, so no foreign __index__ or buffer protocol runs above and nothing
      * can have closed the sender between the two checks inside this function.
@@ -2184,6 +2192,7 @@ static PyObject *send_track_activate_py(PyObject *module, PyObject *args)
     cfg.track_duration_ms = dur;
     cfg.track_properties = property_bytes;
     cfg.dynamic_groups = dynamic_groups == Py_True;
+    cfg.locmaf_version = (uint32_t)lm_version;
     /* The catalog codec, stated as the LOC-05 Codec String track property. */
     moq_loc_ext_t track_ext;
     moq_loc_ext_init_sized(&track_ext, sizeof(track_ext));

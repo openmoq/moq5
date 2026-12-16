@@ -55,6 +55,7 @@ moq_result_t sender_lm_prepare(moq_media_sender_t *s, moq_media_track_t *t)
         moq_cmaf_parse_init_sized(t->init_data, &ii, sizeof(ii)) != MOQ_OK ||
         moq_locmaf_track_from_cmaf(&ii, &facts, sizeof(facts)) != MOQ_OK)
         return MOQ_ERR_INVAL;
+    facts.packaging_version = t->lm_version;
     moq_locmaf_encoder_cfg_t cfg;
     moq_locmaf_encoder_cfg_init(&cfg);
     cfg.track = &facts;

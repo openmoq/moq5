@@ -72,6 +72,10 @@ size_t lm_hex(const char *hex, uint8_t *out, size_t cap);
 /* A deterministic payload: byte i is (seed + i). */
 void lm_fill(uint8_t *out, size_t len, uint8_t seed);
 
+/* The offset of the first box of type (its size field) in the n bytes at b,
+ * found by its 4CC; SIZE_MAX when there is none. */
+size_t lm_find_box(const uint8_t *b, size_t n, const char *type);
+
 /* -- Track presets --------------------------------------------------------- */
 
 /* track_id 1. A: audio, clear, trex sdi 1 / dur 1024 / size 0 / flags

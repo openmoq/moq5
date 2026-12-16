@@ -1,6 +1,6 @@
 /*
  * moq_locmaf_decoder_*() on clear tracks: the golden fixtures, sequencing
- * (sections 3, 7.1, 9.3), the reference chain (12.1 to 12.4), sample sizes
+ * (sections 3, 7.1, 9.3), the reference chain (12.1 to 12.5), sample sizes
  * (11.2), effective values (15.1), refusals with their reasons, checked
  * arithmetic at every boundary, the decoder counters, and the track facts
  * taken from a CMAF Header.
@@ -177,7 +177,8 @@ static void test_fixtures(void)
             CHECK_RC(rc, MOQ_OK);
             CHECK_WHY(why, MOQ_LOCMAF_REASON_NONE);
             if (rc != MOQ_OK) continue;
-            CHECK_EQ(ch.struct_size, MOQ_LOCMAF_CHUNK_V0_SIZE);
+            CHECK_EQ(ch.struct_size, MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER);
+            CHECK_EQ(ch.sequence_number, 0);
             CHECK_EQ(ch.kind, e->kind);
             CHECK_EQ(ch.base_media_decode_time, e->bmdt);
             CHECK_EQ(ch.sample_count, e->n);
@@ -553,7 +554,7 @@ static void test_refusals(void)
     t4.trex_default_sample_size = 4;
     const moq_result_t P = MOQ_ERR_PROTO;
 
-    /* section 12.2, 10.4: kinds */
+    /* sections 12.2, 10.5: kinds */
     expect_delta(&ta, "0A 00 0E 01", 4, "0A 00", 4, P, MOQ_LOCMAF_REASON_FIELD_KIND);
     expect_full(&ta, "1B 01 08 0A 00 0E 01", 4, P, MOQ_LOCMAF_REASON_FIELD_KIND);
     /* missing required fields */
@@ -803,6 +804,11 @@ static void test_track_from_cmaf(void)
           t.trex_default_sample_duration == 1024 && t.trex_default_sample_size == 0 &&
           t.trex_default_sample_flags == 0x02000000u && !t.is_protected &&
           t.default_per_sample_iv_size == 0 && t._reserved[0] == 0 && t._reserved[1] == 0);
+    /* The header's handler type and edit-list presence; the version is the
+     * catalog's, left for the caller to set. */
+    CHECK(t.packaging_version == MOQ_LOCMAF_VERSION_UNSET && t.handler_type == 0 &&
+          !t.has_edit_list && t._reserved_facts[0] == 0 && t._reserved_facts[1] == 0 &&
+          t._reserved_facts[2] == 0);
     /* old_init_stamp: a record stamped by a library without the facts */
     moq_cmaf_init_info_t old;
     CHECK_RC(moq_cmaf_parse_init_sized((moq_bytes_t){ buf, len }, &old,
@@ -848,6 +854,265 @@ static void test_track_from_cmaf(void)
     CHECK_RC(moq_locmaf_track_from_cmaf(&init, NULL, sizeof(t)), MOQ_ERR_INVAL);
 }
 
+/* -- Sequence numbers (0.4: sections 10.1, 12.3, 12.4) ------------------------- */
+
+static moq_locmaf_track_t track_a04(void)
+{
+    moq_locmaf_track_t t = lm_track_a();
+    t.packaging_version = MOQ_LOCMAF_VERSION_0_4;
+    return t;
+}
+
+static uint64_t zz(int64_t v)
+{
+    return v >= 0 ? (uint64_t)v << 1 : (((uint64_t)(-(v + 1))) << 1) | 1u;
+}
+
+/* A one-sample header: BMDT and sample count (full), then extra. */
+static moq_result_t push_seq(lm_dec_t *dec, uint64_t g, uint64_t o, unsigned kind,
+                             int ids, const unsigned *id, const uint64_t *v,
+                             moq_locmaf_chunk_t *ch, moq_locmaf_reason_t *why)
+{
+    uint8_t pb[256];
+    bld_t p = { pb, 0, sizeof(pb) };
+    if (kind == FULL) {
+        b_scalar(&p, MOQ_LOCMAF_FIELD_TFDT_BMDT, 0);
+        b_scalar(&p, MOQ_LOCMAF_FIELD_TRUN_SAMPLE_COUNT, 1);
+    }
+    for (int i = 0; i < ids; i++) {
+        if (id[i] & 1u) b_list(&p, id[i], &v[i], 1);
+        else b_scalar(&p, id[i], v[i]);
+    }
+    return push_bld(dec, g, o, kind, &p, 4, ch, why);
+}
+
+#define SEQ_ID   MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_NUMBER
+#define STEP_ID  MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_STEP
+#define DEL_ID   MOQ_LOCMAF_FIELD_DELETED_IDS
+
+static void test_sequence_numbers(void)
+{
+    moq_locmaf_track_t t3 = lm_track_a(), t4 = track_a04();
+    moq_locmaf_chunk_t ch;
+    moq_locmaf_reason_t why;
+    lm_dec_t d3, d4;
+    open_dec(&d3, &t3);
+    open_dec(&d4, &t4);
+
+    /* seq_chain: full 18 = 7, empty delta, delta 20 = zz(+1), empty delta:
+     * 7, 7, 8, 9 on a 0.4 track. On a 0.3 track the same Objects decode
+     * with both IDs skipped as unknown, and every chunk's number is 0. */
+    {
+        static const unsigned s18[] = { SEQ_ID }, s20[] = { STEP_ID };
+        static const uint64_t v7[] = { 7 }, vp1[] = { 2 };
+        static const uint32_t want[4] = { 7, 7, 8, 9 };
+        lm_dec_t *dd[2] = { &d4, &d3 };
+        for (int k = 0; k < 2; k++) {
+            uint64_t g = 10 + (uint64_t)k;
+            uint32_t got[4];
+            CHECK_RC(push_seq(dd[k], g, 0, FULL, 1, s18, v7, &ch, &why), MOQ_OK);
+            got[0] = ch.sequence_number;
+            CHECK_EQ(ch.struct_size, MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER);
+            CHECK_RC(push_seq(dd[k], g, 1, DELTA, 0, NULL, NULL, &ch, &why), MOQ_OK);
+            got[1] = ch.sequence_number;
+            CHECK_RC(push_seq(dd[k], g, 2, DELTA, 1, s20, vp1, &ch, &why), MOQ_OK);
+            got[2] = ch.sequence_number;
+            CHECK_RC(push_seq(dd[k], g, 3, DELTA, 0, NULL, NULL, &ch, &why), MOQ_OK);
+            got[3] = ch.sequence_number;
+            for (int i = 0; i < 4; i++) CHECK_EQ(got[i], k == 0 ? want[i] : 0u);
+        }
+        CHECK_EQ(stats(&d3).unknown_fields_skipped, 2);
+        CHECK_EQ(stats(&d4).unknown_fields_skipped, 0);
+    }
+
+    /* seq_wrap: 0xFFFFFFFF then a step of +1 is 0; a step of -1 from 0 is
+     * 0xFFFFFFFF; the step persists across empty deltas. */
+    {
+        static const unsigned s18[] = { SEQ_ID }, s20[] = { STEP_ID };
+        static const uint64_t vmax[] = { 0xFFFFFFFFu }, vp1[] = { 2 }, vm2[] = { 3 };
+        CHECK_RC(push_seq(&d4, 20, 0, FULL, 1, s18, vmax, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 0xFFFFFFFFu);
+        CHECK_RC(push_seq(&d4, 20, 1, DELTA, 1, s20, vp1, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 0);
+        CHECK_RC(push_seq(&d4, 20, 2, DELTA, 1, s20, vm2, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 0xFFFFFFFFu);   /* step +1 - 2 = -1 */
+        CHECK_RC(push_seq(&d4, 20, 3, DELTA, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 0xFFFFFFFEu);
+    }
+
+    /* seq_refusals, each with its reason; the same Objects decode on 0.3. */
+    {
+        static const unsigned s18[] = { SEQ_ID }, s20[] = { STEP_ID };
+        static const uint64_t v7[] = { 7 }, vbig[] = { 0x100000000ull }, vp1[] = { 2 };
+        struct { unsigned kind; const unsigned *id; const uint64_t *v; moq_locmaf_reason_t r; }
+        rows[] = {
+            { DELTA, s18, v7, MOQ_LOCMAF_REASON_FIELD_KIND },
+            { FULL, s20, vp1, MOQ_LOCMAF_REASON_FIELD_KIND },
+            { FULL, s18, vbig, MOQ_LOCMAF_REASON_VALUE_RANGE },
+        };
+        for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+            lm_dec_t *dd[2] = { &d4, &d3 };
+            for (int k = 0; k < 2; k++) {
+                uint64_t g = 30 + i * 2 + (uint64_t)k;
+                uint64_t o = 0;
+                if (rows[i].kind == DELTA)
+                    CHECK_RC(push_seq(dd[k], g, o++, FULL, 0, NULL, NULL, &ch, &why), MOQ_OK);
+                moq_result_t rc = push_seq(dd[k], g, o, rows[i].kind, 1, rows[i].id,
+                                           rows[i].v, &ch, &why);
+                if (k == 0) {
+                    CHECK_RC(rc, MOQ_ERR_PROTO);
+                    CHECK_EQ(why, rows[i].r);
+                } else {
+                    CHECK_RC(rc, MOQ_OK);
+                    CHECK_EQ(ch.sequence_number, 0);
+                }
+            }
+        }
+    }
+
+    /* step_range: the step state stays within [-2^31, 2^31 - 1]. */
+    {
+        static const unsigned s20[] = { STEP_ID };
+        struct { int64_t first, second; moq_result_t rc; uint32_t seq; } rows[] = {
+            { INT32_MAX, 0, MOQ_OK, 0x7FFFFFFFu },
+            { INT32_MAX, 1, MOQ_ERR_PROTO, 0 },           /* to +2^31 */
+            { INT32_MIN, 0, MOQ_OK, 0x80000000u },
+            { INT32_MIN, -1, MOQ_ERR_PROTO, 0 },          /* to -2^31 - 1 */
+            { (int64_t)INT32_MAX + 1, 0, MOQ_ERR_PROTO, 0 },
+        };
+        for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+            uint64_t g = 40 + i;
+            uint64_t a[1] = { zz(rows[i].first) }, b[1] = { zz(rows[i].second) };
+            CHECK_RC(push_seq(&d4, g, 0, FULL, 0, NULL, NULL, &ch, &why), MOQ_OK);
+            moq_result_t rc = push_seq(&d4, g, 1, DELTA, 1, s20, a, &ch, &why);
+            if (rows[i].first > INT32_MAX) {
+                CHECK_RC(rc, rows[i].rc);
+                CHECK_EQ(why, MOQ_LOCMAF_REASON_VALUE_RANGE);
+                continue;
+            }
+            CHECK_RC(rc, MOQ_OK);
+            if (rows[i].second == 0) {
+                CHECK_EQ(ch.sequence_number, rows[i].seq);
+                continue;
+            }
+            rc = push_seq(&d4, g, 2, DELTA, 1, s20, b, &ch, &why);
+            CHECK_RC(rc, rows[i].rc);
+            CHECK_EQ(why, MOQ_LOCMAF_REASON_VALUE_RANGE);
+        }
+    }
+
+    /* seq_deletions: listing 20 sets the step to 0, whether or not it was
+     * 0; listing 18, listing 20 twice, or listing 20 while carrying it, is
+     * DELETION. On 0.3 both IDs are unknown, so listing either is
+     * DELETION too. */
+    {
+        static const unsigned s18[] = { SEQ_ID }, s20[] = { STEP_ID };
+        static const unsigned del[] = { DEL_ID }, del_step[] = { DEL_ID, STEP_ID };
+        static const uint64_t v5[] = { 5 }, vp3[] = { 6 }, d20[] = { STEP_ID },
+                              d18[] = { SEQ_ID }, d20_vp1[] = { STEP_ID, 2 };
+        CHECK_RC(push_seq(&d4, 50, 0, FULL, 1, s18, v5, &ch, &why), MOQ_OK);
+        CHECK_RC(push_seq(&d4, 50, 1, DELTA, 1, s20, vp3, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 8);
+        CHECK_RC(push_seq(&d4, 50, 2, DELTA, 1, del, d20, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 8);                  /* step 0 */
+        CHECK_RC(push_seq(&d4, 50, 3, DELTA, 1, del, d20, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 8);                  /* already 0 */
+        CHECK_RC(push_seq(&d4, 50, 4, DELTA, 1, del, d18, &ch, &why), MOQ_ERR_PROTO);
+        CHECK_EQ(why, MOQ_LOCMAF_REASON_DELETION);
+
+        CHECK_RC(push_seq(&d4, 51, 0, FULL, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        {
+            uint8_t pb[32];
+            bld_t p = { pb, 0, sizeof(pb) };
+            static const uint64_t twice[] = { STEP_ID, STEP_ID };
+            b_list(&p, DEL_ID, twice, 2);
+            CHECK_RC(push_bld(&d4, 51, 1, DELTA, &p, 4, &ch, &why), MOQ_ERR_PROTO);
+            CHECK_EQ(why, MOQ_LOCMAF_REASON_DELETION);
+        }
+        CHECK_RC(push_seq(&d4, 52, 0, FULL, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        CHECK_RC(push_seq(&d4, 52, 1, DELTA, 2, del_step, d20_vp1, &ch, &why), MOQ_ERR_PROTO);
+        CHECK_EQ(why, MOQ_LOCMAF_REASON_DELETION);
+
+        CHECK_RC(push_seq(&d3, 53, 0, FULL, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        CHECK_RC(push_seq(&d3, 53, 1, DELTA, 1, del, d20, &ch, &why), MOQ_ERR_PROTO);
+        CHECK_EQ(why, MOQ_LOCMAF_REASON_DELETION);
+    }
+
+    /* seq_resets: a full header without 18 is 0 and its step 0, after
+     * rawBoxes and after a gap alike. */
+    {
+        static const unsigned s18[] = { SEQ_ID }, s20[] = { STEP_ID };
+        static const uint64_t v9[] = { 9 }, vp1[] = { 2 };
+        CHECK_RC(push_seq(&d4, 60, 0, FULL, 1, s18, v9, &ch, &why), MOQ_OK);
+        CHECK_RC(push_seq(&d4, 60, 1, DELTA, 1, s20, vp1, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 10);
+        /* rawBoxes: a canonical chunk, verbatim */
+        {
+            uint8_t obj[256];
+            size_t cl = lm_fixture_canonical(&lm_sequences[0].items[0], obj + 1,
+                                             sizeof(obj) - 1);
+            obj[0] = MOQ_LOCMAF_ELEMENT_RAW_BOXES;
+            CHECK_RC(moq_locmaf_decoder_push(&d4.d, 60, 2, (moq_bytes_t){ obj, cl + 1 }, &ch,
+                                             sizeof(ch), &why), MOQ_OK);
+            CHECK_EQ(ch.kind, MOQ_LOCMAF_OBJECT_RAW_BOXES);
+            CHECK_EQ(ch.sequence_number, 0);
+        }
+        CHECK_RC(push_seq(&d4, 60, 3, FULL, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 0);
+        CHECK_RC(push_seq(&d4, 60, 4, DELTA, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 0);                  /* the step was reset */
+        /* a gap drops the reference: the delta after it cannot decode, and
+         * the next full header starts from 0 */
+        CHECK_RC(push_seq(&d4, 61, 0, FULL, 1, s18, v9, &ch, &why), MOQ_OK);
+        CHECK_RC(push_seq(&d4, 61, 1, DELTA, 1, s20, vp1, &ch, &why), MOQ_OK);
+        CHECK_RC(push_seq(&d4, 61, 3, DELTA, 0, NULL, NULL, &ch, &why), MOQ_ERR_WRONG_STATE);
+        CHECK_RC(push_seq(&d4, 61, 4, FULL, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 0);
+        CHECK_RC(push_seq(&d4, 61, 5, DELTA, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 0);
+    }
+
+    /* seq_copy: a copy mid-group carries the number and the step; a 0.3
+     * and a 0.4 decoder are different tracks. */
+    {
+        static const unsigned s18[] = { SEQ_ID }, s20[] = { STEP_ID };
+        static const uint64_t v100[] = { 100 }, vp2[] = { 4 };
+        lm_dec_t live;
+        open_dec(&live, &t4);
+        CHECK_RC(push_seq(&d4, 70, 0, FULL, 1, s18, v100, &ch, &why), MOQ_OK);
+        CHECK_RC(push_seq(&d4, 70, 1, DELTA, 1, s20, vp2, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 102);
+        CHECK_RC(moq_locmaf_decoder_copy(&live.d, &d4.d), MOQ_OK);
+        CHECK_RC(push_seq(&live, 70, 2, DELTA, 0, NULL, NULL, &ch, &why), MOQ_OK);
+        CHECK_EQ(ch.sequence_number, 104);
+        CHECK_RC(moq_locmaf_decoder_copy(&d3.d, &d4.d), MOQ_ERR_INVAL);
+        CHECK_RC(moq_locmaf_decoder_copy(&live.d, &d3.d), MOQ_ERR_INVAL);
+        lm_dec_close(&live);
+    }
+
+    /* seq_v0_out: a caller sized for the v0 chunk record still decodes 0.4
+     * Objects; the bytes past its record stay untouched. */
+    {
+        static const unsigned s18[] = { SEQ_ID };
+        static const uint64_t v7[] = { 7 };
+        uint8_t pb[32], obj[64];
+        bld_t p = { pb, 0, sizeof(pb) };
+        b_scalar(&p, MOQ_LOCMAF_FIELD_TFDT_BMDT, 0);
+        b_scalar(&p, MOQ_LOCMAF_FIELD_TRUN_SAMPLE_COUNT, 1);
+        b_scalar(&p, s18[0], v7[0]);
+        size_t n = b_object(obj, sizeof(obj), FULL, &p, 4);
+        union { moq_locmaf_chunk_t c; unsigned char raw[sizeof(moq_locmaf_chunk_t) + 16]; } u;
+        memset(u.raw, 0xA5, sizeof(u.raw));
+        CHECK_RC(moq_locmaf_decoder_push(&d4.d, 80, 0, (moq_bytes_t){ obj, n }, &u.c,
+                                         MOQ_LOCMAF_CHUNK_V0_SIZE, &why), MOQ_OK);
+        CHECK_EQ(u.c.struct_size, MOQ_LOCMAF_CHUNK_V0_SIZE);
+        for (size_t i = MOQ_LOCMAF_CHUNK_V0_SIZE; i < sizeof(u.raw); i++)
+            if (u.raw[i] != 0xA5) { CHECK(u.raw[i] == 0xA5); break; }
+    }
+    lm_dec_close(&d3);
+    lm_dec_close(&d4);
+}
+
 int main(void)
 {
     test_fixtures();
@@ -858,5 +1123,6 @@ int main(void)
     test_arith();
     test_stats();
     test_track_from_cmaf();
+    test_sequence_numbers();
     return lm_finish("locmaf_decode");
 }

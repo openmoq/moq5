@@ -348,6 +348,29 @@ class SendTrackConfigTests(SendTrackGatedBase):
         self.assertEqual(named["packaging"], _native.constants["MEDIA_PACKAGING_LOCMAF"])
         self.assertEqual(numbered["packaging"], 4)
         self.assertIs(self.video(packaging=4).packaging, moq5.Packaging.LOCMAF)
+        self.assertEqual(named["locmaf_version"], 0, "unset: 0, which the service reads as 0.3")
+
+    def test_b_locmaf_version_passes_through(self):
+        # The packaging version reaches the service as given, a named
+        # constant or any 32-bit value; the service refuses what it does not
+        # implement, a version on another packaging and 0.4 on MSF-01.
+        self.require_surface()
+        self.assertEqual((moq5.LOCMAF_VERSION_0_3, moq5.LOCMAF_VERSION_0_4), (3, 4))
+        seen = []
+        with self.connect() as endpoint:
+            sender = self.attach(endpoint)
+            try:
+                for i, version in enumerate((moq5.LOCMAF_VERSION_0_3,
+                                             moq5.LOCMAF_VERSION_0_4, 9, UINT32_MAX)):
+                    sender.add_track(self.video(name=b"v%d" % i,
+                                                packaging=moq5.Packaging.LOCMAF,
+                                                init_data=b"\x00moov",
+                                                locmaf_version=version))
+                    seen.append(_native._test_send_track_config()["locmaf_version"])
+            finally:
+                sender.close()
+        self.assertEqual(seen, [3, 4, 9, UINT32_MAX])
+        self.assertIsNone(self.video().locmaf_version)
 
     def test_c_values_above_thirty_two_bits_survive_intact(self):
         self.require_surface()
@@ -530,6 +553,10 @@ class SendTrackConfigTests(SendTrackGatedBase):
             ("packaging", 0, ValueError),
             ("track_duration_ms", UINT64_MAX + 1, ValueError),
             ("lang", 7, TypeError),
+            ("locmaf_version", UINT32_MAX + 1, ValueError),
+            ("locmaf_version", -1, ValueError),
+            ("locmaf_version", "0.4", TypeError),
+            ("locmaf_version", True, TypeError),
         )
         for field, value, expected in cases:
             with self.subTest(field=field, value=repr(value)):

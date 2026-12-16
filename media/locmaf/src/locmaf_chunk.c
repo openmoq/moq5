@@ -283,6 +283,7 @@ static moq_result_t read_moof(const rd_box_t *moof, const moq_locmaf_track_t *t,
             if (has_mfhd || !fullbox(&b, &ver, &fl) || ver != 0 || b.len != 8)
                 return fail(why, MOQ_LOCMAF_REASON_MALFORMED_CMAF);
             has_mfhd = true;
+            src->seq = lm_rd32(b.body + 4);
         } else if (b.type == LM_FOURCC('t','r','a','f')) {
             traf = b;
             trafs++;
@@ -319,13 +320,91 @@ static moq_result_t read_moof(const rd_box_t *moof, const moq_locmaf_track_t *t,
     return check_saiz_saio(&tb, moof->start, src, scr, why);
 }
 
+/* The top-level shape of a source chunk, before any box is read. */
+typedef struct shape {
+    size_t moof_at, mdat_at, styp_at;  /* SIZE_MAX: absent (styp: before the moof) */
+    bool   between;                    /* a box between the moof and its mdat */
+    bool   multi, stray;               /* after the mdat: a moof, any other box */
+} shape_t;
+
+static moq_result_t shape_of(moq_bytes_t bytes, shape_t *sh, moq_locmaf_reason_t *why)
+{
+    sh->moof_at = sh->mdat_at = sh->styp_at = SIZE_MAX;
+    sh->between = sh->multi = sh->stray = false;
+    size_t pos = 0;
+    while (pos < bytes.len) {
+        rd_box_t b;
+        moq_result_t rc = next_box(bytes.data + pos, bytes.len - pos, &b, why);
+        if (rc != MOQ_OK) return rc;
+        size_t at = pos;
+        pos += b.size;
+        if (sh->mdat_at != SIZE_MAX) {
+            if (b.type == LM_FOURCC('m','o','o','f')) sh->multi = true;
+            else sh->stray = true;
+        } else if (sh->moof_at != SIZE_MAX) {
+            if (b.type == LM_FOURCC('m','d','a','t')) sh->mdat_at = at;
+            else sh->between = true;
+        } else if (b.type == LM_FOURCC('m','o','o','f')) {
+            sh->moof_at = at;
+        } else if (b.type == LM_FOURCC('s','t','y','p') && sh->styp_at == SIZE_MAX) {
+            sh->styp_at = at;
+        }
+    }
+    return MOQ_OK;
+}
+
+/* The number of whole boxes in bytes[0, end). */
+static size_t box_count(moq_bytes_t bytes, size_t end)
+{
+    size_t pos = 0, n = 0;
+    while (pos < end) {
+        rd_box_t b;
+        if (next_box(bytes.data + pos, bytes.len - pos, &b, NULL) != MOQ_OK) break;
+        pos += b.size;
+        n++;
+    }
+    return n;
+}
+
+/* Carry bytes as one rawBoxes Object, under the decoder's rule for them. */
+static moq_result_t carry_raw(const moq_locmaf_track_t *track, moq_bytes_t bytes,
+                              locmaf_src_t *src, moq_locmaf_reason_t *why)
+{
+    size_t not_carried = src->not_carried;
+    memset(src, 0, sizeof(*src));
+    src->not_carried = not_carried;
+    src->raw = bytes;
+    return locmaf_raw_chunk_check(track, bytes, why);
+}
+
 moq_result_t locmaf_read_chunk(const moq_locmaf_track_t *track,
                                moq_bytes_t bytes, const locmaf_limits_t *lim,
                                locmaf_src_t *src, const locmaf_scratch_t *scr,
                                moq_locmaf_reason_t *why)
 {
     memset(src, 0, sizeof(*src));
-    size_t pos = 0, count = 0;
+    shape_t sh;
+    moq_result_t rc0 = shape_of(bytes, &sh, why);
+    if (rc0 != MOQ_OK) return rc0;
+    /* Section 8.4, version 0.4: a box between one segment's last mdat and
+     * the next segment's styp belongs to neither segment, so the boxes
+     * ahead of a chunk's styp are not carried. On 0.3 they are genBoxes. */
+    size_t from = 0;
+    if (locmaf_v04(track) && sh.styp_at != SIZE_MAX && sh.styp_at < sh.moof_at) {
+        from = sh.styp_at;
+        src->not_carried = box_count(bytes, from);
+    }
+    moq_bytes_t carried = { bytes.data + from, bytes.len - from };
+    /* Section 8.4: a chunk with boxes between its moof and its mdat is
+     * carried whole as rawBoxes, the boxes before its moof included. A box
+     * after the mdat is refused: no LOCMAF Object carries it. */
+    if (sh.between && sh.mdat_at != SIZE_MAX) {
+        if (sh.multi) return fail(why, MOQ_LOCMAF_REASON_MULTI_CHUNK);
+        if (sh.stray) return fail(why, MOQ_LOCMAF_REASON_STRUCTURE);
+        return carry_raw(track, carried, src, why);
+    }
+
+    size_t pos = from, count = 0;
     bool styp = false, prft = false, moof_done = false, mdat_done = false;
     bool stray = false;
     rd_box_t moof;
@@ -390,6 +469,14 @@ moq_result_t locmaf_read_chunk(const moq_locmaf_track_t *track,
                     return fail(why, MOQ_LOCMAF_REASON_MALFORMED_CMAF);
             break;
         }
+    /* Section 15.6, version 0.4: on a video track without an edit list the
+     * canonical trun is version 1, which cannot hold an offset above
+     * INT32_MAX. Such a chunk has no moof header the receiver can rebuild
+     * byte for byte, so it is carried verbatim. */
+    if (locmaf_trun_v1_track(track))
+        for (uint32_t i = 0; i < src->n; i++)
+            if (scr->samples[i].composition_offset > INT32_MAX)
+                return carry_raw(track, carried, src, why);
     return MOQ_OK;
 }
 
@@ -401,15 +488,18 @@ bool locmaf_encode_bound_counts(uint64_t gen_box_bytes, size_t gen_box_count,
      * at most 1 + 5 bytes of element header (and 4 + payload, counted by the
      * caller); the header element 1 + 9; the fields, each with its ID: two
      * of up to 9 bytes, seven of up to 5, and the length prefixes of the
-     * lists; per sample, five list elements of up to 5 bytes (no element
-     * delta exceeds 2^34 in zigzag form), 16 IV bytes and a 3-byte subsample
-     * count; 8 bytes per subsample entry; the deletion list; the payload. */
+     * lists; the sequence number or its step, 1 + 5 each (a vi64 of 5 bytes
+     * holds 35 bits, and a step change's zigzag form is below 2^33); per
+     * sample, five list elements of up to 5 bytes (no element delta exceeds
+     * 2^34 in zigzag form), 16 IV bytes and a 3-byte subsample count; 8 bytes
+     * per subsample entry; the deletion list; the payload. */
     uint64_t b = 0;
     if (!locmaf_u64_add(b, gen_box_bytes, &b)) return false;
     if (gen_box_count > UINT64_MAX / 10 ||
         !locmaf_u64_add(b, (uint64_t)gen_box_count * 10, &b))
         return false;
-    uint64_t fixed = 10 + 2 * (1 + 9) + 7 * (1 + 5) + 7 * (1 + 9) + (1 + 1 + 17);
+    uint64_t fixed = 10 + 2 * (1 + 9) + 7 * (1 + 5) + 7 * (1 + 9) + (1 + 1 + 17) +
+                     2 * (1 + 5);
     if (!locmaf_u64_add(b, fixed, &b)) return false;
     if (n > UINT64_MAX / 44 || !locmaf_u64_add(b, n * (25 + 16 + 3), &b)) return false;
     if (subsamples > UINT64_MAX / 8 || !locmaf_u64_add(b, subsamples * 8, &b)) return false;
@@ -422,6 +512,12 @@ bool locmaf_encode_bound_counts(uint64_t gen_box_bytes, size_t gen_box_count,
 bool locmaf_encode_bound(const locmaf_src_t *src, const moq_locmaf_gen_box_t *gen_boxes,
                          size_t *out)
 {
+    if (src->raw.len) {
+        /* The rawBoxes element type, then the chunk. */
+        if (src->raw.len > SIZE_MAX - 1) return false;
+        *out = src->raw.len + 1;
+        return true;
+    }
     uint64_t gb = 0;
     for (size_t k = 0; k < src->gen_box_count; k++) {
         /* box_size = 4 + payload, carried after its 6-byte element header */

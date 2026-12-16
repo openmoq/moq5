@@ -325,10 +325,15 @@ empty for MPEG-TS), and `description.init_data` the resolved init bytes.
 kind, dimensions, CENC parameters, and `sample_entry`, the entry's four bytes
 such as `b"avc1"` or `b"avc3"`, the `frma` original format for an encrypted
 entry); it is `None` for LOC and MPEG-TS tracks and for a CMAF track whose
-header did not parse. A LOCMAF track (draft-einarsson-moq-locmaf-01) reads
-`Packaging.LOCMAF` with `cmaf` set as for CMAF; the service rebuilds its
-objects as canonical CMAF, so they read `Packaging.CMAF`, and a sender track
-takes `Packaging.LOCMAF` with its CMAF header in `init_data`.
+header did not parse. A LOCMAF track (packaging version 0.3 of
+draft-einarsson-moq-locmaf-01 or 0.4 of draft-einarsson-moq-locmaf-02,
+section 5) reads `Packaging.LOCMAF` with `cmaf` set as for CMAF; the service
+rebuilds its objects as canonical CMAF at the packaging version its catalog
+entry signals, so they read `Packaging.CMAF`. A sender track takes
+`Packaging.LOCMAF` with its CMAF header in `init_data` and an optional
+`locmaf_version` (`LOCMAF_VERSION_0_3` when `None`, or `LOCMAF_VERSION_0_4`,
+which requires an MSF-02 sender; an unknown version is refused as
+unsupported).
 
 MSF-02 catalogs may change a declared track. An advisory change keeps the
 `Track` and publishes a new description generation: the `UPDATED` event's

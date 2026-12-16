@@ -1,15 +1,19 @@
 /*
- * LOCMAF tracks (draft-einarsson-moq-locmaf-01) through the service tier
- * over a real threaded-picoquic loopback, for draft-16 and draft-18 each
- * pinned exactly. Media endpoints are clients and there is no relay in this
- * tree, so each half meets a raw-session test server:
+ * LOCMAF tracks (draft-einarsson-moq-locmaf-01 and -02) through the service
+ * tier over a real threaded-picoquic loopback, for draft-16 and draft-18
+ * each pinned exactly, at packaging version 0.3 and 0.4. The source chunks
+ * carry rising mfhd sequence numbers: a 0.4 track reproduces them, a 0.3
+ * track rebuilds them as 0. Media endpoints are clients and there is no
+ * relay in this tree, so each half meets a raw-session test server:
  *
  *  - Sender: a moq_media_sender writes CMAF chunks on a "locmaf" track; the
  *    server subscribes and checks every Object it receives: dense Locations,
  *    a full header opening each Group and deltas after it, and a library
  *    decoder rebuilding each source chunk byte for byte, then END_OF_TRACK.
- *  - Receiver: the server publishes a "locmaf" catalog entry and Objects a
- *    library encoder made, its first Groups before anyone subscribes; an
+ *  - Receiver: the server publishes a "locmaf" catalog entry (0.3 by
+ *    locmafVersion in a draft-01 catalog; 0.4 by the packagingMetadata
+ *    "version" key in a draft-02 one) and Objects a library encoder made,
+ *    its first Groups before anyone subscribes; an
  *    auto-subscribing moq_media_receiver joins and must deliver, from the
  *    first Group it joins at its start, every Object as the canonical CMAF
  *    chunk it encodes, with no loss, then TRACK_ENDED.
@@ -38,6 +42,9 @@ static const char *vname(moq_version_t v)
     return v == MOQ_VERSION_DRAFT_18 ? "d18" : "d16";
 }
 
+/* The packaging version of this run. */
+static moq_locmaf_version_t g_lmv = MOQ_LOCMAF_VERSION_0_3;
+
 #define GROUPS     4
 #define PER_GROUP  4
 #define EARLY      2      /* Groups the receiver half publishes before a subscriber */
@@ -60,14 +67,17 @@ static bool track_facts(moq_locmaf_track_t *facts)
     moq_cmaf_init_info_t ii;
     moq_cmaf_init_info_init_sized(&ii, sizeof(ii));
     moq_bytes_t b = { init, init_bytes(init) };
-    return moq_cmaf_parse_init_sized(b, &ii, sizeof(ii)) == MOQ_OK &&
-           moq_locmaf_track_from_cmaf(&ii, facts, sizeof(*facts)) == MOQ_OK;
+    if (moq_cmaf_parse_init_sized(b, &ii, sizeof(ii)) != MOQ_OK ||
+        moq_locmaf_track_from_cmaf(&ii, facts, sizeof(*facts)) != MOQ_OK)
+        return false;
+    facts->packaging_version = g_lmv;
+    return true;
 }
 
-/* The canonical chunk of Object k of the Group with index g: one sample
- * whose size varies, sync at the Group's start. */
-static size_t chunk(const moq_locmaf_track_t *facts, uint64_t g, uint64_t k,
-                    uint8_t *out, size_t cap)
+/* Object k of the Group with index g: one sample whose size varies, sync at
+ * the Group's start, its mfhd sequence number `seq`. */
+static size_t chunk_seq(const moq_locmaf_track_t *facts, uint64_t g, uint64_t k,
+                        uint32_t seq, uint8_t *out, size_t cap)
 {
     uint8_t payload[16];
     uint32_t size = 4u + (uint32_t)((g + k) % 5u);
@@ -86,9 +96,31 @@ static size_t chunk(const moq_locmaf_track_t *facts, uint64_t g, uint64_t k,
     c.sample_count = 1;
     c.samples = &s;
     c.mdat_payload = (moq_bytes_t){ payload, size };
+    c.sequence_number = seq;
+    /* The source is written as a 0.4 chunk could be, so it may carry a
+     * sequence number (the Header has no hdlr, so the trun is the same). */
+    moq_locmaf_track_t src = *facts;
+    if (seq != 0) src.packaging_version = MOQ_LOCMAF_VERSION_0_4;
     size_t len = 0;
-    if (moq_locmaf_write_cmaf(facts, &c, out, cap, &len) != MOQ_OK) return 0;
+    if (moq_locmaf_write_cmaf(&src, &c, out, cap, &len) != MOQ_OK) return 0;
     return len;
+}
+
+/* The source chunk an application writes: a rising sequence number. */
+static size_t chunk(const moq_locmaf_track_t *facts, uint64_t g, uint64_t k,
+                    uint8_t *out, size_t cap)
+{
+    return chunk_seq(facts, g, k, 0x40u + (uint32_t)(g * PER_GROUP + k), out, cap);
+}
+
+/* The chunk the far side rebuilds: the source's sequence number on 0.4, 0
+ * on 0.3 (sections 15.1 and 15.3). */
+static size_t chunk_rebuilt(const moq_locmaf_track_t *facts, uint64_t g, uint64_t k,
+                            uint8_t *out, size_t cap)
+{
+    uint32_t seq = facts->packaging_version == MOQ_LOCMAF_VERSION_0_4
+        ? 0x40u + (uint32_t)(g * PER_GROUP + k) : 0u;
+    return chunk_seq(facts, g, k, seq, out, cap);
 }
 
 /* -- Shared server plumbing ----------------------------------------------- */
@@ -272,6 +304,7 @@ static void test_sender_loopback(const char *cert, const char *key, moq_version_
     cfg.namespace_ = (moq_namespace_t){ g_ns, 2 };
     cfg.endpoint = &ec;
     cfg.backpressure = MOQ_MEDIA_SEND_BP_BLOCK_TIMEOUT;
+    if (g_lmv == MOQ_LOCMAF_VERSION_0_4) cfg.catalog_revision = MOQ_MSF_REVISION_02;
     moq_media_sender_t *s = NULL;
     MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_create(&cfg, &s), (int)MOQ_OK);
     if (!s) { stop_server(srv); failures++; return; }
@@ -286,6 +319,7 @@ static void test_sender_loopback(const char *cert, const char *key, moq_version_
     tc.bitrate = 1000000;
     tc.timescale = 48000;
     tc.init_data = (moq_bytes_t){ init, init_bytes(init) };
+    tc.locmaf_version = g_lmv;
     moq_media_track_t *t = NULL;
     MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_track(s, &tc, &t), (int)MOQ_OK);
 
@@ -345,7 +379,7 @@ static void test_sender_loopback(const char *cert, const char *key, moq_version_
             headers = false;
         moq_locmaf_chunk_t c;
         uint8_t back[MAX_OBJ], want[MAX_OBJ];
-        size_t blen = 0, wlen = chunk(&facts, gi, k, want, sizeof(want));
+        size_t blen = 0, wlen = chunk_rebuilt(&facts, gi, k, want, sizeof(want));
         if (moq_locmaf_decoder_push(&d, w->group, w->object,
                                     (moq_bytes_t){ w->bytes, w->len }, &c, sizeof(c),
                                     NULL) != MOQ_OK ||
@@ -371,7 +405,8 @@ static void test_sender_loopback(const char *cert, const char *key, moq_version_
     moq_media_sender_destroy(s);
     stop_server(srv);
     pthread_mutex_destroy(&g_snd.mu);
-    if (failures == before) printf("PASS: locmaf_loopback_sender_%s\n", vname(ver));
+    if (failures == before)
+        printf("PASS: locmaf_loopback_sender_%s_%s\n", vname(ver), moq_locmaf_version_name(g_lmv));
 }
 
 /* -- Receiver half ---------------------------------------------------------- */
@@ -412,13 +447,16 @@ static bool rcv_prepare(rcv_srv_t *st, const moq_locmaf_track_t *facts)
     uint8_t init[512];
     char enc[800];
     b64(init, init_bytes(init), enc);
+    bool v04 = facts->packaging_version == MOQ_LOCMAF_VERSION_0_4;
     snprintf(st->catalog, sizeof(st->catalog),
-             "{\"version\":\"draft-01\",\"initDataList\":[{\"id\":\"i\","
+             "{\"version\":\"%s\",\"initDataList\":[{\"id\":\"i\","
              "\"type\":\"inline\",\"data\":\"%s\"}],\"tracks\":[{\"name\":\"v\","
-             "\"packaging\":\"locmaf\",\"locmafVersion\":\"%s\",\"isLive\":true,"
+             "\"packaging\":\"locmaf\",%s,\"isLive\":true,"
              "\"role\":\"video\",\"codec\":\"avc1.64001f\",\"bitrate\":1000000,"
              "\"initRef\":\"i\"}]}",
-             enc, MOQ_MSF_LOCMAF_VERSION);
+             v04 ? "draft-02" : "draft-01", enc,
+             v04 ? "\"packagingMetadata\":\"version=" MOQ_MSF_LOCMAF_VERSION_0_4 "\""
+                 : "\"locmafVersion\":\"" MOQ_MSF_LOCMAF_VERSION_0_3 "\"");
     moq_locmaf_encoder_cfg_t ec;
     moq_locmaf_encoder_cfg_init(&ec);
     ec.track = facts;
@@ -561,7 +599,8 @@ static void test_receiver_loopback(const char *cert, const char *key, moq_versio
                     first_ok = o.object_id == 0;
                 }
                 uint8_t want[MAX_OBJ];
-                size_t wn = chunk(&facts, o.group_id, o.object_id, want, sizeof(want));
+                size_t wn = chunk_rebuilt(&facts, o.group_id, o.object_id, want,
+                                          sizeof(want));
                 if (o.packaging != MOQ_MEDIA_PACKAGING_CMAF || o.payload.len != 0 ||
                     o.fragment.len != wn || memcmp(o.fragment.data, want, wn) != 0 ||
                     !o.has_loss_report || o.gap ||
@@ -592,7 +631,9 @@ static void test_receiver_loopback(const char *cert, const char *key, moq_versio
     }
     moq_media_receiver_destroy(r);
     stop_server(srv);
-    if (failures == before) printf("PASS: locmaf_loopback_receiver_%s\n", vname(ver));
+    if (failures == before)
+        printf("PASS: locmaf_loopback_receiver_%s_%s\n", vname(ver),
+               moq_locmaf_version_name(g_lmv));
 }
 
 int main(int argc, char **argv)
@@ -607,10 +648,14 @@ int main(int argc, char **argv)
         return 1;
     }
     static const moq_version_t vers[2] = { MOQ_VERSION_DRAFT_16, MOQ_VERSION_DRAFT_18 };
-    for (int v = 0; v < 2; v++) {
-        test_sender_loopback(cert, key, vers[v]);
-        test_receiver_loopback(cert, key, vers[v]);
-    }
+    static const moq_locmaf_version_t lmv[2] = { MOQ_LOCMAF_VERSION_0_3,
+                                                 MOQ_LOCMAF_VERSION_0_4 };
+    for (int l = 0; l < 2; l++)
+        for (int v = 0; v < 2; v++) {
+            g_lmv = lmv[l];
+            test_sender_loopback(cert, key, vers[v]);
+            test_receiver_loopback(cert, key, vers[v]);
+        }
     if (failures) {
         printf("FAIL: %d locmaf loopback failures\n", failures);
         return 1;

@@ -410,7 +410,7 @@ impl fmt::Debug for Mpeg2tsRecordRef<'_> {
 pub enum TrackExtension<'receiver> {
     /// The MPEG-TS record.
     Mpeg2ts(Mpeg2tsRecordRef<'receiver>),
-    /// The LOCMAF record (draft-einarsson-moq-locmaf-01 section 5).
+    /// The LOCMAF record (draft-einarsson-moq-locmaf-01 and -02 section 5).
     Locmaf(LocmafRecordRef<'receiver>),
     /// A kind this crate does not read, or a known entry whose record is
     /// missing or below its first published size.
@@ -530,6 +530,7 @@ mod tests {
             has_version: true,
             version: ffi::span(version),
             malformed: 0,
+            ..Default::default()
         };
         let entry = sys::moq_msf_track_ext_t {
             kind: sys::MOQ_MSF_EXT_LOCMAF,

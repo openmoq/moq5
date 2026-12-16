@@ -105,6 +105,19 @@ typedef struct moq_cmaf_init_info {
     uint8_t               default_crypt_byte_block;
     uint8_t               default_skip_byte_block;
     moq_bytes_t           default_constant_iv;
+
+    /* Appended after default_constant_iv, as one block: read either field
+     * only when struct_size covers the block, through _reserved_edit_list
+     * (MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST). */
+
+    /* The trak's mdia/hdlr handler_type, its four bytes read big-endian
+     * ('vide', 'soun', 'subt', ...); 0 when the trak has no well-formed hdlr
+     * (reported, never a parse failure). */
+    uint32_t              handler_type;
+    /* The trak has an EditListBox (trak/edts/elst). Presence only; its
+     * entries are not read. */
+    bool                  has_edit_list;
+    uint8_t               _reserved_edit_list[3];   /* zero; never read */
 } moq_cmaf_init_info_t;
 
 /* Frozen v0 prefix: everything through default_kid. A caller's record must
@@ -123,6 +136,10 @@ typedef struct moq_cmaf_init_info {
  * block above must see covered. */
 #define MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV \
     (offsetof(moq_cmaf_init_info_t, default_constant_iv) + sizeof(moq_bytes_t))
+/* The record through _reserved_edit_list: what a reader of handler_type or
+ * has_edit_list must see covered. */
+#define MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST \
+    (offsetof(moq_cmaf_init_info_t, _reserved_edit_list) + 3u * sizeof(uint8_t))
 
 /*
  * Clear and stamp min(info_size, sizeof(current)) bytes. Writes nothing when
@@ -139,10 +156,11 @@ MOQ_API void moq_cmaf_init_info_init_sized(moq_cmaf_init_info_t *info,
  *
  * On MOQ_OK, the largest capability extent that out_size holds is written
  * and stamped in out->struct_size: the v0 prefix, then through sample_entry,
- * through _reserved_sample_entry, through default_constant_iv, and the whole
- * current record. Bytes past the stamp are never touched, so a size that
- * cuts a field gets the extent before it. Only the first sample entry of the
- * first trak is read; trak_count counts every trak in moov.
+ * through _reserved_sample_entry, through default_constant_iv, through
+ * _reserved_edit_list, and the whole current record. Bytes past the stamp
+ * are never touched, so a size that cuts a field gets the extent before it.
+ * Only the first sample entry of the first trak is read; trak_count counts
+ * every trak in moov.
  *
  * Returns MOQ_ERR_INVAL, writing nothing, if init_segment.data or out is
  * NULL, or out_size is below MOQ_CMAF_INIT_INFO_V0_SIZE.

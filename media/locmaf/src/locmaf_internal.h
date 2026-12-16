@@ -4,7 +4,8 @@
 /*
  * Private types and helpers of moq-locmaf, shared by the wire split, the
  * decoder, the canonical writer, the chunk reader and the encoder. Every
- * helper here is pure; none allocates.
+ * helper here is pure; none allocates. Section and table numbers in this
+ * library's sources are those of draft-einarsson-moq-locmaf-02.
  */
 
 #include <moq/locmaf.h>
@@ -133,10 +134,38 @@ static inline bool lm_size_add(size_t a, size_t b, size_t *out)
 
 /* -- Track facts and limits --------------------------------------------- */
 
-/* Copy a caller's track record (borrowed for the call) into *out. INVAL for
- * NULL, a record below its one extent, or an IV size other than 0, 8, 16. */
+/* Copy a caller's track record (borrowed for the call) into a whole *out
+ * whose packaging_version is resolved: 0.3 for a record that stops before
+ * the facts block. INVAL for NULL, a record below its v0 extent, an IV size
+ * other than 0, 8, 16, or a covered block with the version UNSET;
+ * UNSUPPORTED for a version this build does not implement. */
 moq_result_t locmaf_track_read(const moq_locmaf_track_t *track,
                                moq_locmaf_track_t *out);
+
+/* Whether a track (as locmaf_track_read() resolved it) follows version 0.4. */
+static inline bool locmaf_v04(const moq_locmaf_track_t *t)
+{
+    return t->packaging_version == MOQ_LOCMAF_VERSION_0_4;
+}
+
+/* The field IDs a track's version defines (section 10, Table 3): version
+ * 0.4 adds mfhdSequenceNumber (18) and mfhdSequenceNumberStep (20). On a
+ * 0.3 track both are unknown IDs, skipped by the parity rule. */
+#define LM_V04_IDS (LM_BIT(MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_NUMBER) | \
+                    LM_BIT(MOQ_LOCMAF_FIELD_MFHD_SEQUENCE_STEP))
+static inline uint32_t locmaf_known_ids(const moq_locmaf_track_t *t)
+{
+    return LM_KNOWN_IDS | (locmaf_v04(t) ? LM_V04_IDS : 0u);
+}
+
+/* Section 15.6, version 0.4: a video track (hdlr 'vide') whose CMAF Header
+ * has no edit list writes trun version 1 in every chunk, so its effective
+ * composition-time offsets must all fit int32. */
+static inline bool locmaf_trun_v1_track(const moq_locmaf_track_t *t)
+{
+    return locmaf_v04(t) && t->handler_type == LM_FOURCC('v','i','d','e') &&
+           !t->has_edit_list;
+}
 
 /* Resolve configured limits (0 = default). INVAL above a ceiling. */
 moq_result_t locmaf_limits_resolve(uint32_t samples, uint32_t subsamples,
@@ -163,7 +192,8 @@ void *locmaf_carve_take(locmaf_carve_t *c, size_t count, size_t elem);
 void locmaf_carve_ref(locmaf_carve_t *c, const locmaf_limits_t *lim,
                       moq_locmaf_ref_state_t *ref);
 
-/* Clear a reference's presence and counts (its lists keep their regions). */
+/* Clear a reference's presence, counts and sequence state (its lists keep
+ * their regions). */
 void locmaf_ref_clear(moq_locmaf_ref_state_t *ref);
 
 /* Copy src's represented fields into dst's own regions; dst's regions hold
@@ -173,7 +203,7 @@ void locmaf_ref_copy(moq_locmaf_ref_state_t *dst, const moq_locmaf_ref_state_t *
 /*
  * Which represented fields a chunk leaves as the in-group reference
  * (section 12.1): its own, whatever the header kind, so every delta applies
- * against the previous chunk of its group (sections 1, 3, 12.1 to 12.4, 17).
+ * against the previous chunk of its group (sections 1, 3, 12.1 to 12.5, 17).
  * Returns the state that becomes the reference for the next delta: cur.
  * The encoder adopts the returned slot at commit; the decoder applies every
  * header to its one reference in place, which is this same rule.
@@ -224,7 +254,8 @@ bool locmaf_tuples_framing(moq_bytes_t block);
 bool locmaf_raw_boxes_ok(moq_bytes_t bytes);
 
 /* rawBoxes accepted only as one CMAF chunk whose every box has a validator
- * (section 18): PROTO RAW_BOXES_MALFORMED for a structural failure,
+ * (section 18), genBox-able boxes between its moof and mdat included
+ * (section 8.4): PROTO RAW_BOXES_MALFORMED for a structural failure,
  * UNSUPPORTED RAW_BOXES_UNSUPPORTED for any other shape or box type. The
  * bytes already passed locmaf_raw_boxes_ok(). track may be NULL, as for
  * locmaf_split(). */
@@ -251,8 +282,9 @@ typedef struct locmaf_tuples {
 
 /*
  * Index the tuples of a framed property block (section 7.3): duplicates of
- * a known or unknown ID, the kind restrictions of IDs 10 and 27, and CENC
- * IDs on an unprotected track (section 10.3). PROTO or LIMIT with *why.
+ * a known or unknown ID, the kind restrictions of IDs 10, 18, 20 and 27
+ * (sections 10.1, 10.5, 12.2), and CENC IDs on an unprotected track
+ * (section 10.4). PROTO or LIMIT with *why.
  */
 moq_result_t locmaf_tuples(moq_bytes_t block, bool is_full,
                            const moq_locmaf_track_t *track,
@@ -277,7 +309,8 @@ typedef struct locmaf_canon {
     bool     flags_list;       /* field 7, trun 0x000400 */
     bool     flags_default;    /* field 8, tfhd 0x000020 */
     bool     cto;              /* field 5, trun 0x000800 */
-    bool     cto_signed;       /* trun version 1 */
+    bool     cto_signed;       /* an offset is negative */
+    bool     trun_v1;          /* trun version 1 (section 15.6) */
     uint32_t dur;              /* the default duration when dur_default */
     uint32_t size;             /* the uniform size when size_wire/size_box */
     uint32_t flags;            /* the default flags when flags_default */
@@ -311,6 +344,11 @@ typedef struct locmaf_src {
     uint8_t                 iv;            /* the senc IV size (tenc default) */
     size_t                  subsample_total;
     moq_bytes_t             mdat_payload;
+    uint32_t                seq;           /* mfhd sequence_number */
+    size_t                  not_carried;   /* 0.4: boxes ahead of the styp */
+    moq_bytes_t             raw;           /* non-empty: carry these bytes as one
+                                              rawBoxes Object (section 8.4, 15.6);
+                                              the fields above are then unset */
 } locmaf_src_t;
 
 /* Scratch the reader fills: limits-sized tables in encoder storage. */
@@ -321,6 +359,11 @@ typedef struct locmaf_scratch {
     uint8_t                *ivs;
 } locmaf_scratch_t;
 
+/* Read one source chunk. On MOQ_OK either src->raw is empty and the chunk
+ * is in src and scr, or src->raw holds the bytes to carry as a rawBoxes
+ * Object, already checked as locmaf_raw_chunk_check() checks a decoded one.
+ * On a 0.4 track the boxes ahead of the chunk's styp are left out of both
+ * and counted in src->not_carried. */
 moq_result_t locmaf_read_chunk(const moq_locmaf_track_t *track,
                                moq_bytes_t bytes, const locmaf_limits_t *lim,
                                locmaf_src_t *src, const locmaf_scratch_t *scr,

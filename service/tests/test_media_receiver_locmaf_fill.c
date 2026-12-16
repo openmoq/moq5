@@ -1,11 +1,13 @@
 /*
- * Fills of a LOCMAF track (draft-einarsson-moq-locmaf-01) through the
- * receiver's fill intake and its live intake, fed the facade's fill items
- * and Objects directly (no wire). The fill intake does not depend on the
- * draft; the receiver here uses the legacy companion, whose parse needs no
- * subscriber for Track Properties (the end-to-end draft-22 path runs in the
- * simulated-session test). Each case runs with the stream-terminal lane off
- * and on.
+ * Fills of a LOCMAF track (draft-einarsson-moq-locmaf-01 and -02) through
+ * the receiver's fill intake and its live intake, fed the facade's fill
+ * items and Objects directly (no wire). The fill intake does not depend on
+ * the draft; the receiver here uses the legacy companion, whose parse needs
+ * no subscriber for Track Properties (the end-to-end draft-22 path runs in
+ * the simulated-session test). Each case runs with the stream-terminal lane
+ * off and on, at packaging version 0.3 and 0.4: on 0.4 the source chunks
+ * carry mfhd sequence numbers, so a hand-off must carry the sequence chain
+ * on to the live decoder.
  *
  * Pinned:
  * - a fill's Objects decode in the fill's own decoder and are delivered as
@@ -43,6 +45,7 @@ static int failures;
 #define ROW(name) do { lmx_row = (name); } while (0)
 
 static bool g_lane;
+static bool g_v04;
 static char gen_live;
 #define SUB_LIVE ((moq_sub_track_t *)(void *)&gen_live)
 
@@ -52,8 +55,11 @@ static moq_sub_fill_t tok(uint64_t n) { return (moq_sub_fill_t){ n }; }
  * SUB_LIVE. */
 static bool fx_open(lmx_t *f)
 {
+    lmx_version = g_v04 ? MOQ_LOCMAF_VERSION_0_4 : MOQ_LOCMAF_VERSION_0_3;
     if (!lmx_open_full(f, MOQ_VERSION_DRAFT_18, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
-                       "draft-01", ",\"locmafVersion\":\"0.3\"", true, g_lane))
+                       "draft-01", g_v04 ? ",\"packagingMetadata\":\"version=0.4\""
+                                         : ",\"locmafVersion\":\"0.3\"",
+                       true, g_lane))
         return false;
     f->t->sub_track = SUB_LIVE;
     return true;
@@ -758,8 +764,9 @@ static void test_fetch_open_at_free(void)
 
 int main(void)
 {
-    for (int lane = 0; lane < 2; lane++) {
-        g_lane = lane != 0;
+    for (int run = 0; run < 4; run++) {
+        g_lane = (run & 1) != 0;
+        g_v04 = (run & 2) != 0;
         int before = failures;
         test_handoff(false);
         test_handoff(true);
@@ -783,7 +790,8 @@ int main(void)
         test_fill_decoder_oom();
         test_fetch_decodes();
         test_fetch_open_at_free();
-        printf("lane %s: %s\n", g_lane ? "on" : "off", failures == before ? "PASS" : "FAIL");
+        printf("v%s lane %s: %s\n", g_v04 ? "0.4" : "0.3", g_lane ? "on" : "off",
+               failures == before ? "PASS" : "FAIL");
     }
     printf("%s: %d failures\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

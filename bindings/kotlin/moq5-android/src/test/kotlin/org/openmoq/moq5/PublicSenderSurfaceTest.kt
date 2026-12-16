@@ -189,6 +189,13 @@ internal class PublicSenderSurfaceTest : EngineFixture() {
             assertEquals(locmaf, backend.observed().senderAddTracks.single().config)
             assertEquals(4L, SendTrackConfigCodec.scalars(locmaf)[SendTrackScalars.PACKAGING], "moq_media_packaging_t LOCMAF")
             assertEquals(2L, SendTrackConfigCodec.scalars(locmaf.copy(packaging = PackagingKind.Cmaf))[SendTrackScalars.PACKAGING])
+            assertEquals(0L, SendTrackConfigCodec.scalars(locmaf)[SendTrackScalars.LOCMAF_VERSION], "no version: 0, which the C reads as 0.3")
+            for ((version, code) in listOf(LocmafVersion.V0_3 to 3L, LocmafVersion.V0_4 to 4L, LocmafVersion(UInt.MAX_VALUE) to 0xFFFF_FFFFL)) {
+                assertEquals(code, SendTrackConfigCodec.scalars(locmaf.copy(locmafVersion = version))[SendTrackScalars.LOCMAF_VERSION])
+            }
+            val v04 = locmaf.copy(name = TrackName("l4".toByteArray()), locmafVersion = LocmafVersion.V0_4)
+            withTimeout(BOUND) { sender.addTrack(v04) }
+            assertEquals(v04, backend.observed().senderAddTracks.last().config, "the version crosses with the config")
             ready(backend, sender)
             assertEquals(WriteOutcome.Accepted, withTimeout(BOUND) { sender.tryWrite(track, key("moof..mdat..")) })
             assertEquals(listOf("moof..mdat.."), backend.observed().acceptedPayloads.map { String(it) })

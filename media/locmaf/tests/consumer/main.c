@@ -10,6 +10,7 @@ int main(void)
     static const uint8_t payload[4] = { 1, 2, 3, 4 };
     moq_locmaf_track_t track;
     moq_locmaf_track_init(&track);
+    track.packaging_version = MOQ_LOCMAF_VERSION_0_3;
     track.track_id = 1;
     track.trex_default_sample_description_index = 1;
     track.trex_default_sample_duration = 1024;

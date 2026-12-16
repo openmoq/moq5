@@ -895,6 +895,160 @@ static void test_header_facts(void)
     }
 }
 
+/* Edit-list shapes for build_hdlr_init(). */
+enum { EDTS_NONE = 0, EDTS_ELST, EDTS_EMPTY, EDTS_FREE_ONLY };
+
+/*
+ * A clear AVC header whose trak carries tkhd, an optional edts and mdia(mdhd,
+ * an optional hdlr, minf(stbl(stsd(avc1(avcC))))). hdlr_body is the hdlr's
+ * content length: 0 omits the box, 25 is a well-formed box (version and
+ * flags, pre_defined, handler_type, three reserved words, an empty name),
+ * and anything below 12 cuts it before or inside handler_type. edts is
+ * EDTS_ELST (edts(elst) with one entry), EDTS_EMPTY (an empty edts) or
+ * EDTS_FREE_ONLY (edts(free)).
+ */
+static size_t build_hdlr_init(uint8_t *buf, size_t cap, uint32_t handler,
+                              size_t hdlr_body, int edts)
+{
+    static const uint8_t avcc[] = { 0x01, 0x64, 0x00, 0x1E, 0xFF };
+    size_t entry_box = 8 + 78 + 8 + sizeof(avcc);
+    size_t stsd_box = 8 + 8 + entry_box;
+    size_t stbl_box = 8 + stsd_box;
+    size_t minf_box = 8 + stbl_box;
+    size_t mdhd_box = 8 + 4 + 12;
+    size_t hdlr_box = hdlr_body ? 8 + hdlr_body : 0;
+    size_t mdia_box = 8 + mdhd_box + hdlr_box + minf_box;
+    size_t tkhd_box = 8 + 4 + 12;
+    size_t elst_box = 8 + 4 + 4 + 12;            /* version 0, one entry */
+    size_t edts_box = edts == EDTS_ELST ? 8 + elst_box
+                    : edts == EDTS_EMPTY ? 8
+                    : edts == EDTS_FREE_ONLY ? 8 + 8 : 0;
+    size_t trak_box = 8 + tkhd_box + edts_box + mdia_box;
+    size_t moov_box = 8 + trak_box;
+    if (20 + moov_box > cap) return 0;
+
+    size_t p = 0;
+    p += box_hdr(buf + p, 20, "ftyp");
+    memcpy(buf + p, "isom", 4); p += 4;
+    wr32(buf + p, 0); p += 4;
+    memcpy(buf + p, "isom", 4); p += 4;
+    p += box_hdr(buf + p, (uint32_t)moov_box, "moov");
+    p += box_hdr(buf + p, (uint32_t)trak_box, "trak");
+    p += box_hdr(buf + p, (uint32_t)tkhd_box, "tkhd");
+    wr32(buf + p, 0); p += 4;
+    wr32(buf + p, 0); p += 4;
+    wr32(buf + p, 0); p += 4;
+    wr32(buf + p, 1); p += 4;                 /* track_ID */
+    if (edts_box) {
+        p += box_hdr(buf + p, (uint32_t)edts_box, "edts");
+        if (edts == EDTS_ELST) {
+            p += box_hdr(buf + p, (uint32_t)elst_box, "elst");
+            wr32(buf + p, 0); p += 4;         /* version 0 */
+            wr32(buf + p, 1); p += 4;         /* entry_count */
+            wr32(buf + p, 0); p += 4;         /* segment_duration */
+            wr32(buf + p, 1024); p += 4;      /* media_time */
+            wr32(buf + p, 0x00010000u); p += 4;
+        } else if (edts == EDTS_FREE_ONLY) {
+            p += box_hdr(buf + p, 8, "free");
+        }
+    }
+    p += box_hdr(buf + p, (uint32_t)mdia_box, "mdia");
+    p += box_hdr(buf + p, (uint32_t)mdhd_box, "mdhd");
+    wr32(buf + p, 0); p += 4;
+    wr32(buf + p, 0); p += 4;
+    wr32(buf + p, 0); p += 4;
+    wr32(buf + p, 90000); p += 4;
+    if (hdlr_box) {
+        p += box_hdr(buf + p, (uint32_t)hdlr_box, "hdlr");
+        uint8_t body[25];
+        memset(body, 0, sizeof(body));
+        wr32(body + 8, handler);
+        memcpy(buf + p, body, hdlr_body < sizeof(body) ? hdlr_body : sizeof(body));
+        p += hdlr_body;
+    }
+    p += box_hdr(buf + p, (uint32_t)minf_box, "minf");
+    p += box_hdr(buf + p, (uint32_t)stbl_box, "stbl");
+    p += box_hdr(buf + p, (uint32_t)stsd_box, "stsd");
+    wr32(buf + p, 0); p += 4;
+    wr32(buf + p, 1); p += 4;
+    p += box_hdr(buf + p, (uint32_t)entry_box, "avc1");
+    memset(buf + p, 0, 78);
+    wr16(buf + p + 24, 640); wr16(buf + p + 26, 360);
+    p += 78;
+    p += box_hdr(buf + p, (uint32_t)(8 + sizeof(avcc)), "avcC");
+    memcpy(buf + p, avcc, sizeof(avcc)); p += sizeof(avcc);
+    return p;
+}
+
+static void test_handler_and_edit_list(void)
+{
+    const uint32_t vide = 0x76696465u, soun = 0x736f756eu;
+    moq_cmaf_init_info_t info;
+    uint8_t buf[512];
+    size_t len;
+
+    /* init_hdlr_vide_elst: both facts reported. */
+    len = build_hdlr_init(buf, sizeof(buf), vide, 25, EDTS_ELST);
+    CHECK(parse_full(buf, len, &info) == MOQ_OK);
+    CHECK(info.struct_size == sizeof(info));
+    CHECK(info.handler_type == vide);
+    CHECK(info.has_edit_list);
+    CHECK(info.codec_kind == MOQ_CMAF_CODEC_AVC && info.timescale == 90000);
+    CHECK(info._reserved_edit_list[0] == 0 && info._reserved_edit_list[1] == 0 &&
+          info._reserved_edit_list[2] == 0);
+
+    /* init_hdlr_soun_no_edts */
+    len = build_hdlr_init(buf, sizeof(buf), soun, 25, EDTS_NONE);
+    CHECK(parse_full(buf, len, &info) == MOQ_OK);
+    CHECK(info.handler_type == soun);
+    CHECK(!info.has_edit_list);
+
+    /* init_edts_without_elst: an empty edts, or one holding only free. */
+    len = build_hdlr_init(buf, sizeof(buf), vide, 25, EDTS_EMPTY);
+    CHECK(parse_full(buf, len, &info) == MOQ_OK);
+    CHECK(info.handler_type == vide && !info.has_edit_list);
+    len = build_hdlr_init(buf, sizeof(buf), vide, 25, EDTS_FREE_ONLY);
+    CHECK(parse_full(buf, len, &info) == MOQ_OK);
+    CHECK(info.handler_type == vide && !info.has_edit_list);
+
+    /* init_hdlr_short: a hdlr cut before or inside handler_type reports 0,
+     * and the parse still succeeds. */
+    for (size_t body = 4; body < 12; body += 4) {
+        len = build_hdlr_init(buf, sizeof(buf), vide, body, EDTS_ELST);
+        CHECK(parse_full(buf, len, &info) == MOQ_OK);
+        CHECK(info.handler_type == 0);
+        CHECK(info.has_edit_list);
+    }
+    /* Exactly through handler_type is enough. */
+    len = build_hdlr_init(buf, sizeof(buf), soun, 12, EDTS_NONE);
+    CHECK(parse_full(buf, len, &info) == MOQ_OK);
+    CHECK(info.handler_type == soun);
+
+    /* init_no_hdlr: a header without one (the other builders here) reports
+     * 0 and no edit list. */
+    len = build_hdlr_init(buf, sizeof(buf), vide, 0, EDTS_NONE);
+    CHECK(parse_full(buf, len, &info) == MOQ_OK);
+    CHECK(info.handler_type == 0 && !info.has_edit_list);
+
+    /* init_edit_list_extent: a caller sized through default_constant_iv gets
+     * neither field and keeps its bytes past the stamp. */
+    len = build_hdlr_init(buf, sizeof(buf), vide, 25, EDTS_ELST);
+    union {
+        moq_cmaf_init_info_t rec;
+        unsigned char raw[sizeof(moq_cmaf_init_info_t)];
+    } out;
+    memset(out.raw, 0xA5, sizeof(out.raw));
+    CHECK(moq_cmaf_parse_init_sized((moq_bytes_t){ buf, len }, &out.rec,
+                                    MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV) == MOQ_OK);
+    CHECK(out.rec.struct_size == MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV);
+    for (size_t b = MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV; b < sizeof(out.raw); b++)
+        if (out.raw[b] != 0xA5) { CHECK(out.raw[b] == 0xA5); break; }
+    CHECK(moq_cmaf_parse_init_sized((moq_bytes_t){ buf, len }, &out.rec,
+                                    MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST) == MOQ_OK);
+    CHECK(out.rec.struct_size == MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST);
+    CHECK(out.rec.handler_type == vide && out.rec.has_edit_list);
+}
+
 /* The record with every header fact set, for the extent matrix. */
 static size_t build_facts_init(uint8_t *buf)
 {
@@ -919,7 +1073,8 @@ static void test_init_extents(void)
     const size_t ext[] = { MOQ_CMAF_INIT_INFO_V0_SIZE,
                            MOQ_CMAF_INIT_INFO_SIZE_THROUGH_SAMPLE_ENTRY,
                            MOQ_CMAF_INIT_INFO_SIZE_THROUGH_RESERVED,
-                           MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV, full };
+                           MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV,
+                           MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST, full };
 
     moq_cmaf_init_info_t ref;
     CHECK(parse_full(buf, len, &ref) == MOQ_OK);
@@ -934,6 +1089,9 @@ static void test_init_extents(void)
     CHECK(offsetof(moq_cmaf_init_info_t, trak_count) ==
           MOQ_CMAF_INIT_INFO_SIZE_THROUGH_RESERVED);
     CHECK(MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV <= full);
+    CHECK(offsetof(moq_cmaf_init_info_t, handler_type) ==
+          MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV);
+    CHECK(MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST == full);
 
     /* init_extent_matrix: every size from the floor to past the record. */
     for (size_t out_size = MOQ_CMAF_INIT_INFO_V0_SIZE; out_size <= full + 8;
@@ -2791,6 +2949,7 @@ int main(void)
     }
 
     test_header_facts();
+    test_handler_and_edit_list();
     test_init_extents();
     test_zero_sample_trun();
     test_sample_data_in_mdat();

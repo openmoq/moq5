@@ -225,6 +225,26 @@ impl<'segment> InitInfo<'segment> {
         let iv = unsafe { ffi::bytes(self.0.default_constant_iv) };
         (!iv.is_empty()).then_some(iv)
     }
+    /// Whether the library reported the handler block: `handler_type` and
+    /// `has_edit_list`, written whole or not at all.
+    fn handler_block(&self) -> bool {
+        let end = ffi::field_end!(sys::moq_cmaf_init_info_t, _reserved_edit_list, [u8; 3]);
+        ffi::covers(self.0.struct_size, end)
+    }
+    /// The trak's mdia/hdlr handler_type as its four bytes (`vide`, `soun`,
+    /// `subt`, ...), all zero when the trak has no well-formed hdlr. `None`
+    /// when the library did not report it.
+    #[must_use]
+    pub fn handler_type(&self) -> Option<[u8; 4]> {
+        self.handler_block()
+            .then(|| self.0.handler_type.to_be_bytes())
+    }
+    /// Whether the trak has an EditListBox (trak/edts/elst; presence only).
+    /// `None` when the library did not report it.
+    #[must_use]
+    pub fn has_edit_list(&self) -> Option<bool> {
+        self.handler_block().then_some(self.0.has_edit_list)
+    }
     /// The raw struct.
     #[must_use]
     pub fn raw(&self) -> &'segment sys::moq_cmaf_init_info_t {
@@ -249,6 +269,8 @@ impl fmt::Debug for InitInfo<'_> {
             .field("trex", &self.trex())
             .field("pattern", &self.pattern())
             .field("constant_iv", &self.constant_iv())
+            .field("handler_type", &self.handler_type())
+            .field("has_edit_list", &self.has_edit_list())
             .finish()
     }
 }
@@ -670,6 +692,34 @@ mod tests {
             let info = unsafe { InitInfo::from_raw(&raw) };
             assert_eq!(info.sample_entry(), reported, "stamp {stamp}");
         }
+    }
+
+    #[test]
+    fn handler_block_needs_its_whole_extent() {
+        let end = ffi::field_end!(sys::moq_cmaf_init_info_t, _reserved_edit_list, [u8; 3]);
+        let mut raw = sys::moq_cmaf_init_info_t {
+            handler_type: u32::from_be_bytes(*b"vide"),
+            has_edit_list: true,
+            ..Default::default()
+        };
+        for (stamp, reported) in [
+            (sys::MOQ_CMAF_INIT_INFO_V0_SIZE, None),
+            (end - 1, None),
+            (end, Some((*b"vide", true))),
+        ] {
+            raw.struct_size = u32::try_from(stamp).expect("a record size fits u32");
+            // SAFETY: the record holds no spans.
+            let info = unsafe { InitInfo::from_raw(&raw) };
+            assert_eq!(
+                info.handler_type().zip(info.has_edit_list()),
+                reported,
+                "stamp {stamp}"
+            );
+        }
+        // The test header has no hdlr and no edit list: reported as such.
+        let clear = CmafInit::parse(init_segment(b"zzzz", 16, None, None)).expect("parses");
+        assert_eq!(clear.info().handler_type(), Some([0; 4]));
+        assert_eq!(clear.info().has_edit_list(), Some(false));
     }
 
     #[test]

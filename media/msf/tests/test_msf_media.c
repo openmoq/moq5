@@ -1207,7 +1207,7 @@ int main(void)
         if (b64.buf) moq_rcbuf_decref(b64.buf);
     }
 
-    /* -- LOCMAF (draft-einarsson-moq-locmaf-01): the version gates the
+    /* -- LOCMAF (draft-einarsson-moq-locmaf-01 and -02): the version gates the
      *    mapping; the header is a CMAF Header, parsed as for "cmaf". */
     {
         static const uint32_t trex4[4] = { 1, 1024, 0, 0x02000000u };
@@ -1218,7 +1218,7 @@ int main(void)
         moq_msf_locmaf_t rec;
         moq_msf_locmaf_init(&rec);
         rec.has_version = true;
-        rec.version = lit(MOQ_MSF_LOCMAF_VERSION);
+        rec.version = lit(MOQ_MSF_LOCMAF_VERSION_0_3);
         moq_msf_track_ext_t ext = { .kind = MOQ_MSF_EXT_LOCMAF, .u = { .locmaf = &rec } };
         moq_msf_track_t t;
         memset(&t, 0, sizeof(t));
@@ -1254,9 +1254,14 @@ int main(void)
         CHECK_EQ_U32(info.packaging, MOQ_MEDIA_PACKAGING_LOCMAF);
         CHECK_EQ_U32(info.timescale, 48000);
 
+        /* "0.4", the other version this build implements. */
+        rec.version = lit(MOQ_MSF_LOCMAF_VERSION_0_4);
+        CHECK(map(alloc, &t, &info, NULL, NULL) == MOQ_OK);
+        CHECK_EQ_U32(info.packaging, MOQ_MEDIA_PACKAGING_LOCMAF);
+
         /* A version this build does not implement: UNSUPPORTED, and nothing
          * derived beyond the session's draft. */
-        rec.version = lit("0.4");
+        rec.version = lit("0.5");
         memset(&info, 0xAB, sizeof(info));
         init_buf = NULL;
         CHECK(map(alloc, &t, &info, &cinit, &init_buf) == MOQ_ERR_UNSUPPORTED);
@@ -1272,7 +1277,7 @@ int main(void)
         /* Missing, malformed or empty: the track breaks the catalog rules. */
         rec.version = lit("");
         CHECK(map(alloc, &t, &info, NULL, NULL) == MOQ_ERR_INVAL);
-        rec.version = lit(MOQ_MSF_LOCMAF_VERSION);
+        rec.version = lit(MOQ_MSF_LOCMAF_VERSION_0_3);
         rec.malformed = MOQ_MSF_LOCMAF_F_VERSION;
         CHECK(map(alloc, &t, &info, NULL, NULL) == MOQ_ERR_INVAL);
         rec.malformed = 0;

@@ -1967,6 +1967,14 @@ static size_t supplement_copy_size(const moq_msf_track_supplement_t *s)
     return n + add;
 }
 
+/* The length of a LOCMAF record's packagingMetadata, 0 when its
+ * struct_size does not cover the block or it has none. */
+static size_t lm_record_metadata_len(const moq_msf_locmaf_t *lm)
+{
+    return lm->struct_size >= MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA &&
+           lm->has_packaging_metadata ? lm->packaging_metadata.len : 0;
+}
+
 /* Whether the receiver copies the extension record `e` onto a handle: the
  * kinds it knows, with a record. */
 static bool ext_copied(const moq_msf_track_ext_t *e)
@@ -1992,8 +2000,10 @@ static size_t ext_copy_size(const moq_msf_track_t *mt)
             if (add == SIZE_MAX) return SIZE_MAX;
         } else if (e->kind == MOQ_MSF_EXT_LOCMAF) {
             const moq_msf_locmaf_t *lm = e->u.locmaf;
-            if (lm->version.len > SIZE_MAX / 4) return SIZE_MAX;
-            add = ext_align8(sizeof(moq_msf_locmaf_t)) + ext_align8(lm->version.len);
+            size_t pm = lm_record_metadata_len(lm);
+            if (lm->version.len > SIZE_MAX / 4 || pm > SIZE_MAX / 4) return SIZE_MAX;
+            add = ext_align8(sizeof(moq_msf_locmaf_t)) + ext_align8(lm->version.len) +
+                  ext_align8(pm);
         } else {
             const moq_msf_mpeg2ts_t *ts = e->u.mpeg2ts;
             add = ext_align8(sizeof(moq_msf_mpeg2ts_t));
@@ -2078,6 +2088,13 @@ static void receiver_copy_extensions_to(uint8_t *blk, const moq_msf_track_t *mt,
                 rec->has_version = src->has_version;
                 rec->malformed = src->malformed;
                 rec->version = ext_copy_span(blk, &off, src->version);
+            }
+            /* An MSF-01 catalog's packagingMetadata (see moq_msf_locmaf_t). */
+            if (src->struct_size >= MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA &&
+                src->has_packaging_metadata) {
+                rec->has_packaging_metadata = true;
+                rec->packaging_metadata =
+                    ext_copy_span(blk, &off, src->packaging_metadata);
             }
             list[k].kind = MOQ_MSF_EXT_LOCMAF;
             list[k].u.locmaf = rec;
@@ -2212,6 +2229,39 @@ static bool receiver_track_holds_cmaf(const moq_media_receiver_t *r,
            receiver_resolved_init(r, mt, src).len > 0;
 }
 
+#ifdef MOQ_SERVICE_HAVE_LOCMAF
+/* The packaging version a LOCMAF track's catalog entry signals
+ * (moq_msf_track_locmaf_version(), read from the handle's own copies of its
+ * packaging and records); UNSET when it names none this build implements.
+ * Each track is decoded at its own version. */
+static moq_locmaf_version_t lm_desc_version(const moq_media_track_desc_t *d)
+{
+    moq_msf_track_t mt;
+    memset(&mt, 0, sizeof(mt));
+    mt.struct_size = (uint32_t)sizeof(mt);
+    mt.packaging = d->packaging;
+    mt.has_packaging = true;
+    mt.extensions = d->extensions;
+    mt.extension_count = d->extension_count;
+    moq_bytes_t v;
+    if (!moq_msf_track_locmaf_version(&mt, &v)) return MOQ_LOCMAF_VERSION_UNSET;
+    moq_locmaf_version_t ver = moq_locmaf_version_from_name(v);
+    return ver == MOQ_LOCMAF_VERSION_0_3 || ver == MOQ_LOCMAF_VERSION_0_4
+        ? ver : MOQ_LOCMAF_VERSION_UNSET;
+}
+
+/* A LOCMAF track's facts: its CMAF Header's, at its catalog version. */
+static bool lm_desc_facts(const moq_media_track_desc_t *d, moq_locmaf_track_t *facts)
+{
+    moq_locmaf_track_init(facts);
+    if (!d->cmaf ||
+        moq_locmaf_track_from_cmaf(d->cmaf, facts, sizeof(*facts)) != MOQ_OK)
+        return false;
+    facts->packaging_version = lm_desc_version(d);
+    return facts->packaging_version != MOQ_LOCMAF_VERSION_UNSET;
+}
+#endif
+
 static bool receiver_parse_probe(const moq_media_receiver_t *r,
                                  const moq_media_track_desc_t *desc)
 {
@@ -2229,10 +2279,7 @@ static bool receiver_parse_probe(const moq_media_receiver_t *r,
          * chunks they encode, decoded with the facts of its CMAF Header. */
 #ifdef MOQ_SERVICE_HAVE_LOCMAF
         moq_locmaf_track_t facts;
-        moq_locmaf_track_init(&facts);
-        if (!desc->cmaf ||
-            moq_locmaf_track_from_cmaf(desc->cmaf, &facts, sizeof(facts)) != MOQ_OK)
-            return false;
+        if (!lm_desc_facts(desc, &facts)) return false;
         info.packaging = MOQ_MEDIA_PACKAGING_CMAF;
 #else
         return false;
@@ -2581,13 +2628,31 @@ static bool ts_record_equal(const moq_msf_mpeg2ts_t *a,
     return a->malformed == b->malformed;
 }
 
-/* The LOCMAF records of two tracks (absent on both, or the same version
- * and malformed bits). */
+/* The LOCMAF records of two tracks (absent on both, or the same version,
+ * malformed bits and packagingMetadata). */
 static bool lm_record_equal(const moq_msf_locmaf_t *a, const moq_msf_locmaf_t *b)
 {
     if (!a || !b) return a == b;
+    bool ha = a->struct_size >= MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA &&
+              a->has_packaging_metadata;
+    bool hb = b->struct_size >= MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA &&
+              b->has_packaging_metadata;
     return a->has_version == b->has_version && a->malformed == b->malformed &&
-           span_eq(a->version, b->version);
+           span_eq(a->version, b->version) && ha == hb &&
+           (!ha || span_eq(a->packaging_metadata, b->packaging_metadata));
+}
+
+/* Two tracks' LOCMAF records, and the packaging version each signals
+ * (draft-einarsson-moq-locmaf-02 section 5: the supplement's
+ * packagingMetadata can carry it too). */
+static bool lm_tracks_equal(const moq_msf_track_t *a, const moq_msf_track_t *b)
+{
+    if (!lm_record_equal(moq_msf_track_locmaf(a), moq_msf_track_locmaf(b)))
+        return false;
+    moq_bytes_t va = { NULL, 0 }, vb = { NULL, 0 };
+    bool ha = moq_msf_track_locmaf_version(a, &va);
+    bool hb = moq_msf_track_locmaf_version(b, &vb);
+    return ha == hb && (!ha || span_eq(va, vb));
 }
 
 static bool meta_equal_except_vod(const moq_msf_track_t *a,
@@ -2640,7 +2705,7 @@ static bool meta_equal_except_vod(const moq_msf_track_t *a,
     /* The packaging-extension records belong to the tuple too. */
     if (!ts_record_equal(moq_msf_track_mpeg2ts(a), moq_msf_track_mpeg2ts(b)))
         return false;
-    if (!lm_record_equal(moq_msf_track_locmaf(a), moq_msf_track_locmaf(b)))
+    if (!lm_tracks_equal(a, b))
         return false;
     return true;
 }
@@ -2765,7 +2830,7 @@ static track_change_t classify_r02(const moq_media_receiver_t *r,
         a->has_timescale != b->has_timescale || a->timescale != b->timescale ||
         a->has_samplerate != b->has_samplerate || a->samplerate != b->samplerate ||
         !ts_record_equal(moq_msf_track_mpeg2ts(a), moq_msf_track_mpeg2ts(b)) ||
-        !lm_record_equal(moq_msf_track_locmaf(a), moq_msf_track_locmaf(b)) ||
+        !lm_tracks_equal(a, b) ||
         moq_msf_track_stream_mapping(a) != moq_msf_track_stream_mapping(b) ||
         SUP_SPAN_DIFFERS(sa, sb, encryption_scheme))
         return TC_CRITICAL;
@@ -6982,13 +7047,11 @@ static void receiver_lm_free(moq_media_receiver_t *r, moq_media_track_t *t)
     t->lm = NULL;
 }
 
-/* The track facts its CMAF Header gives (the build's parse probe found
- * them). */
+/* The track facts its CMAF Header and its catalog entry give (the build's
+ * parse probe found them). */
 static bool lm_track_facts(const moq_media_track_t *t, moq_locmaf_track_t *facts)
 {
-    moq_locmaf_track_init(facts);
-    return t->desc.cmaf &&
-           moq_locmaf_track_from_cmaf(t->desc.cmaf, facts, sizeof(*facts)) == MOQ_OK;
+    return lm_desc_facts(&t->desc, facts);
 }
 
 /* The track's subscription is being issued: a fresh stage, preallocating

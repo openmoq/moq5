@@ -1,8 +1,10 @@
 ## moq/locmaf.h
 
 ```text
-LOCMAF: Low Overhead CMAF for Media over QUIC
-(draft-einarsson-moq-locmaf-01; Object encoding version "0.3").
+LOCMAF: Low Overhead CMAF for Media over QUIC, packaging versions 0.3
+(draft-einarsson-moq-locmaf-01) and 0.4 (draft-einarsson-moq-locmaf-02),
+chosen per track (moq_locmaf_track_t.packaging_version). Section numbers
+below are those of draft-einarsson-moq-locmaf-02.
 
 A LOCMAF Object carries one CMAF chunk (section 7): the boxes before its
 moof as generic box elements, the moof as tagged fields -- absolute in a

@@ -257,7 +257,9 @@ fn copy_from_independent() {
         .expect("the header has its trex");
     changed[at + 16..at + 20].copy_from_slice(&512u32.to_be_bytes());
     let init = moq5_media::cmaf::CmafInit::parse(changed).expect("the changed header parses");
-    let other = Track::from_init(init.info()).expect("the changed header is usable");
+    let other = Track::from_init(init.info())
+        .expect("the changed header is usable")
+        .with_packaging_version(moq5_media::LocmafVersion::V0_3);
     let source = Decoder::new(&other, Limits::default()).expect("a decoder of the other track");
     assert_eq!(
         other_track_decoder.copy_from(&source).expect_err("refused"),

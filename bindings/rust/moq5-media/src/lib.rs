@@ -12,7 +12,8 @@
 //! - The MPEG-TS catalog record of draft-gregoire-moq-msfts: what a track
 //!   declares ([`Mpeg2tsRecord`]) and what a received catalog carries
 //!   ([`Mpeg2tsRecordRef`], [`TrackExtension`]); likewise the LOCMAF
-//!   catalog record of draft-einarsson-moq-locmaf-01 ([`LocmafRecordRef`]).
+//!   catalog record ([`LocmafRecordRef`]) and packaging versions
+//!   ([`LocmafVersion`]) of draft-einarsson-moq-locmaf-01 and -02.
 //! - With the `locmaf` feature, the `locmaf` module: the LOCMAF encoder and
 //!   decoder, and the canonical CMAF writer.
 //! - The media value types: [`MediaType`], [`Packaging`], [`SapType`],
@@ -46,7 +47,7 @@ mod metadata;
 mod mpeg2ts;
 mod types;
 
-pub use locmaf_record::LocmafRecordRef;
+pub use locmaf_record::{LocmafRecordRef, LocmafVersion};
 pub use metadata::{LocMetadata, Marking, ObjectMetadata};
 pub use mpeg2ts::{
     Mpeg2tsKeys, Mpeg2tsMode, Mpeg2tsRecord, Mpeg2tsRecordRef, Mpeg2tsTimestampMode, TrackExtension,

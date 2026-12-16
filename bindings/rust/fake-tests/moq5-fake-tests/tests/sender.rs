@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use moq5::{
     Backpressure, Buffer, CmsfUrl, CompanionProfile, ContentProtection, DrmSystem, Endpoint,
-    EndpointConfig, Error, LocMetadata, Marking, MediaType, Mpeg2tsInput, Mpeg2tsMode,
-    Mpeg2tsRecord, Mpeg2tsTimestampMode, Mpeg2tsWriteError, Namespace, Packaging, SapType,
-    SendObject, SendTrackConfig, Sender, SenderConfig, WaitResult,
+    EndpointConfig, Error, LocMetadata, LocmafVersion, Marking, MediaType, Mpeg2tsInput,
+    Mpeg2tsMode, Mpeg2tsRecord, Mpeg2tsTimestampMode, Mpeg2tsWriteError, Namespace, Packaging,
+    SapType, SendObject, SendTrackConfig, Sender, SenderConfig, WaitResult,
 };
 use moq5_fake_tests as fake;
 use moq5_fake_tests::{sys, Suite};
@@ -524,9 +524,11 @@ fn refusals_come_back_as_their_codes() {
     assert!(log.iter().any(|l| l == "end_track 1"));
 }
 
-/// A LOCMAF track takes its packaging and CMAF Header like a CMAF track;
-/// what the service refuses comes back as its code, and a write the
-/// service cannot reserve wire space for hands the object back untouched.
+/// A LOCMAF track takes its packaging and CMAF Header like a CMAF track,
+/// and its packaging version when one is set (0, which the service reads as
+/// 0.3, when not); what the service refuses comes back as its code, and a
+/// write the service cannot reserve wire space for hands the object back
+/// untouched.
 #[test]
 fn locmaf_tracks_reach_the_service_and_refusals_come_back() {
     let s = fake::suite();
@@ -546,6 +548,19 @@ fn locmaf_tracks_reach_the_service_and_refusals_come_back() {
         sys::MOQ_MEDIA_PACKAGING_LOCMAF.to_string()
     );
     assert_eq!(fake::field(&added, "init_data"), "24");
+    assert_eq!(fake::field(&added, "locmaf_version"), "0");
+    for (version, code) in [
+        // MOQ_LOCMAF_VERSION_0_3 and _0_4; any other code passes through.
+        (LocmafVersion::V0_3, 3),
+        (LocmafVersion::V0_4, 4),
+        (LocmafVersion::from_code(9), 9),
+    ] {
+        sender
+            .add_track(&config.clone().locmaf_version(version))
+            .expect("the provider accepts the track");
+        let added = fake::line(&s.take_log(), "add_track ");
+        assert_eq!(fake::field(&added, "locmaf_version"), code.to_string());
+    }
 
     for code in [
         sys::MOQ_ERR_INVAL,

@@ -278,22 +278,39 @@ MOQ_API void moq_msf_track_supplement_init_sized(moq_msf_track_supplement_t *s,
 #define moq_msf_track_supplement_init(s) \
     moq_msf_track_supplement_init_sized((s), sizeof(*(s)))
 
-/* The catalog locmafVersion this build understands (draft-einarsson-moq-locmaf-01
- * section 5). */
-#define MOQ_MSF_LOCMAF_VERSION "0.3"
+/* LOCMAF packaging versions as a catalog spells them: 0.3 in locmafVersion
+ * (draft-einarsson-moq-locmaf-01), 0.4 in the "version" key of
+ * packagingMetadata (draft-einarsson-moq-locmaf-02). */
+#define MOQ_MSF_LOCMAF_VERSION_0_3 "0.3"
+#define MOQ_MSF_LOCMAF_VERSION_0_4 "0.4"
 
 /*
- * LOCMAF track fields (draft-einarsson-moq-locmaf-01 section 5): the
- * locmafVersion key, required when packaging is "locmaf" and forbidden
- * otherwise. The parser records it on any track, in both catalog revisions
- * (a parser ignores fields it does not understand);
- * moq_msf_track_locmaf_check() judges it. A value that is not a JSON string
- * is recorded as present with MOQ_MSF_LOCMAF_F_VERSION set in malformed.
+ * LOCMAF track fields. A "locmaf" track signals its packaging version in one
+ * of two places:
+ *   - 0.3 (draft-einarsson-moq-locmaf-01 section 5): the locmafVersion key,
+ *     in an MSF-01 or MSF-02 catalog;
+ *   - 0.4 (draft-einarsson-moq-locmaf-02 section 5): the "version" key of the
+ *     track's packagingMetadata, which MSF-02 defines and the track
+ *     supplement holds.
+ * moq_msf_track_locmaf_version() resolves the two, and
+ * moq_msf_track_locmaf_check() judges the result.
+ *
+ * The parser records locmafVersion on any track, in both catalog revisions
+ * (a parser ignores fields it does not understand). A value that is not a
+ * JSON string is recorded as present with MOQ_MSF_LOCMAF_F_VERSION set in
+ * malformed.
+ *
+ * MSF-01 has no packagingMetadata, but draft -02 defines its "version" key
+ * for this packaging, so a "locmaf" track keeps it here wherever the
+ * supplement does not read it: in an MSF-01 catalog, and in a parse into the
+ * MSF-01 extent. On any other packaging the key stays ignored.
  *
  * A caller-built record states presence explicitly: has_version false means
- * absent; a present version is non-empty UTF-8; malformed is 0. The encoder
- * refuses anything else. A record below MOQ_MSF_LOCMAF_V0_SIZE is refused
- * wherever it is read.
+ * absent; a present version is non-empty UTF-8; malformed is 0; and
+ * has_packaging_metadata is false, since an author writes a 0.4 track's key
+ * in the supplement of an MSF-02 catalog. The encoder refuses anything else.
+ * A record below MOQ_MSF_LOCMAF_V0_SIZE is refused wherever it is read; the
+ * block after malformed is read only when struct_size covers it whole.
  */
 #define MOQ_MSF_LOCMAF_F_VERSION (1u << 0)
 
@@ -302,12 +319,20 @@ typedef struct moq_msf_locmaf {
     bool        has_version;     /* locmafVersion */
     moq_bytes_t version;         /* BORROWED from the DOM; empty when malformed */
     uint32_t    malformed;       /* MOQ_MSF_LOCMAF_F_* */
+
+    /* Appended after malformed, as one block. */
+    uint32_t    _reserved_malformed;    /* covers malformed's tail padding; never read */
+    bool        has_packaging_metadata; /* packagingMetadata, where the supplement
+                                           does not hold it (above) */
+    moq_bytes_t packaging_metadata;     /* BORROWED from the DOM; verbatim */
 } moq_msf_locmaf_t;
 
-/* The record's one capability extent: the whole struct, through
- * `malformed`. */
+/* The record's capability extents: the first published layout, through
+ * `malformed`, and the record through the packagingMetadata block. */
 #define MOQ_MSF_LOCMAF_V0_SIZE \
     (offsetof(moq_msf_locmaf_t, malformed) + sizeof(uint32_t))
+#define MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA \
+    (offsetof(moq_msf_locmaf_t, packaging_metadata) + sizeof(moq_bytes_t))
 
 /* Zero and stamp min(m_size, this build's size); nothing is written when
  * m_size cannot hold struct_size. The macro passes the caller's sizeof. */
@@ -1120,25 +1145,40 @@ MOQ_API const char *moq_msf_mpeg2ts_mode_name(moq_msf_mpeg2ts_mode_t mode);
 MOQ_API const char *moq_msf_mpeg2ts_timestamp_mode_name(
     moq_msf_mpeg2ts_timestamp_mode_t mode);
 
+/*
+ * The packaging version a "locmaf" track signals, as the catalog spells it:
+ * the "version" key of its packagingMetadata (draft-einarsson-moq-locmaf-02
+ * section 5), else its locmafVersion (draft -01). The key is read from the
+ * track supplement, else from the LOCMAF record (see moq_msf_locmaf_t). On
+ * true, *out borrows the catalog. False when the deciding carrier gives no
+ * non-empty value, for NULL arguments, or for packaging other than "locmaf".
+ * Observing.
+ */
+MOQ_API bool moq_msf_track_locmaf_version(const moq_msf_track_t *track,
+                                          moq_bytes_t *out);
+
 /* Why a track is not a usable LOCMAF track. */
 typedef enum moq_msf_locmaf_error {
     MOQ_MSF_LOCMAF_OK = 0,
     MOQ_MSF_LOCMAF_ERR_NOT_LOCMAF = 1,           /* packaging is not "locmaf" */
-    MOQ_MSF_LOCMAF_ERR_VERSION_MISSING = 2,      /* locmafVersion: required */
+    MOQ_MSF_LOCMAF_ERR_VERSION_MISSING = 2,      /* no version: required */
     MOQ_MSF_LOCMAF_ERR_VERSION_MALFORMED = 3,    /* not a non-empty string */
-    MOQ_MSF_LOCMAF_ERR_VERSION_UNSUPPORTED = 4,  /* not MOQ_MSF_LOCMAF_VERSION */
+    MOQ_MSF_LOCMAF_ERR_VERSION_UNSUPPORTED = 4,  /* a version this build does not implement */
 } moq_msf_locmaf_error_t;
 
 /*
- * The subscriber's check of one LOCMAF track (draft-einarsson-moq-locmaf-01
- * section 5): packaging "locmaf", and a locmafVersion this build supports. A
- * receiver MUST NOT subscribe to a track whose version it does not support.
+ * The subscriber's check of one LOCMAF track (draft-einarsson-moq-locmaf-02
+ * section 5): packaging "locmaf", and a packaging version this build
+ * supports, 0.3 or 0.4, resolved as moq_msf_track_locmaf_version() does. A
+ * receiver MUST NOT subscribe to a track whose version is missing or that it
+ * does not support.
  *
- * Returns MOQ_OK; MOQ_ERR_PROTO with *reason VERSION_MISSING or
- * VERSION_MALFORMED; MOQ_ERR_UNSUPPORTED with *reason VERSION_UNSUPPORTED (a
- * well-formed version this build does not implement); MOQ_ERR_INVAL for a
- * NULL track, a record below MOQ_MSF_LOCMAF_V0_SIZE, or packaging other than
- * "locmaf" (*reason NOT_LOCMAF). reason may be NULL.
+ * Returns MOQ_OK; MOQ_ERR_PROTO with *reason VERSION_MISSING (neither
+ * carrier) or VERSION_MALFORMED (a locmafVersion that is not a non-empty
+ * String, or an empty "version" value); MOQ_ERR_UNSUPPORTED with *reason
+ * VERSION_UNSUPPORTED (a well-formed version this build does not implement);
+ * MOQ_ERR_INVAL for a NULL track, a record below MOQ_MSF_LOCMAF_V0_SIZE, or
+ * packaging other than "locmaf" (*reason NOT_LOCMAF). reason may be NULL.
  */
 MOQ_API moq_result_t moq_msf_track_locmaf_check(const moq_msf_track_t *track,
                                                 moq_msf_locmaf_error_t *reason);
@@ -1172,10 +1212,15 @@ MOQ_API moq_result_t moq_msf_track_locmaf_check(const moq_msf_track_t *track,
  *     inherits are judged when the delta is applied;
  *   - mpeg2ts fields on any other packaging are refused.
  *
- * LOCMAF tracks (draft-einarsson-moq-locmaf-01 section 5), from each track's
- * MOQ_MSF_EXT_LOCMAF record, in either revision:
+ * LOCMAF tracks (draft-einarsson-moq-locmaf-01 and -02 section 5):
  *   - an independent track or a delta "add" track with packaging "locmaf"
- *     carries a record with a version (non-empty UTF-8, malformed 0);
+ *     signals its version in exactly one carrier: 0.3 in a MOQ_MSF_EXT_LOCMAF
+ *     record's locmafVersion (non-empty UTF-8, malformed 0, any value but
+ *     "0.4"), in either revision; 0.4 in the "version" key of its
+ *     supplement's packagingMetadata (non-empty, any value but "0.3"), only
+ *     in MSF-02, and with initRef;
+ *   - a record's packaging_metadata is never authored (the receive path
+ *     writes it back only in an MSF-01 catalog);
  *   - a record on any other packaging is refused;
  *   - a delta "clone" or "update" track's record carries a version, as
  *     above; the packaging it inherits is judged when the delta is applied,

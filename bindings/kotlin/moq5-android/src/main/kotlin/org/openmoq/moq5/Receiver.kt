@@ -115,7 +115,8 @@ public enum class MediaType { Video, Audio }
 
 /**
  * `moq_media_packaging_t`, the STRUCTURED packaging the media tier derived; the catalog's own `packaging` string stays on [TrackDescription.packaging].
- * [Locmaf] is a track's packaging only (draft-einarsson-moq-locmaf-01): the service rebuilds its Objects as canonical CMAF chunks, so they arrive as [MediaPayload.Cmaf].
+ * [Locmaf] is a track's packaging only (packaging versions 0.3 and 0.4, draft-einarsson-moq-locmaf-01 and -02, as its catalog entry names the version):
+ * the service rebuilds its Objects as canonical CMAF chunks, so they arrive as [MediaPayload.Cmaf].
  */
 public enum class PackagingKind { Raw, Cmaf, Locmaf }
 
@@ -758,7 +759,7 @@ public class MediaTimelineRecord internal constructor(
  *
  * The fields from [locmafObjectsRebuilt] on are a second block, null
  * together in the same way, counting LOCMAF tracks
- * (draft-einarsson-moq-locmaf-01). Each LOCMAF object a track subscription
+ * (draft-einarsson-moq-locmaf-01 and -02). Each LOCMAF object a track subscription
  * receives is counted once: [locmafObjectsRebuilt] (decoded and handed to
  * delivery as canonical CMAF; the queue may still drop it),
  * [locmafObjectsUndecodable] (malformed, unsupported, without its reference,

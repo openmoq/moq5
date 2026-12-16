@@ -53,12 +53,15 @@ pub enum Packaging {
     ///
     /// [`Mpeg2tsRecord`]: crate::Mpeg2tsRecord
     Mpeg2ts,
-    /// LOCMAF (draft-einarsson-moq-locmaf-01): CMAF chunks with their moof
+    /// LOCMAF (packaging versions 0.3 and 0.4:
+    /// draft-einarsson-moq-locmaf-01 and -02): CMAF chunks with their moof
     /// boxes compacted against the track's CMAF Header and, within a group,
     /// against the chunk before. A track is declared with it; a receiver's
     /// objects of such a track are the canonical CMAF chunks the service
     /// rebuilt, so they report [`Packaging::Cmaf`]. A sender takes one CMAF
-    /// chunk per write, with the CMAF Header as the track's init data.
+    /// chunk per write, with the CMAF Header as the track's init data, at
+    /// the packaging version its configuration names
+    /// ([`LocmafVersion`](crate::LocmafVersion)).
     Locmaf,
     /// A packaging this crate does not know.
     Other(u32),

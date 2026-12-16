@@ -1,6 +1,8 @@
 /*
  * The round-trip invariants over seeded chunk sequences, on every track
- * preset:
+ * preset, at packaging version 0.3 and again, from the same draws, at 0.4
+ * (where the sequence numbers are carried and some tracks write trun
+ * version 1):
  *   1. write(decode(encode(x))) == canonicalize(x), where canonicalize(x)
  *      writes the effective values a lone full header carries (a fresh
  *      encoder and decoder per chunk);
@@ -18,6 +20,7 @@
  * A failure prints its seed.
  */
 #include "locmaf_fixtures.h"
+#include "media_builders.h"
 
 #include <moq/cmaf.h>
 #include <moq/vi64.h>
@@ -172,8 +175,10 @@ static bool variant(variant_t v, const moq_locmaf_track_t *trk, const uint8_t *o
         build_obj(&o, o.t, o.count, true, out);
         return true;
     case V_UNKNOWN: {
+        /* 18 is unknown at 0.3 and known at 0.4, where 22 is unknown */
         static const uint8_t xy[2] = { 'x', 'y' };
-        t[c++] = (tuple_t){ 18, 5, NULL, 0 };
+        uint64_t even = trk->packaging_version == MOQ_LOCMAF_VERSION_0_4 ? 22 : 18;
+        t[c++] = (tuple_t){ even, 5, NULL, 0 };
         for (size_t i = 0; i < o.count; i++) t[c++] = o.t[i];
         t[c++] = (tuple_t){ 19, 0, xy, 2 };
         build_obj(&o, t, c, false, out);
@@ -200,11 +205,18 @@ static bool variant(variant_t v, const moq_locmaf_track_t *trk, const uint8_t *o
         return true;
     }
     case V_ZERO_DELTA: {
+        /* explicit zero deltas: the sample count, and at 0.4 the step */
         if (o.kind != 3) return false;
-        bool has14 = false;
-        for (size_t i = 0; i < o.count; i++) { has14 |= o.t[i].id == 14; t[c++] = o.t[i]; }
-        if (has14) return false;
-        t[c++] = (tuple_t){ 14, 0, NULL, 0 };
+        bool has14 = false, has20 = false;
+        bool v04 = trk->packaging_version == MOQ_LOCMAF_VERSION_0_4;
+        for (size_t i = 0; i < o.count; i++) {
+            has14 |= o.t[i].id == 14;
+            has20 |= o.t[i].id == 20;
+            t[c++] = o.t[i];
+        }
+        if (has14 && (!v04 || has20)) return false;
+        if (!has14) t[c++] = (tuple_t){ 14, 0, NULL, 0 };
+        if (v04 && !has20) t[c++] = (tuple_t){ 20, 0, NULL, 0 };
         build_obj(&o, t, c, false, out);
         return true;
     }
@@ -271,6 +283,7 @@ static bool canonicalize(const moq_locmaf_track_t *t, const uint8_t *x, size_t x
 static bool refs_equal(const moq_locmaf_ref_state_t *a, const moq_locmaf_ref_state_t *b)
 {
     if (a->_present != b->_present) return false;
+    if (a->_seq != b->_seq || a->_step != b->_step) return false;
     if (memcmp(a->_scalar, b->_scalar, sizeof(a->_scalar)) != 0) return false;
     for (unsigned id = 1; id <= 15; id += 2) {
         if (!(a->_present & (1u << id))) continue;
@@ -328,9 +341,9 @@ static bool tables_agree(const moq_locmaf_track_t *t, const uint8_t *src, size_t
 }
 
 #define FAIL_AT(what) do { \
-    fprintf(stderr, "FAIL: seed %llu group %llu object %llu: %s\n", \
-            (unsigned long long)seed_now, (unsigned long long)g, \
-            (unsigned long long)o, (what)); \
+    fprintf(stderr, "FAIL: seed %llu version %s group %llu object %llu: %s\n", \
+            (unsigned long long)seed_now, moq_locmaf_version_name(t->packaging_version), \
+            (unsigned long long)g, (unsigned long long)o, (what)); \
     lm_failures++; \
 } while (0)
 
@@ -467,13 +480,27 @@ int main(int argc, char **argv)
 {
     uint64_t seeds = argc > 1 ? strtoull(argv[1], NULL, 10) : 400;
     uint64_t first = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
-    moq_locmaf_track_t tracks[5] = { lm_track_a(), lm_track_v(), lm_track_p8(),
-                                     lm_track_p0(), lm_track_p16() };
+    moq_locmaf_track_t tracks[10] = { lm_track_a(), lm_track_v(), lm_track_p8(),
+                                      lm_track_p0(), lm_track_p16() };
+    /* The 0.4 forms: video without an edit list (trun version 1 in every
+     * chunk), protected video with and without one, and audio. */
+    static const struct { uint32_t handler; bool elst; } forms[5] = {
+        { MOQ_TEST_HANDLER_SOUN, false }, { MOQ_TEST_HANDLER_VIDE, false }, { MOQ_TEST_HANDLER_VIDE, false },
+        { MOQ_TEST_HANDLER_VIDE, true }, { MOQ_TEST_HANDLER_SOUN, false },
+    };
+    for (size_t i = 0; i < 5; i++) {
+        tracks[5 + i] = tracks[i];
+        tracks[5 + i].packaging_version = MOQ_LOCMAF_VERSION_0_4;
+        tracks[5 + i].handler_type = forms[i].handler;
+        tracks[5 + i].has_edit_list = forms[i].elst;
+    }
     for (uint64_t seed = first; seed < first + seeds; seed++) {
         seed_now = seed;
-        lm_rng_t rng = { seed * 0x9E3779B97F4A7C15ull };
-        const moq_locmaf_track_t *t = &tracks[seed % 5];
-        for (uint64_t g = 0; g < 3; g++) run_group(&rng, t, g);
+        for (size_t v = 0; v < 2; v++) {
+            lm_rng_t rng = { seed * 0x9E3779B97F4A7C15ull };
+            const moq_locmaf_track_t *t = &tracks[5 * v + seed % 5];
+            for (uint64_t g = 0; g < 3; g++) run_group(&rng, t, g);
+        }
         if (lm_failures > 20) break;
     }
     if (lm_failures)

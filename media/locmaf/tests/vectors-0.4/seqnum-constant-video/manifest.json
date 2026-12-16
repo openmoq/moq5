@@ -1,0 +1,29 @@
+{
+  "name": "seqnum-constant-video",
+  "description": "one mfhd sequence number per group on video with varying sizes and an IDR first sample: deltas carry the sample fields but never ID 20",
+  "locmafVersion": "0.4",
+  "draftCommit": "2485d93",
+  "groups": 2,
+  "objects": 6,
+  "files": {
+    "canonical/g000_o000.cmfc": "082f932b5700c6df88d7822743c2269dff3e770d0dd6cf464a2f6d1d2891bf5b",
+    "canonical/g000_o001.cmfc": "6f031e774018b5e6d55fb9d7e33000952064e247ff997fdbd2d6a2462b18a536",
+    "canonical/g000_o002.cmfc": "f1ddb6c5e4a311198ad06711115576a2e53ab77af88d5480038be36408e863f7",
+    "canonical/g001_o000.cmfc": "e04403982997aaa11fa65322b2e794b18b25354d98b424bcbed6c24fe09492df",
+    "canonical/g001_o001.cmfc": "23a88e852958f4a20e672fe1945e0defec6c9abc8fc99a347d35ddfccadc8196",
+    "canonical/g001_o002.cmfc": "e63538d0721f93b20a5ce7d2831e1e94c5651cf95b8706e93d4a1fac0857d1ba",
+    "effective/g000_o000.json": "a84e4b9193849d44df8a4f1a5469738a97547f4d7b79008e403dda3ed6221972",
+    "effective/g000_o001.json": "0fa60df91502495ceb8d1c1a670f3935bd70036a555c3c79ceacee73522dfb71",
+    "effective/g000_o002.json": "4b002eadb834613cbf37a677daaa386874b0ba9fbea07e73098ed98e9507e70c",
+    "effective/g001_o000.json": "2d98bfc97270c08b4be9413e9cf0e4804513a3fb35135bf0ffdb7fc3e01d07ed",
+    "effective/g001_o001.json": "89876f3a535d3472f4ec8438a71b6eba3b345dde224262a3af68629f929d2936",
+    "effective/g001_o002.json": "06338be992403477c4ebe05e1000d53173c313ef0afa1af472c6756f7cd763a4",
+    "init.mp4": "7687cd75458963205546acc3ae5ecdce319a2a04164204de5034c06528441230",
+    "objects/g000_o000.locmafobj": "25c13ad67ec8bb6700970dbe0bdfe60a24f86ed005bdca37167967f6c207ab0f",
+    "objects/g000_o001.locmafobj": "f93dfa8a7147dcb5a222e04240c40fd6b7ada15a0958f5ed21ff282841c3b1bd",
+    "objects/g000_o002.locmafobj": "a13e9bab7379f70db318ca62d85f3237e173edb786fd21692edcaeda591fce22",
+    "objects/g001_o000.locmafobj": "574af5e11e3cc2213199a662c669f2f2bc6325ec73f657efa2e91d2e5c46f139",
+    "objects/g001_o001.locmafobj": "f93dfa8a7147dcb5a222e04240c40fd6b7ada15a0958f5ed21ff282841c3b1bd",
+    "objects/g001_o002.locmafobj": "a13e9bab7379f70db318ca62d85f3237e173edb786fd21692edcaeda591fce22"
+  }
+}

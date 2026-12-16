@@ -39,10 +39,10 @@ typedef uint32_t moq_media_packaging_t;
  * build that includes moq::mpeg2ts; any other build returns
  * MOQ_ERR_UNSUPPORTED. */
 #define MOQ_MEDIA_PACKAGING_MPEG2TS 3u
-/* MSF packaging "locmaf" (draft-einarsson-moq-locmaf-01). Its Objects depend
- * on earlier Objects of their group, so the stateless parser below answers
- * MOQ_ERR_UNSUPPORTED; decode with moq_locmaf_decoder_push() and parse the
- * canonical chunk as CMAF. */
+/* MSF packaging "locmaf" (draft-einarsson-moq-locmaf-01 and -02). Its Objects
+ * depend on earlier Objects of their group, so the stateless parser below
+ * answers MOQ_ERR_UNSUPPORTED; decode with moq_locmaf_decoder_push() and parse
+ * the canonical chunk as CMAF. */
 #define MOQ_MEDIA_PACKAGING_LOCMAF  4u
 
 /* Why an object was dropped. Fixed-width uint32_t for ABI stability. Values

@@ -156,6 +156,7 @@ class Sender:
                 config.track_properties,
                 config.dynamic_groups,
                 config.codec_string_property,
+                config.locmaf_version,
             )
             # Only the NATIVE activation result is translated, and only here.
             try:

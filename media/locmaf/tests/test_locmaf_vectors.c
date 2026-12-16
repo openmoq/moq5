@@ -1,13 +1,16 @@
 /*
- * The golden vectors of the LOCMAF reference implementation, Object encoding
- * version "0.3" (tests/vectors; source and licence in media/locmaf/THIRD_PARTY.md).
+ * The golden vectors of the LOCMAF reference implementation, one set per
+ * packaging version: "0.3" in tests/vectors and "0.4" in tests/vectors-0.4
+ * (sources and licence in media/locmaf/THIRD_PARTY.md).
  *
  * For every case:
- *   - each file matches the SHA-256 its manifest lists, so the vectors are the
- *     released bytes;
- *   - init.mp4 gives the track facts;
- *   - each Object, pushed in Location order, decodes to the effective values
- *     of its file in effective/, field by field, and writes the canonical
+ *   - its manifest names the set's version, and each file matches the SHA-256
+ *     the manifest lists, so the vectors are the released bytes;
+ *   - init.mp4 gives the track facts, and the track is decoded and encoded at
+ *     the set's version;
+ *   - each Object, pushed in Location order across all of the case's Groups,
+ *     decodes to the effective values of its file in effective/, field by
+ *     field (on 0.4 the mfhd sequence number too), and writes the canonical
  *     chunk of its file in canonical/ byte for byte (section 15);
  *   - each canonical chunk, encoded at its Location by an encoder that saw
  *     the case's earlier chunks, gives back its Object byte for byte: the
@@ -24,7 +27,9 @@
  *
  * A disagreement is settled against the draft text, never by editing a vector.
  *
- * Usage: test_locmaf_vectors <vectors_dir>
+ * Section numbers are those of draft-einarsson-moq-locmaf-01 and -02 alike.
+ *
+ * Usage: test_locmaf_vectors <vectors_dir> <version: 0.3 | 0.4>
  */
 #include "locmaf_fixtures.h"
 
@@ -45,7 +50,7 @@ typedef struct vector_case {
     moq_locmaf_reason_t refused_reason;
 } vector_case_t;
 
-static const vector_case_t cases[] = {
+static const vector_case_t cases_03[] = {
     { "uniform",            3, NULL, MOQ_OK, 0 },
     { "varying-sizes",      3, NULL, MOQ_OK, 0 },
     { "single-sample",      4, NULL, MOQ_OK, 0 },
@@ -61,6 +66,48 @@ static const vector_case_t cases[] = {
     { "rawboxes-file",      3, "g000_o000", MOQ_ERR_UNSUPPORTED,
       MOQ_LOCMAF_REASON_RAW_BOXES_UNSUPPORTED },
     { "event-only",         2, NULL, MOQ_OK, 0 },
+};
+
+static const vector_case_t cases_04[] = {
+    { "uniform",                3, NULL, MOQ_OK, 0 },
+    { "varying-sizes",          3, NULL, MOQ_OK, 0 },
+    { "single-sample",          4, NULL, MOQ_OK, 0 },
+    { "negative-ctos",          3, NULL, MOQ_OK, 0 },
+    { "edit-list",              3, NULL, MOQ_OK, 0 },
+    { "edit-list-negative-cto", 3, NULL, MOQ_OK, 0 },
+    { "first-sample-flags",     3, NULL, MOQ_OK, 0 },
+    { "per-sample-flags",       2, NULL, MOQ_OK, 0 },
+    { "list-grow-shrink",       3, NULL, MOQ_OK, 0 },
+    { "bmdt-reanchor",          4, NULL, MOQ_OK, 0 },
+    { "cenc-subsamples",        3, NULL, MOQ_OK, 0 },
+    { "cbcs-omit",              2, NULL, MOQ_OK, 0 },
+    { "genboxes",               2, NULL, MOQ_OK, 0 },
+    { "strict-cmf2-pair",       1, NULL, MOQ_OK, 0 },
+    { "rawboxes-file",          3, "g000_o000", MOQ_ERR_UNSUPPORTED,
+      MOQ_LOCMAF_REASON_RAW_BOXES_UNSUPPORTED },
+    { "event-only",             2, NULL, MOQ_OK, 0 },
+    { "seqnum-constant",        6, NULL, MOQ_OK, 0 },
+    { "seqnum-constant-video",  6, NULL, MOQ_OK, 0 },
+    { "seqnum-increment",       6, NULL, MOQ_OK, 0 },
+    { "seqnum-jumps",           6, NULL, MOQ_OK, 0 },
+};
+
+/* One set of vectors: its packaging version, its cases, and whether every
+ * case's init.mp4 is a complete CMAF Header that moq_cmaf_parse_init_sized()
+ * accepts (the 0.4 set's are; the 0.3 set's are partial, see below). */
+typedef struct vector_set {
+    const char          *row;
+    moq_locmaf_version_t version;
+    const vector_case_t *cases;
+    size_t               case_count;
+    bool                 headers_parse;
+} vector_set_t;
+
+static const vector_set_t sets[] = {
+    { "locmaf_vectors", MOQ_LOCMAF_VERSION_0_3, cases_03,
+      sizeof(cases_03) / sizeof(cases_03[0]), false },
+    { "locmaf_vectors_04", MOQ_LOCMAF_VERSION_0_4, cases_04,
+      sizeof(cases_04) / sizeof(cases_04[0]), true },
 };
 
 #define MAX_OBJECTS 16u
@@ -116,12 +163,13 @@ static blob_t read_file(const char *rel)
 /* -- Track facts ---------------------------------------------------------------- */
 
 /*
- * The vectors' init.mp4 carry only what reconstruction reads: a clear track
- * has an empty stsd, and a protected one an encv whose sinf holds schi(tenc)
- * without frma or schm. They are not complete CMAF Headers (section 6), so a
- * CMAF parser may refuse them, and the track facts are read here from tkhd,
- * trex and tenc, as moq_locmaf_track_t allows. Where moq_cmaf_parse_init_sized()
- * does accept a header, moq_locmaf_track_from_cmaf() must agree.
+ * The 0.3 vectors' init.mp4 carry only what reconstruction reads: a clear
+ * track has an empty stsd, and a protected one an encv whose sinf holds
+ * schi(tenc) without frma or schm. They are not complete CMAF Headers
+ * (section 6), so a CMAF parser may refuse them, and the track facts are read
+ * here from tkhd, trex, tenc, hdlr and edts, as moq_locmaf_track_t allows. The
+ * 0.4 vectors' headers are complete. Where moq_cmaf_parse_init_sized() accepts
+ * a header, moq_locmaf_track_from_cmaf() must agree with what is read here.
  */
 typedef struct span {
     const uint8_t *p;
@@ -153,7 +201,8 @@ static size_t child_count(span_t s, const char *fourcc)
     return n;
 }
 
-static bool read_track_facts(const blob_t *init, moq_locmaf_track_t *t)
+static bool read_track_facts(const blob_t *init, moq_locmaf_version_t version,
+                             moq_locmaf_track_t *t)
 {
     span_t moov = child((span_t){ init->data, init->len }, "moov", 0);
     if (child_count(moov, "trak") != 1) return false;
@@ -162,7 +211,15 @@ static bool read_track_facts(const blob_t *init, moq_locmaf_track_t *t)
     size_t id_at = tkhd.p && tkhd.p[0] == 1 ? 20u : 12u;
     if (!tkhd.p || tkhd.n < id_at + 4) return false;
     moq_locmaf_track_init(t);
+    t->packaging_version = version;
     t->track_id = be32(tkhd.p + id_at);
+
+    /* hdlr: version and flags, pre_defined, then handler_type; an edit list
+     * is an elst in the trak's edts (sections 15.1, 15.6). */
+    span_t mdia = child(trak, "mdia", 0);
+    span_t hdlr = child(mdia, "hdlr", 0);
+    if (hdlr.p && hdlr.n >= 12) t->handler_type = be32(hdlr.p + 8);
+    t->has_edit_list = child(child(trak, "edts", 0), "elst", 0).p != NULL;
 
     span_t mvex = child(moov, "mvex", 0);
     bool have_trex = false;
@@ -181,7 +238,7 @@ static bool read_track_facts(const blob_t *init, moq_locmaf_track_t *t)
     /* The first sample entry's sinf/schi/tenc: after the 8 bytes of the stsd
      * FullBox and entry_count, the entry's fixed fields (78 bytes for a
      * visual entry, 28 for an audio one) come before its child boxes. */
-    span_t stbl = child(child(child(trak, "mdia", 0), "minf", 0), "stbl", 0);
+    span_t stbl = child(child(mdia, "minf", 0), "stbl", 0);
     span_t sd = child(stbl, "stsd", 0);
     if (!sd.p || sd.n < 8 || be32(sd.p + 4) == 0) return true;   /* clear: no sample entry */
     span_t entries = { sd.p + 8, sd.n - 8 };
@@ -366,7 +423,7 @@ static void check_known_keys(struct json_value_s *eff)
         "sampleCount", "bmdt", "sampleDescriptionIndex", "durations", "sizes",
         "flags", "ctos", "perSampleIVSize", "ivs", "hasSubsamples",
         "subsampleCounts", "clearBytes", "protectedBytes", "genBoxes",
-        "mdatLength", "mdatSha256", "rawBoxes",
+        "mdatLength", "mdatSha256", "rawBoxes", "sequenceNumber",
     };
     struct json_object_s *o = json_value_as_object(eff);
     if (!o) { VFAIL("effective values are not an object"); return; }
@@ -449,6 +506,10 @@ static void check_effective(struct json_value_s *eff, const moq_locmaf_chunk_t *
               (unsigned long long)c->base_media_decode_time);
     if (get_u64(eff, "sampleDescriptionIndex") != c->sample_description_index)
         VFAIL("sampleDescriptionIndex differs");
+    /* The vectors omit a zero sequence number, and every 0.3 one. */
+    uint64_t seq = member(eff, "sequenceNumber") ? get_u64(eff, "sequenceNumber") : 0;
+    if (seq != c->sequence_number)
+        VFAIL("sequenceNumber %llu, ours %u", (unsigned long long)seq, c->sequence_number);
     check_list(eff, "durations", c, LIST_DURATION, c->sample_count);
     check_list(eff, "sizes", c, LIST_SIZE, c->sample_count);
     check_list(eff, "flags", c, LIST_FLAGS, c->sample_count);
@@ -670,7 +731,7 @@ static void check_object(const vector_case_t *vc, const object_ref_t *r, lm_dec_
     }
 }
 
-static void run_case(const vector_case_t *vc)
+static void run_case(const vector_set_t *set, const vector_case_t *vc)
 {
     case_name = vc->name;
     object_name = NULL;
@@ -678,9 +739,10 @@ static void run_case(const vector_case_t *vc)
     struct json_value_s *manifest = parse_json(&mb, "manifest.json");
     if (!manifest) { free(mb.data); return; }
     const struct json_string_s *version = get_string(manifest, "locmafVersion");
-    if (!version || version->string_size != strlen(MOQ_LOCMAF_VERSION) ||
-        memcmp(version->string, MOQ_LOCMAF_VERSION, version->string_size) != 0)
-        VFAIL("locmafVersion is not %s", MOQ_LOCMAF_VERSION);
+    const char *want = moq_locmaf_version_name(set->version);
+    if (!version || version->string_size != strlen(want) ||
+        memcmp(version->string, want, version->string_size) != 0)
+        VFAIL("locmafVersion is not %s", want);
     check_manifest_digests(manifest);
 
     object_ref_t refs[MAX_OBJECTS];
@@ -691,7 +753,7 @@ static void run_case(const vector_case_t *vc)
     /* Track facts from the CMAF Header. */
     blob_t init = read_file("init.mp4");
     moq_locmaf_track_t track;
-    if (!init.data || !read_track_facts(&init, &track)) {
+    if (!init.data || !read_track_facts(&init, set->version, &track)) {
         VFAIL("init.mp4 does not give LOCMAF track facts");
         free(init.data);
         free(mb.data);
@@ -701,9 +763,18 @@ static void run_case(const vector_case_t *vc)
     moq_cmaf_init_info_t info;
     moq_locmaf_track_t parsed;
     if (moq_cmaf_parse_init_sized((moq_bytes_t){ init.data, init.len }, &info, sizeof(info)) == MOQ_OK) {
-        if (moq_locmaf_track_from_cmaf(&info, &parsed, sizeof(parsed)) != MOQ_OK ||
-            memcmp(&parsed, &track, sizeof(track)) != 0)
-            VFAIL("moq_locmaf_track_from_cmaf() disagrees with the header's tkhd, trex and tenc");
+        /* The record is whole: through the version, which the catalog gives
+         * and moq_locmaf_track_from_cmaf() leaves UNSET. */
+        if (moq_locmaf_track_from_cmaf(&info, &parsed, sizeof(parsed)) != MOQ_OK) {
+            VFAIL("moq_locmaf_track_from_cmaf() refuses the header");
+        } else {
+            parsed.packaging_version = set->version;
+            if (memcmp(&parsed, &track, sizeof(track)) != 0)
+                VFAIL("moq_locmaf_track_from_cmaf() disagrees with the header's "
+                      "tkhd, trex, tenc, hdlr and edts");
+        }
+    } else if (set->headers_parse) {
+        VFAIL("moq_cmaf_parse_init_sized() refuses a complete CMAF Header");
     }
 
     lm_dec_t dec;
@@ -760,7 +831,8 @@ static void controls(void)
     sha256_hex((const uint8_t *)"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 56, d);
     CHECK(strcmp(d, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1") == 0);
 
-    /* A changed effective value, an unknown key and a short list each fail. */
+    /* A changed effective value (the sequence number among them), an unknown
+     * key and a short list each fail. */
     static const char good[] =
         "{\"sampleCount\":1,\"bmdt\":7,\"sampleDescriptionIndex\":1,\"durations\":[5],"
         "\"sizes\":[3],\"flags\":[0],\"ctos\":[-2],\"mdatLength\":3,"
@@ -790,6 +862,9 @@ static void controls(void)
         "{\"sampleCount\":1,\"bmdt\":7,\"sampleDescriptionIndex\":1,\"durations\":[5],"
         "\"sizes\":[3],\"flags\":[0],\"ctos\":[-2],\"mdatLength\":3,\"perSampleIVSize\":8,"
         "\"mdatSha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}",
+        "{\"sampleCount\":1,\"bmdt\":7,\"sampleDescriptionIndex\":1,\"durations\":[5],"
+        "\"sizes\":[3],\"flags\":[0],\"ctos\":[-2],\"mdatLength\":3,\"sequenceNumber\":1,"
+        "\"mdatSha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}",
     };
     case_name = "controls";
     object_name = NULL;
@@ -811,16 +886,32 @@ static void controls(void)
         lm_failures = failures;
         CHECK(caught);
     }
+
+    /* The sequence number a chunk carries is read from its key, to 2^32-1. */
+    static const char good_seq[] =
+        "{\"sampleCount\":1,\"bmdt\":7,\"sampleDescriptionIndex\":1,\"durations\":[5],"
+        "\"sizes\":[3],\"flags\":[0],\"ctos\":[-2],\"mdatLength\":3,\"sequenceNumber\":4294967295,"
+        "\"mdatSha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}";
+    c.sequence_number = UINT32_MAX;
+    before = lm_failures;
+    blob_t bs = { (uint8_t *)(uintptr_t)good_seq, sizeof(good_seq) - 1 };
+    v = parse_json(&bs, "control");
+    if (v) check_effective(v, &c);
+    free(v);
+    CHECK(lm_failures == before);
 }
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s <vectors_dir>\n", argv[0]);
+    const vector_set_t *set = NULL;
+    for (size_t i = 0; argc == 3 && i < sizeof(sets) / sizeof(sets[0]); i++)
+        if (strcmp(argv[2], moq_locmaf_version_name(sets[i].version)) == 0) set = &sets[i];
+    if (!set) {
+        fprintf(stderr, "usage: %s <vectors_dir> <version: 0.3 | 0.4>\n", argv[0]);
         return 2;
     }
     vectors_dir = argv[1];
     controls();
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) run_case(&cases[i]);
-    return lm_finish("locmaf_vectors");
+    for (size_t i = 0; i < set->case_count; i++) run_case(set, &set->cases[i]);
+    return lm_finish(set->row);
 }

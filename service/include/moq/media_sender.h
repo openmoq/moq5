@@ -701,6 +701,22 @@ typedef struct moq_media_track_cfg {
     _Alignas(uint64_t)
 #endif
     const moq_loc_ext_t *track_loc_ext;
+
+    /* The LOCMAF packaging version of a LOCMAF track, a moq_locmaf_version_t
+     * value from <moq/locmaf.h>. 0 means MOQ_LOCMAF_VERSION_0_3, and so does
+     * a cfg whose struct_size stops before this field (it is read only when
+     * struct_size covers it). 0.4 needs a sender whose catalog_revision is
+     * REVISION_02 (a 0.4 track signals its version in packagingMetadata, an
+     * MSF-02 field): MOQ_ERR_INVAL otherwise. A version this build does not
+     * implement: MOQ_ERR_UNSUPPORTED. Nonzero on any other packaging:
+     * MOQ_ERR_INVAL. Aligned past track_loc_ext on every target, so a
+     * struct_size that ends at track_loc_ext never covers it. */
+#ifdef __cplusplus
+    alignas(uint64_t)
+#else
+    _Alignas(uint64_t)
+#endif
+    uint32_t locmaf_version;
 } moq_media_track_cfg_t;
 
 #define MOQ_MEDIA_TRACK_CFG_V0_SIZE \
@@ -781,19 +797,22 @@ MOQ_API void moq_media_track_cfg_init_sized(moq_media_track_cfg_t *cfg,
  * returns MOQ_ERR_INVAL with *out == NULL, without registering a track or
  * changing the sender.
  *
- * LOCMAF tracks (draft-einarsson-moq-locmaf-01). The application writes CMAF
- * chunks, and the service sends each as a LOCMAF Object: a full header at
- * the start of every Group, then deltas against the previous Object, on one
- * subgroup per Group and never as a datagram (section 3). The catalog entry
- * is packaging "locmaf" with the locmafVersion this build encodes
- * (MOQ_MSF_LOCMAF_VERSION), a MOQ_MSF_EXT_LOCMAF record the service writes
- * itself, and init_data -- required, a CMAF Header with exactly one trak and
- * its trex -- as an "inline" initDataList entry, exactly as for CMAF;
- * contentProtectionRefIDs follow the CMAF rule. MOQ_ERR_INVAL for init_data
- * LOCMAF cannot use, or for an application-supplied MOQ_MSF_EXT_LOCMAF
- * record; MOQ_ERR_NOMEM when the track's encoder cannot be allocated
- * (nothing is registered). A build without moq::locmaf returns
- * MOQ_ERR_UNSUPPORTED. Either catalog revision carries the track.
+ * LOCMAF tracks (draft-einarsson-moq-locmaf-01 and -02). The application
+ * writes CMAF chunks, and the service sends each as a LOCMAF Object of the
+ * track's packaging version (cfg.locmaf_version): a full header at the start
+ * of every Group, then deltas against the previous Object, on one subgroup
+ * per Group and never as a datagram (section 3). The catalog entry is
+ * packaging "locmaf" and init_data -- required, a CMAF Header with exactly
+ * one trak and its trex -- as an "inline" initDataList entry referenced by
+ * initRef, exactly as for CMAF; contentProtectionRefIDs follow the CMAF
+ * rule. The service writes the version itself: for 0.3, locmafVersion "0.3"
+ * in a MOQ_MSF_EXT_LOCMAF record, in either catalog revision; for 0.4,
+ * packagingMetadata "version=0.4" in the track's supplement (MSF-02 only).
+ * MOQ_ERR_INVAL for init_data LOCMAF cannot use, an application-supplied
+ * MOQ_MSF_EXT_LOCMAF record, or an application-supplied packagingMetadata
+ * on a LOCMAF track; MOQ_ERR_NOMEM when the track's encoder cannot be
+ * allocated (nothing is registered). A build without moq::locmaf returns
+ * MOQ_ERR_UNSUPPORTED.
  */
 MOQ_API moq_result_t moq_media_sender_add_track(
     moq_media_sender_t *s, const moq_media_track_cfg_t *cfg,

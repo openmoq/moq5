@@ -520,6 +520,18 @@ int main()
         ci.struct_size = MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV;
         auto covered = moq::cmaf::detail::init_info_from(ci);
         MOQ_CHECK(covered.trak_count && covered.trex && covered.pattern && covered.constant_iv);
+        // The edit-list block is its own extent: absent below it, reported
+        // (zero here: this header has neither box) once covered.
+        MOQ_CHECK(!covered.handler_type && !covered.has_edit_list);
+        ci.handler_type = 0x76696465u;   // 'vide'
+        ci.has_edit_list = true;
+        ci.struct_size = MOQ_CMAF_INIT_INFO_SIZE_THROUGH_EDIT_LIST;
+        auto facts = moq::cmaf::detail::init_info_from(ci);
+        MOQ_CHECK(facts.handler_type == std::optional<uint32_t>(0x76696465u));
+        MOQ_CHECK(facts.has_edit_list == std::optional<bool>(true));
+        auto parsed = moq::cmaf::parse_init(moq::bytes_view(buf, len));
+        MOQ_CHECK(parsed && parsed->handler_type == std::optional<uint32_t>(0u) &&
+                  parsed->has_edit_list == std::optional<bool>(false));
     }
 
     std::printf("%s: %d failures\n", failures ? "FAIL" : "PASS", failures);

@@ -3125,6 +3125,28 @@ internal object EndpointChildMain {
         // refusal is the registry's, not a malformed carrier's INVAL.
         val locmaf = videoScalars().also { it[SendTrackScalars.PACKAGING] = 4L }
         untouched("add: a LOCMAF track reaches the registry", EndpointAbi.REG_OWNER, tOut) { NativeBridge.nativeSenderAddTrack(other, tx, videoBytes("l"), locmaf, tOut) }
+        // Its packaging version is a uint32_t: 0.4 passes the row's checks,
+        // a value past 32 bits or below zero is a malformed carrier.
+        val v04 = locmaf.copyOf().also { it[SendTrackScalars.LOCMAF_VERSION] = 4L }
+        untouched("add: a 0.4 LOCMAF track reaches the registry", EndpointAbi.REG_OWNER, tOut) { NativeBridge.nativeSenderAddTrack(other, tx, videoBytes("l"), v04, tOut) }
+        for (bad in listOf(0x1_0000_0000L, -1L)) {
+            val wide = locmaf.copyOf().also { it[SendTrackScalars.LOCMAF_VERSION] = bad }
+            untouched("add: locmaf_version $bad", EndpointAbi.INVAL, tOut) { NativeBridge.nativeSenderAddTrack(root, tx, videoBytes("l"), wide, tOut) }
+        }
+        // Within 32 bits the row does not judge the version: it reaches the C
+        // call as given, and the refusal is the C's. A version on a track
+        // that is not LOCMAF is the C's INVAL; a version no build implements
+        // is its UNSUPPORTED (as is a LOCMAF track in a build without LOCMAF).
+        fun reachesTheC(what: String, scalars: LongArray, version: Long, expect: Int) {
+            scalars[SendTrackScalars.LOCMAF_VERSION] = version
+            val calls = TrustRouteProbe.nativeAddTrackCalls()
+            untouched("add: $what", expect, tOut) { NativeBridge.nativeSenderAddTrack(root, tx, videoBytes("l"), scalars, tOut) }
+            check(TrustRouteProbe.nativeAddTrackCalls() == calls + 1, "add: $what reaches the C call once")
+            val seen = TrustRouteProbe.nativeAddTrackLastLocmafVersion()
+            check(seen == version, "add: $what carries its version to the C; it read $seen")
+        }
+        reachesTheC("a RAW track with version 0.4", videoScalars(), 4L, EndpointAbi.INVAL)
+        reachesTheC("a LOCMAF track with version 0xffffffff", locmaf.copyOf(), 0xFFFF_FFFFL, EndpointAbi.ERR_UNSUPPORTED)
         val v = addTrack(root, tx, "v")
         val probe = LongArray(SenderProbeScalars.COUNT - 1) { EndpointAbi.SENTINEL }
         untouched("probe: short block", EndpointAbi.INVAL, probe) { NativeBridge.nativeSenderProbe(root, tx, probe) }

@@ -383,6 +383,7 @@ int main()
     //    canonical CMAF chunk, and that chunk encoded back. ---------------
     {
         moq::locmaf::track t;
+        t.packaging_version = moq::locmaf::version_0_3;
         t.track_id = 1;
         t.trex_default_sample_description_index = 1;
         t.trex_default_sample_duration = 1024;

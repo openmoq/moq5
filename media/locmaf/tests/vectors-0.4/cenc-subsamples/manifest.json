@@ -1,0 +1,20 @@
+{
+  "name": "cenc-subsamples",
+  "description": "cenc-protected chunks: per-sample IVs (ID 9 overwrite) and subsample maps (IDs 11/13/15)",
+  "locmafVersion": "0.4",
+  "draftCommit": "2485d93",
+  "groups": 1,
+  "objects": 3,
+  "files": {
+    "canonical/g000_o000.cmfc": "bd83b0dc904eb47284f990418053235e3fe5be2f23c2b39b98275fd65ef7beca",
+    "canonical/g000_o001.cmfc": "e13fced5f2196ef149fb8173418a25c4cb29d04249be1b302922372022e6e4bd",
+    "canonical/g000_o002.cmfc": "0db54e887ba6a6fe113e48dd86f967c6ebc6cd6f118bac41e76563e2984d3f56",
+    "effective/g000_o000.json": "f6925ff103a5017b15feabbfec4a7436fc93496cfdafed60ca032643d9358b1b",
+    "effective/g000_o001.json": "894bea74b46c7deb2d917f246d375c88f784806218e37f6398b28daebac21288",
+    "effective/g000_o002.json": "3655a2b5d7b57810e999dcce8a3f9aae36cf03663bcc7e02011d5d9dc3fec1d2",
+    "init.mp4": "38dd59f69a955329981dd697c347f9a7e60d71b662cdf2ff86f808e0a16772e5",
+    "objects/g000_o000.locmafobj": "0927660baa5b70382bb7d5a26898be2bcaa99618dc54354ba0604851400e7767",
+    "objects/g000_o001.locmafobj": "864a6dba7eb48fe026355acf73d77e1e14c79bd6007df8ed249931e03c704fb7",
+    "objects/g000_o002.locmafobj": "2edcb6d67c4df5ff2e5caa3123a6e6d4214320045b3fa64c02b396e125c92ac7"
+  }
+}

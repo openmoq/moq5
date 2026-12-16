@@ -1,9 +1,11 @@
 /*
  * MSF catalog support for the "locmaf" packaging
- * (draft-einarsson-moq-locmaf-01 section 5): the locmafVersion record in
- * both catalog revisions, parse leniency, the subscriber's version check,
- * strict encode (independent and delta tracks), the receive-path re-encode
- * of an applied delta, clone and update merges, and allocation failure.
+ * (draft-einarsson-moq-locmaf-01 and -02 section 5): the locmafVersion
+ * record in both catalog revisions, the packagingMetadata "version" key
+ * (0.4), parse leniency, the version resolver and the subscriber's check,
+ * strict encode (independent and delta tracks, one carrier each), the
+ * receive-path re-encode of an applied delta, clone and update merges, and
+ * allocation failure.
  */
 
 #include <moq/msf.h>
@@ -198,18 +200,32 @@ static void test_record_init_sized(void)
     moq_msf_locmaf_init_sized(&u.rec, sizeof(u.raw));
     CHECK(u.rec.struct_size == sizeof(moq_msf_locmaf_t));
     CHECK(!u.rec.has_version && u.rec.malformed == 0 && u.rec.version.len == 0);
+    CHECK(!u.rec.has_packaging_metadata && u.rec.packaging_metadata.len == 0 &&
+          u.rec._reserved_malformed == 0);
     for (size_t i = sizeof(moq_msf_locmaf_t); i < sizeof(u.raw); i++)
         CHECK(u.raw[i] == 0xAB);
     memset(u.raw, 0xAB, sizeof(u.raw));
     moq_msf_locmaf_init_sized(&u.rec, MOQ_MSF_LOCMAF_V0_SIZE - 1);
     CHECK(u.rec.struct_size == MOQ_MSF_LOCMAF_V0_SIZE - 1);
+    /* A caller built against the first extent gets it stamped; the block
+     * past it is left alone. */
+    memset(u.raw, 0xAB, sizeof(u.raw));
+    moq_msf_locmaf_init_sized(&u.rec, MOQ_MSF_LOCMAF_V0_SIZE);
+    CHECK(u.rec.struct_size == MOQ_MSF_LOCMAF_V0_SIZE);
+    for (size_t i = MOQ_MSF_LOCMAF_V0_SIZE; i < sizeof(u.raw); i++)
+        CHECK(u.raw[i] == 0xAB);
     CHECK(MOQ_MSF_LOCMAF_V0_SIZE ==
           offsetof(moq_msf_locmaf_t, malformed) + sizeof(uint32_t));
+    CHECK(MOQ_MSF_LOCMAF_SIZE_THROUGH_PACKAGING_METADATA == sizeof(moq_msf_locmaf_t));
     CHECK(MOQ_MSF_EXT_LOCMAF == 3u);
-    CHECK(strcmp(MOQ_MSF_LOCMAF_VERSION, "0.3") == 0);
+    CHECK(strcmp(MOQ_MSF_LOCMAF_VERSION_0_3, "0.3") == 0);
+    CHECK(strcmp(MOQ_MSF_LOCMAF_VERSION_0_4, "0.4") == 0);
 #ifdef MOQ_TEST_HAVE_LOCMAF
-    /* The catalog's version is the one the codec implements. */
-    CHECK(strcmp(MOQ_MSF_LOCMAF_VERSION, MOQ_LOCMAF_VERSION) == 0);
+    /* The catalog spells each version as the codec names it. */
+    CHECK(strcmp(MOQ_MSF_LOCMAF_VERSION_0_3,
+                 moq_locmaf_version_name(MOQ_LOCMAF_VERSION_0_3)) == 0);
+    CHECK(strcmp(MOQ_MSF_LOCMAF_VERSION_0_4,
+                 moq_locmaf_version_name(MOQ_LOCMAF_VERSION_0_4)) == 0);
 #endif
     check_balance("record_init_sized");
 }
@@ -310,7 +326,8 @@ static void test_check_and_leniency(void)
         LM_TRACK("number", ",\"locmafVersion\":3") ","
         LM_TRACK("null", ",\"locmafVersion\":null") ","
         LM_TRACK("empty", ",\"locmafVersion\":\"\"") ","
-        LM_TRACK("future", ",\"locmafVersion\":\"0.4\"") ","
+        LM_TRACK("future", ",\"locmafVersion\":\"0.5\"") ","
+        LM_TRACK("four", ",\"locmafVersion\":\"0.4\"") ","
         LM_TRACK("missing", "") ","
         "{\"name\":\"stray\",\"packaging\":\"cmaf\",\"isLive\":true,"
         "\"role\":\"video\",\"codec\":\"avc1.64001f\",\"locmafVersion\":\"0.3\"}]}";
@@ -332,6 +349,9 @@ static void test_check_and_leniency(void)
               MOQ_MSF_LOCMAF_ERR_VERSION_MALFORMED && rc == MOQ_ERR_PROTO);
     CHECK(check_reason(find_track(&cat, "future"), &rc) ==
               MOQ_MSF_LOCMAF_ERR_VERSION_UNSUPPORTED && rc == MOQ_ERR_UNSUPPORTED);
+    /* A receiver accepts both versions this build implements from either
+     * carrier; only authoring ties 0.4 to the "version" key. */
+    CHECK(check_reason(find_track(&cat, "four"), &rc) == MOQ_MSF_LOCMAF_OK && rc == MOQ_OK);
     const moq_msf_track_t *miss = find_track(&cat, "missing");
     CHECK(moq_msf_track_locmaf(miss) == NULL);
     CHECK(check_reason(miss, &rc) == MOQ_MSF_LOCMAF_ERR_VERSION_MISSING &&
@@ -398,7 +418,7 @@ static void authored_init(authored_t *a, moq_msf_revision_t rev,
     a->track.bitrate = 1000000;
     moq_msf_locmaf_init(&a->rec);
     a->rec.has_version = true;
-    a->rec.version = lit(MOQ_MSF_LOCMAF_VERSION);
+    a->rec.version = lit(MOQ_MSF_LOCMAF_VERSION_0_3);
     a->ext.kind = MOQ_MSF_EXT_LOCMAF;
     a->ext.u.locmaf = &a->rec;
     if (with_record) {
@@ -458,11 +478,338 @@ static void test_strict_encode(void)
         CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
         /* A version this build does not implement is still authorable. */
         authored_init(&a, revs[r], "locmaf", true);
-        a.rec.version = lit("0.4");
-        CHECK_RC(encode_rc(&a.cat, "\"locmafVersion\":\"0.4\"", &found), MOQ_OK);
+        a.rec.version = lit("0.9");
+        CHECK_RC(encode_rc(&a.cat, "\"locmafVersion\":\"0.9\"", &found), MOQ_OK);
+        CHECK(found);
+        /* 0.4 is signalled by the "version" key, never by locmafVersion. */
+        authored_init(&a, revs[r], "locmaf", true);
+        a.rec.version = lit(MOQ_MSF_LOCMAF_VERSION_0_4);
+        CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+        /* A record's packaging_metadata is never authored ... */
+        authored_init(&a, revs[r], "locmaf", true);
+        a.rec.has_packaging_metadata = true;
+        a.rec.packaging_metadata = lit("version=0.4");
+        CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+        /* ... nor read past a record built against the first extent. */
+        a.rec.struct_size = MOQ_MSF_LOCMAF_V0_SIZE;
+        CHECK_RC(encode_rc(&a.cat, "\"locmafVersion\":\"0.3\"", &found), MOQ_OK);
         CHECK(found);
     }
     check_balance("strict_encode");
+}
+
+/* -- Packaging version 0.4: the "version" key ------------------------------ */
+
+static void expect_version(const moq_msf_catalog_t *cat, const char *name,
+                           const char *want, moq_msf_locmaf_error_t why,
+                           moq_result_t rc_want)
+{
+    const moq_msf_track_t *t = find_track(cat, name);
+    CHECK(t != NULL);
+    if (!t) return;
+    moq_bytes_t v = { NULL, 0 };
+    bool got = moq_msf_track_locmaf_version(t, &v);
+    moq_result_t rc;
+    moq_msf_locmaf_error_t r = check_reason(t, &rc);
+    bool ok = want ? got && bv_eq(v, want) : !got;
+    if (!ok || r != why || rc != rc_want)
+        fprintf(stderr, "  version row: %s\n", name);
+    CHECK(ok);
+    CHECK(r == why && rc == rc_want);
+}
+
+/* draft-einarsson-moq-locmaf-02 section 5: the "version" key of the
+ * track's packagingMetadata, read from the supplement in MSF-02, decides
+ * over locmafVersion. */
+static void test_version_key(void)
+{
+    static const char json[] =
+        "{\"version\":\"draft-02\"," INIT_LIST ",\"tracks\":["
+        LM_TRACK("key04", ",\"packagingMetadata\":\"version=0.4\"") ","
+        LM_TRACK("key03", ",\"packagingMetadata\":\"version=0.3\"") ","
+        LM_TRACK("both", ",\"packagingMetadata\":\"version=0.4\","
+                 "\"locmafVersion\":\"0.3\"") ","
+        LM_TRACK("key05", ",\"packagingMetadata\":\"version=0.5\"") ","
+        LM_TRACK("keyempty", ",\"packagingMetadata\":\"version=\"") ","
+        LM_TRACK("keyempty03", ",\"packagingMetadata\":\"version=\","
+                 "\"locmafVersion\":\"0.3\"") ","
+        LM_TRACK("other", ",\"packagingMetadata\":\"foo=bar\"") ","
+        LM_TRACK("other03", ",\"packagingMetadata\":\"foo=bar\","
+                 "\"locmafVersion\":\"0.3\"") ","
+        LM_TRACK("twice", ",\"packagingMetadata\":\"version=0.4;version=0.3\"") ","
+        LM_TRACK("later", ",\"packagingMetadata\":\"foo=bar;version=0.4\"") ","
+        LM_TRACK("case", ",\"packagingMetadata\":\"Version=0.4\"") ","
+        LM_TRACK("number", ",\"packagingMetadata\":4") ","
+        "{\"name\":\"plain\",\"packaging\":\"cmaf\",\"isLive\":true,"
+        "\"packagingMetadata\":\"version=0.4\"}]}";
+    moq_msf_catalog_t cat;
+    CHECK_RC(parse(json, &cat), MOQ_OK);
+    const moq_result_t P = MOQ_ERR_PROTO;
+    expect_version(&cat, "key04", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&cat, "key03", "0.3", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&cat, "both", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&cat, "key05", "0.5", MOQ_MSF_LOCMAF_ERR_VERSION_UNSUPPORTED,
+                   MOQ_ERR_UNSUPPORTED);
+    expect_version(&cat, "keyempty", NULL, MOQ_MSF_LOCMAF_ERR_VERSION_MALFORMED, P);
+    expect_version(&cat, "keyempty03", NULL, MOQ_MSF_LOCMAF_ERR_VERSION_MALFORMED, P);
+    expect_version(&cat, "other", NULL, MOQ_MSF_LOCMAF_ERR_VERSION_MISSING, P);
+    expect_version(&cat, "other03", "0.3", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    /* MSF-02 5.2.5: the first occurrence of a key; keys match exactly. */
+    expect_version(&cat, "twice", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&cat, "later", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&cat, "case", NULL, MOQ_MSF_LOCMAF_ERR_VERSION_MISSING, P);
+    /* A packagingMetadata that is not a String is absent. */
+    expect_version(&cat, "number", NULL, MOQ_MSF_LOCMAF_ERR_VERSION_MISSING, P);
+    expect_version(&cat, "plain", NULL, MOQ_MSF_LOCMAF_ERR_NOT_LOCMAF, MOQ_ERR_INVAL);
+    /* In MSF-02 the supplement holds the key: a 0.4 track has no record. */
+    const moq_msf_track_t *k4 = find_track(&cat, "key04");
+    CHECK(k4 && moq_msf_track_locmaf(k4) == NULL);
+    const moq_msf_track_supplement_t *s4 = k4 ? moq_msf_track_supplement(k4) : NULL;
+    CHECK(s4 && s4->has_packaging_metadata &&
+          bv_eq(s4->packaging_metadata, "version=0.4"));
+    moq_bytes_t v;
+    CHECK(!moq_msf_track_locmaf_version(NULL, &v));
+    CHECK(!moq_msf_track_locmaf_version(k4, NULL));
+    /* The receive path (an applied delta's re-encode) keeps every carrier
+     * as it was. */
+    moq_msf_catalog_t eff;
+    CHECK_RC(apply_json(&cat,
+        "{\"generatedAt\":9,\"deltaUpdate\":[{\"op\":\"update\",\"tracks\":["
+        "{\"parentName\":\"key04\",\"bitrate\":5}]}]}", &eff), MOQ_OK);
+    expect_version(&eff, "key04", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&eff, "both", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&eff, "other03", "0.3", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&eff, "key05", "0.5", MOQ_MSF_LOCMAF_ERR_VERSION_UNSUPPORTED,
+                   MOQ_ERR_UNSUPPORTED);
+    moq_msf_catalog_cleanup(&g_alloc, &eff);
+    moq_msf_catalog_cleanup(&g_alloc, &cat);
+    check_balance("version_key");
+}
+
+/* An MSF-01 catalog has no packagingMetadata, so a "locmaf" track keeps its
+ * "version" key in the LOCMAF record; other packagings still ignore it. */
+static void test_version_key_msf01(void)
+{
+    static const char json[] =
+        "{\"version\":\"draft-01\"," INIT_LIST ",\"tracks\":["
+        LM_TRACK("key04", ",\"packagingMetadata\":\"version=0.4\"") ","
+        LM_TRACK("old", ",\"locmafVersion\":\"0.3\"") ","
+        "{\"name\":\"plain\",\"packaging\":\"cmaf\",\"isLive\":true,"
+        "\"role\":\"video\",\"codec\":\"avc1.64001f\",\"bitrate\":1000000,"
+        "\"packagingMetadata\":\"version=0.4\"}]}";
+    moq_msf_catalog_t cat;
+    CHECK_RC(parse(json, &cat), MOQ_OK);
+    CHECK(cat.revision == MOQ_MSF_REVISION_01);
+    expect_version(&cat, "key04", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&cat, "old", "0.3", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    const moq_msf_track_t *k4 = find_track(&cat, "key04");
+    const moq_msf_locmaf_t *m = k4 ? moq_msf_track_locmaf(k4) : NULL;
+    CHECK(m && !m->has_version && m->has_packaging_metadata &&
+          bv_eq(m->packaging_metadata, "version=0.4"));
+    CHECK(k4 && moq_msf_track_supplement(k4) == NULL);
+    const moq_msf_track_t *plain = find_track(&cat, "plain");
+    CHECK(plain && moq_msf_track_locmaf(plain) == NULL &&
+          moq_msf_track_supplement(plain) == NULL);
+    /* Authoring never writes the key in MSF-01. */
+    CHECK_RC(encode_rc(&cat, NULL, NULL), MOQ_ERR_INVAL);
+
+    /* The receive path keeps it: the parent's, a clone override's, and an
+     * added track's. */
+    moq_msf_catalog_t eff;
+    CHECK_RC(apply_json(&cat,
+        "{\"deltaUpdate\":[{\"op\":\"clone\",\"tracks\":["
+        "{\"parentName\":\"key04\",\"name\":\"kept\"},"
+        "{\"parentName\":\"key04\",\"name\":\"over\","
+        "\"packagingMetadata\":\"version=0.3\"},"
+        "{\"parentName\":\"old\",\"name\":\"up\","
+        "\"packagingMetadata\":\"version=0.4\"}]},"
+        "{\"op\":\"add\",\"tracks\":["
+        LM_TRACK("added", ",\"packagingMetadata\":\"version=0.4\"") "]}]}",
+        &eff), MOQ_OK);
+    CHECK(eff.revision == MOQ_MSF_REVISION_01);
+    expect_version(&eff, "key04", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&eff, "kept", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&eff, "over", "0.3", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&eff, "up", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&eff, "added", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    const moq_msf_track_t *ep = find_track(&eff, "plain");
+    CHECK(ep && moq_msf_track_locmaf(ep) == NULL);
+    moq_msf_catalog_cleanup(&g_alloc, &eff);
+
+    /* A delta parsed into the MSF-01 extent: the clone override is the
+     * op track's LOCMAF record, and it replaces the parent's key. */
+    moq_msf_catalog_t d01;
+    CHECK_RC(moq_msf_catalog_parse_sized(&g_alloc, lit(
+        "{\"deltaUpdate\":[{\"op\":\"clone\",\"tracks\":["
+        "{\"parentName\":\"key04\",\"name\":\"over\","
+        "\"packagingMetadata\":\"version=0.3\"}]}]}"), &d01,
+        MOQ_MSF_CATALOG_SIZE_THROUGH_VERSION_FORM), MOQ_OK);
+    const moq_msf_locmaf_t *om = d01.delta_update_count == 1 &&
+        d01.delta_update[0].track_count == 1
+        ? moq_msf_track_locmaf(&d01.delta_update[0].tracks[0]) : NULL;
+    CHECK(om && om->has_packaging_metadata && !om->has_version);
+    CHECK_RC(moq_msf_catalog_apply_delta_sized(&g_alloc, &cat, &d01, NULL, &eff,
+                                               sizeof(eff)), MOQ_OK);
+    expect_version(&eff, "over", "0.3", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    expect_version(&eff, "key04", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    moq_msf_catalog_cleanup(&g_alloc, &eff);
+    moq_msf_catalog_cleanup(&g_alloc, &d01);
+    moq_msf_catalog_cleanup(&g_alloc, &cat);
+
+    /* A caller-built MSF-01 base: the record's packagingMetadata is judged
+     * as storage, and the receive path carries it. */
+    authored_t a;
+    authored_init(&a, MOQ_MSF_REVISION_01, "locmaf", true);
+    a.rec.has_packaging_metadata = true;
+    a.rec.packaging_metadata = (moq_bytes_t){ NULL, 3 };
+    static const char clone_v2[] =
+        "{\"deltaUpdate\":[{\"op\":\"clone\",\"tracks\":["
+        "{\"parentName\":\"video\",\"name\":\"v2\"}]}]}";
+    CHECK_RC(apply_json(&a.cat, clone_v2, &eff), MOQ_ERR_INVAL);
+    moq_msf_catalog_cleanup(&g_alloc, &eff);
+    a.rec.packaging_metadata = lit("version=0.4");
+    CHECK_RC(apply_json(&a.cat, clone_v2, &eff), MOQ_OK);
+    expect_version(&eff, "v2", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    moq_msf_catalog_cleanup(&g_alloc, &eff);
+
+    /* A parse into the MSF-01 extent has no supplement either. */
+    static const char json02[] =
+        "{\"version\":\"draft-01\"," INIT_LIST ",\"tracks\":["
+        LM_TRACK("key04", ",\"packagingMetadata\":\"version=0.4\"") "]}";
+    moq_msf_catalog_t legacy;
+    CHECK_RC(moq_msf_catalog_parse_sized(&g_alloc, lit(json02), &legacy,
+                                         MOQ_MSF_CATALOG_SIZE_THROUGH_VERSION_FORM),
+             MOQ_OK);
+    expect_version(&legacy, "key04", "0.4", MOQ_MSF_LOCMAF_OK, MOQ_OK);
+    moq_msf_catalog_cleanup(&g_alloc, &legacy);
+    check_balance("version_key_msf01");
+}
+
+typedef struct {
+    moq_msf_catalog_t          cat;
+    moq_msf_track_t            track;
+    moq_msf_track_ext_t        ext[2];
+    moq_msf_track_supplement_t sup;
+    moq_msf_locmaf_t           rec;
+    moq_msf_delta_op_t         op;
+    moq_msf_catalog_t          delta;
+} authored04_t;
+
+/* An authored "locmaf" track with initRef, packagingMetadata pm in its
+ * supplement (NULL: none), and optionally a locmafVersion "0.3" record; and
+ * a delta that carries the same track in one op. */
+static void authored04_init(authored04_t *a, moq_msf_revision_t rev,
+                            const char *pm, bool with_record)
+{
+    authored_t base;
+    authored_init(&base, rev, "locmaf", false);
+    memset(a, 0, sizeof(*a));
+    a->cat = base.cat;
+    a->track = base.track;
+    a->track.has_init_ref = true;
+    a->track.init_ref = lit("v");
+    moq_msf_track_supplement_init(&a->sup);
+    moq_msf_locmaf_init(&a->rec);
+    a->rec.has_version = true;
+    a->rec.version = lit(MOQ_MSF_LOCMAF_VERSION_0_3);
+    size_t n = 0;
+    if (pm) {
+        a->sup.has_packaging_metadata = true;
+        a->sup.packaging_metadata = lit(pm);
+        a->ext[n].kind = MOQ_MSF_EXT_SUPPLEMENT;
+        a->ext[n++].u.supplement = &a->sup;
+    }
+    if (with_record) {
+        a->ext[n].kind = MOQ_MSF_EXT_LOCMAF;
+        a->ext[n++].u.locmaf = &a->rec;
+    }
+    a->track.extensions = n ? a->ext : NULL;
+    a->track.extension_count = n;
+    a->cat.tracks = &a->track;
+    a->cat.track_count = 1;
+    a->op.op = MOQ_MSF_DELTA_OP_ADD;
+    a->op.tracks = &a->track;
+    a->op.track_count = 1;
+    a->delta = a->cat;
+    a->delta.tracks = NULL;
+    a->delta.track_count = 0;
+    a->delta.delta_update = &a->op;
+    a->delta.delta_update_count = 1;
+    a->delta.has_generated_at = true;
+    a->delta.generated_at = 9;
+}
+
+/* Strict authoring (section 5): a 0.3 track says so in locmafVersion, a 0.4
+ * track in its packagingMetadata's "version" key, with initRef, and never
+ * both. */
+static void test_author_v04(void)
+{
+    authored04_t a;
+    bool found = false;
+    authored04_init(&a, MOQ_MSF_REVISION_02, "version=0.4", false);
+    CHECK_RC(encode_rc(&a.cat, "\"packagingMetadata\":\"version=0.4\"", &found), MOQ_OK);
+    CHECK(found);
+    CHECK_RC(encode_rc(&a.cat, "locmafVersion", &found), MOQ_OK);
+    CHECK(!found);
+    a.sup.packaging_metadata = lit("foo=bar;version=0.4");
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_OK);
+    a.sup.packaging_metadata = lit("version=0.9");      /* not implemented here */
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_OK);
+    /* initRef on every role */
+    a.sup.packaging_metadata = lit("version=0.4");
+    a.track.has_init_ref = false;
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+    /* The two mismatches: "version=0.3" and locmafVersion "0.4". */
+    authored04_init(&a, MOQ_MSF_REVISION_02, "version=0.3", false);
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+    authored04_init(&a, MOQ_MSF_REVISION_02, NULL, true);
+    CHECK_RC(encode_rc(&a.cat, "\"locmafVersion\":\"0.3\"", &found), MOQ_OK);
+    CHECK(found);
+    a.rec.version = lit(MOQ_MSF_LOCMAF_VERSION_0_4);
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+    /* An empty value. */
+    authored04_init(&a, MOQ_MSF_REVISION_02, "version=", false);
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+    /* Both carriers. */
+    authored04_init(&a, MOQ_MSF_REVISION_02, "version=0.4", true);
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+    /* Other packagingMetadata keys beside a 0.3 record are one carrier. */
+    authored04_init(&a, MOQ_MSF_REVISION_02, "foo=bar", true);
+    CHECK_RC(encode_rc(&a.cat, "\"locmafVersion\":\"0.3\"", &found), MOQ_OK);
+    CHECK(found);
+    /* Neither. */
+    authored04_init(&a, MOQ_MSF_REVISION_02, "foo=bar", false);
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+    /* The key needs MSF-02. */
+    authored04_init(&a, MOQ_MSF_REVISION_01, "version=0.4", false);
+    CHECK_RC(encode_rc(&a.cat, NULL, NULL), MOQ_ERR_INVAL);
+
+    /* An added track follows the same rules. */
+    authored04_init(&a, MOQ_MSF_REVISION_02, "version=0.4", false);
+    a.track.has_packaging = true;
+    a.track.has_is_live = true;
+    CHECK_RC(encode_rc(&a.delta, "\"packagingMetadata\":\"version=0.4\"", &found), MOQ_OK);
+    CHECK(found);
+    a.sup.packaging_metadata = lit("version=0.3");
+    CHECK_RC(encode_rc(&a.delta, NULL, NULL), MOQ_ERR_INVAL);
+    a.sup.packaging_metadata = lit("version=0.4");
+    a.track.has_init_ref = false;
+    CHECK_RC(encode_rc(&a.delta, NULL, NULL), MOQ_ERR_INVAL);
+    authored04_init(&a, MOQ_MSF_REVISION_02, "version=0.4", true);
+    a.track.has_packaging = true;
+    a.track.has_is_live = true;
+    CHECK_RC(encode_rc(&a.delta, NULL, NULL), MOQ_ERR_INVAL);
+    /* A clone's override record never says "0.4". */
+    authored04_init(&a, MOQ_MSF_REVISION_02, NULL, true);
+    a.op.op = MOQ_MSF_DELTA_OP_CLONE;
+    a.track.name = lit("video2");
+    a.track.has_parent_name = true;
+    a.track.parent_name = lit("video");
+    CHECK_RC(encode_rc(&a.delta, "\"locmafVersion\":\"0.3\"", &found), MOQ_OK);
+    CHECK(found);
+    a.rec.version = lit(MOQ_MSF_LOCMAF_VERSION_0_4);
+    CHECK_RC(encode_rc(&a.delta, NULL, NULL), MOQ_ERR_INVAL);
+    check_balance("author_v04");
 }
 
 /* Strict encode of delta tracks: add, clone and update. */
@@ -717,6 +1064,9 @@ int main(void)
     test_both_revisions();
     test_check_and_leniency();
     test_strict_encode();
+    test_version_key();
+    test_version_key_msf01();
+    test_author_v04();
     test_delta_authoring();
     test_apply();
     test_oom();

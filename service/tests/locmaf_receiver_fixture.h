@@ -4,7 +4,10 @@
  * one "locmaf" track whose CMAF Header has a trex, and its live stage is
  * started as the subscription's issue starts it. Objects are produced by a
  * real encoder from canonical source chunks, so a rebuilt Object must equal
- * its source byte for byte.
+ * its source byte for byte. lmx_version is the packaging version the
+ * catalog signals and the encoder writes (the source chunks carry an mfhd
+ * sequence number on 0.4); lmx_handler, when nonzero, puts an hdlr with that
+ * handler type in the CMAF Header.
  */
 #ifndef LOCMAF_RECEIVER_FIXTURE_H
 #define LOCMAF_RECEIVER_FIXTURE_H
@@ -60,6 +63,8 @@ typedef struct lmx {
 } lmx_t;
 
 static const char *lmx_row = "";
+static moq_locmaf_version_t lmx_version = MOQ_LOCMAF_VERSION_0_3;
+static uint32_t lmx_handler = 0;
 
 static void lmx_b64(const uint8_t *in, size_t n, char *out)
 {
@@ -83,7 +88,9 @@ static void lmx_b64(const uint8_t *in, size_t n, char *out)
 static inline size_t lmx_init(uint8_t *out)
 {
     static const uint32_t trex4[4] = { 1, 1024, 0, 0x02000000u };
-    return moq_test_build_cmaf_init_trex(out, 1, 48000, trex4, 1, true);
+    return lmx_handler
+        ? moq_test_build_cmaf_init_trex_hdlr(out, 1, 48000, trex4, 1, true, lmx_handler)
+        : moq_test_build_cmaf_init_trex(out, 1, 48000, trex4, 1, true);
 }
 
 /* A catalog of revision `version` ("draft-01" or "draft-02") with one
@@ -153,6 +160,10 @@ static inline bool lmx_open_full(lmx_t *f, moq_version_t v,
     if (!f->t->has_media_path || !f->t->desc.cmaf) return false;
     MOQ_TEST_CHECK(moq_locmaf_track_from_cmaf(f->t->desc.cmaf, &f->facts,
                                               sizeof(f->facts)) == MOQ_OK);
+    f->facts.packaging_version = lmx_version;
+    /* The receiver decodes the track at the version its catalog entry
+     * signals. */
+    MOQ_TEST_CHECK(lm_desc_version(&f->t->desc) == lmx_version);
     MOQ_TEST_CHECK(receiver_lm_start(f->r, f->t));
     receiver_lm_note_fill(f->t, fill);
     return lmx_enc_open(f);
@@ -218,6 +229,10 @@ static inline size_t lmx_source(const lmx_t *f, uint64_t g, uint64_t o, uint8_t 
     c.sample_count = 1;
     c.samples = &s;
     c.mdat_payload = (moq_bytes_t){ payload, size };
+    /* On 0.4 the source's sequence number survives, wrapping within the
+     * first groups. */
+    if (f->facts.packaging_version == MOQ_LOCMAF_VERSION_0_4)
+        c.sequence_number = 0xFFFFFFF0u + (uint32_t)(g * 8u + o);
     size_t len = 0;
     MOQ_TEST_CHECK(moq_locmaf_write_cmaf(&f->facts, &c, out, cap, &len) == MOQ_OK);
     return len;

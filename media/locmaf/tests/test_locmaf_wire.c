@@ -517,6 +517,62 @@ static void test_reason_names(void)
     CHECK_EQ(k, 29 + 11);
 }
 
+/* Section 8.4: a chunk with boxes between its moof and its mdat rides whole
+ * as rawBoxes. Each such box needs a validator, as before the moof; styp and
+ * prft stay at most one each across the chunk; nothing follows the mdat. */
+static void test_raw_boxes_between(void)
+{
+    static const uint8_t styp[16] = { 0, 0, 0, 16, 's', 't', 'y', 'p', 'c', 'm', 'f', 's',
+                                      0, 0, 0, 0 };
+    static const uint8_t free_box[8] = { 0, 0, 0, 8, 'f', 'r', 'e', 'e' };
+    static const uint8_t xxxx[8] = { 0, 0, 0, 8, 'x', 'x', 'x', 'x' };
+    static const uint8_t ftyp[16] = { 0, 0, 0, 16, 'f', 't', 'y', 'p', 'c', 'm', 'f', 'c',
+                                      0, 0, 0, 0 };
+    uint8_t chunk[512], b[600];
+    size_t n = base_chunk(chunk, sizeof(chunk), NULL, 0, NULL, 0);
+    size_t mdat = 0;
+    while (mdat + 8 <= n && memcmp(chunk + mdat + 4, "mdat", 4) != 0) {
+        uint32_t sz = ((uint32_t)chunk[mdat] << 24) | ((uint32_t)chunk[mdat + 1] << 16) |
+                      ((uint32_t)chunk[mdat + 2] << 8) | chunk[mdat + 3];
+        if (sz < 8) break;                      /* not a box size: no mdat */
+        mdat += sz;
+    }
+    CHECK(mdat + 8 <= n && memcmp(chunk + mdat + 4, "mdat", 4) == 0);
+    if (mdat + 8 > n || memcmp(chunk + mdat + 4, "mdat", 4) != 0) return;
+#define BETWEEN(pre, pre_len, mid, mid_len) do { \
+        k = 0; \
+        memcpy(b, (pre), (pre_len)); k += (pre_len); \
+        memcpy(b + k, chunk, mdat); k += mdat; \
+        memcpy(b + k, (mid), (mid_len)); k += (mid_len); \
+        memcpy(b + k, chunk + mdat, n - mdat); k += n - mdat; \
+    } while (0)
+    size_t k;
+    uint8_t two[16];
+    memcpy(two, free_box, 8);
+    memcpy(two + 8, free_box, 8);
+
+    /* raw_between_ok: styp moof free mdat, and two boxes between */
+    BETWEEN(styp, 16, free_box, 8);
+    expect_raw_ok(b, k);
+    BETWEEN(styp, 0, two, 16);
+    expect_raw_ok(b, k);
+    BETWEEN(styp, 0, styp, 16);                 /* the chunk's one styp */
+    expect_raw_ok(b, k);
+    /* raw_between_unvalidated: no validator, or not a genBox type */
+    BETWEEN(styp, 0, xxxx, 8);
+    expect_raw_refused(b, k, MOQ_ERR_UNSUPPORTED, MOQ_LOCMAF_REASON_RAW_BOXES_UNSUPPORTED);
+    BETWEEN(styp, 0, ftyp, 16);
+    expect_raw_refused(b, k, MOQ_ERR_UNSUPPORTED, MOQ_LOCMAF_REASON_RAW_BOXES_UNSUPPORTED);
+    /* raw_between_second_styp: a styp before the moof and another between */
+    BETWEEN(styp, 16, styp, 16);
+    expect_raw_refused(b, k, MOQ_ERR_PROTO, MOQ_LOCMAF_REASON_RAW_BOXES_MALFORMED);
+    /* raw_after_mdat: a box after the mdat is refused */
+    memcpy(b, chunk, n);
+    memcpy(b + n, free_box, 8);
+    expect_raw_refused(b, n + 8, MOQ_ERR_UNSUPPORTED, MOQ_LOCMAF_REASON_RAW_BOXES_UNSUPPORTED);
+#undef BETWEEN
+}
+
 int main(void)
 {
     test_fixture_shapes();
@@ -525,6 +581,7 @@ int main(void)
     test_uuid_and_buffer();
     test_vi64_non_minimal();
     test_raw_boxes();
+    test_raw_boxes_between();
     test_reason_names();
     return lm_finish("locmaf_wire");
 }

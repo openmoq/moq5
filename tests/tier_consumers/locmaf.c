@@ -36,6 +36,7 @@ int main(void)
           MOQ_ERR_PROTO);
 
     moq_locmaf_track_init(&track);
+    track.packaging_version = MOQ_LOCMAF_VERSION_0_3;
     track.track_id = 1;
     track.trex_default_sample_description_index = 1;
     moq_locmaf_decoder_cfg_init(&cfg);

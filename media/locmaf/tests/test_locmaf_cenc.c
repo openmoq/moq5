@@ -1,5 +1,5 @@
 /*
- * CENC in LOCMAF (sections 10.3, 13, 15.8, 18): the senc fields in the
+ * CENC in LOCMAF (sections 10.4, 13, 15.8, 18): the senc fields in the
  * decoder, the rebuilt senc, saiz and saio, the IV size override, and every
  * CENC refusal with its reason.
  */
@@ -196,7 +196,7 @@ static void test_refusals(void)
     moq_locmaf_track_t p0 = lm_track_p0();
     const moq_result_t P = MOQ_ERR_PROTO;
 
-    /* section 10.3: every CENC field on a clear track */
+    /* section 10.4: every CENC field on a clear track */
     expect_full(&ta, "09 00 0A 00 0E 01", 4, P, MOQ_LOCMAF_REASON_CLEAR_TRACK_CENC);
     expect_full(&ta, "0A 00 0B 01 00 0E 01", 4, P, MOQ_LOCMAF_REASON_CLEAR_TRACK_CENC);
     expect_full(&ta, "0A 00 0D 00 0E 01", 4, P, MOQ_LOCMAF_REASON_CLEAR_TRACK_CENC);
@@ -359,6 +359,7 @@ static void test_missing_ivs_by_scheme(void)
         memset(&t, 0, sizeof(t));
         CHECK_RC(moq_locmaf_track_from_cmaf(&init, &t, sizeof(t)), MOQ_OK);
         CHECK(t.is_protected && t.default_per_sample_iv_size == rows[i].iv);
+        t.packaging_version = MOQ_LOCMAF_VERSION_0_3;
         bool needs = rows[i].iv > 0;
 
         expect_full(&t, "0A 00 0E 01", 4, needs ? MOQ_ERR_PROTO : MOQ_OK,

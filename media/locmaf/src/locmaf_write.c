@@ -55,6 +55,9 @@ static bool chunk_consistent(const moq_locmaf_track_t *t, const moq_locmaf_chunk
     if (c->ivs.len != iv_bytes || (iv_bytes && !c->ivs.data)) return false;
     if (c->subsample_total && !c->subsamples) return false;
 
+    /* Section 15.3: a 0.3 track reconstructs sequence_number 0. */
+    if (!locmaf_v04(t) && c->sequence_number != 0) return false;
+
     uint64_t off = 0, sub = 0;
     bool negative = false, wide = false;
     for (uint32_t i = 0; i < n; i++) {
@@ -80,7 +83,11 @@ static bool chunk_consistent(const moq_locmaf_track_t *t, const moq_locmaf_chunk
         if (aux && aux_size(iv, subs, s->subsample_count) > 255) return false;
         sub += s->subsample_count;
     }
-    if (off != p || sub != c->subsample_total || (negative && wide)) return false;
+    /* A version 1 trun holds int32 offsets: one above INT32_MAX fits only
+     * a version 0 trun, which neither a negative offset nor a 0.4 video
+     * track without an edit list allows (section 15.6). */
+    if (off != p || sub != c->subsample_total) return false;
+    if (wide && (negative || locmaf_trun_v1_track(t))) return false;
     return true;
 }
 
@@ -114,7 +121,7 @@ static bool layout_of(const moq_locmaf_track_t *t, const moq_locmaf_chunk_t *c, 
     l->trun_flags = 0x001u | (k->first_flags ? 0x004u : 0) | (k->dur_list ? 0x100u : 0) |
                     (k->size_list ? 0x200u : 0) | (k->flags_list ? 0x400u : 0) |
                     (k->cto ? 0x800u : 0);
-    l->trun_version = k->cto_signed ? 1 : 0;
+    l->trun_version = k->trun_v1 ? 1 : 0;
     uint64_t per = 4u * (uint64_t)(k->dur_list + k->size_list + k->flags_list + k->cto);
     uint64_t trun = 20u + (k->first_flags ? 4u : 0u) + per * n;    /* < 2^39 */
 
@@ -183,7 +190,7 @@ static void emit(const moq_locmaf_track_t *t, const moq_locmaf_chunk_t *c,
     e_box(&e, l->moof, LM_FOURCC('m','o','o','f'));
     e_box(&e, 16, LM_FOURCC('m','f','h','d'));
     e_u32(&e, 0);
-    e_u32(&e, 0);                                   /* 15.3: sequence_number 0 */
+    e_u32(&e, c->sequence_number);                  /* 15.3; 0 on a 0.3 track */
     e_box(&e, l->moof - 24, LM_FOURCC('t','r','a','f'));
 
     e_box(&e, l->tfhd, LM_FOURCC('t','f','h','d'));
@@ -252,13 +259,18 @@ moq_result_t moq_locmaf_write_cmaf(const moq_locmaf_track_t *track,
 {
     if (!track || !chunk || !out_len || (!out && out_cap)) return MOQ_ERR_INVAL;
     moq_locmaf_track_t t;
-    if (locmaf_track_read(track, &t) != MOQ_OK) return MOQ_ERR_INVAL;
+    moq_result_t rc = locmaf_track_read(track, &t);
+    if (rc != MOQ_OK) return rc;
     uint32_t size;
     memcpy(&size, &chunk->struct_size, sizeof(size));
     if (size < MOQ_LOCMAF_CHUNK_V0_SIZE) return MOQ_ERR_INVAL;
+    /* A record that stops before sequence_number reads it as 0. */
     moq_locmaf_chunk_t c;
     memset(&c, 0, sizeof(c));
-    memcpy(&c, chunk, MOQ_LOCMAF_CHUNK_V0_SIZE);
+    memcpy(&c, chunk, size >= MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER
+                          ? MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER
+                          : MOQ_LOCMAF_CHUNK_V0_SIZE);
+    c._reserved_tail = 0;
 
     if (c.kind == MOQ_LOCMAF_OBJECT_RAW_BOXES) {
         /* Section 9.4: the boxes, verbatim -- once they pass the checks a

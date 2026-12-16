@@ -48,6 +48,10 @@
 
 #endif
 
+#ifdef MOQ_SERVICE_HAVE_LOCMAF
+#include <moq/locmaf.h>
+#endif
+
 #include <errno.h>
 
 #include <limits.h>
@@ -449,8 +453,10 @@ struct moq_media_track {
     bool                  ts_app_objects;
     bool                  ts_random_access;
     void                 *ts;
-    /* LOCMAF: the track's encoder (sender_lm_t), allocated at add_track. */
+    /* LOCMAF: the track's encoder (sender_lm_t), allocated at add_track,
+     * and its packaging version (a moq_locmaf_version_t value). */
     void                 *lm;
+    uint32_t              lm_version;
 };
 
 

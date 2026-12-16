@@ -1,6 +1,7 @@
 //! Test material for the LOCMAF rows: a CMAF Header for one audio track,
 //! and the first two Objects of a group with the canonical CMAF chunks they
-//! stand for (draft-einarsson-moq-locmaf-01 sections 7 to 15).
+//! stand for (draft-einarsson-moq-locmaf-01 sections 7 to 15, packaging
+//! version 0.3).
 //!
 //! The track: track_ID 1, trex sample description index 1, duration 1024,
 //! size 0, flags 0x02000000; clear. The Objects: a full header (BMDT 0, one
@@ -11,6 +12,7 @@
 
 use moq5_media::cmaf::CmafInit;
 use moq5_media::locmaf::Track;
+use moq5_media::LocmafVersion;
 
 /// The Object at (0, 0): genBox-free full header with BMDT 0 (ID 10) and
 /// sample count 1 (ID 14), then the mdat payload.
@@ -38,7 +40,13 @@ fn words(values: &[u32]) -> Vec<u8> {
 /// The canonical CMAF chunk of one single-sample chunk of the track (section
 /// 15): moof(mfhd, traf(tfhd, tfdt v1, trun)) and the mdat.
 pub fn canonical(bmdt: u64, payload: &[u8; 4]) -> Vec<u8> {
-    let mfhd = boxed(b"mfhd", &words(&[0, 0]));
+    canonical_seq(bmdt, payload, 0)
+}
+
+/// The same chunk with mfhd sequence_number `seq`, as a 0.4 track carries
+/// it (draft-einarsson-moq-locmaf-02 section 15.1).
+pub fn canonical_seq(bmdt: u64, payload: &[u8; 4], seq: u32) -> Vec<u8> {
+    let mfhd = boxed(b"mfhd", &words(&[0, seq]));
     // default-base-is-moof and default-sample-size-present; track 1, size 4.
     let tfhd = boxed(b"tfhd", &words(&[0x0002_0010, 1, 4]));
     let mut tfdt_body = words(&[0x0100_0000]);
@@ -84,8 +92,15 @@ pub fn init_segment() -> Vec<u8> {
     .concat()
 }
 
-/// The track's facts, from its parsed header.
+/// The track's facts, from its parsed header, at packaging version 0.3.
 pub fn track() -> Track {
+    track_at(LocmafVersion::V0_3)
+}
+
+/// The track's facts at packaging version `version`.
+pub fn track_at(version: LocmafVersion) -> Track {
     let init = CmafInit::parse(init_segment()).expect("the test header parses");
-    Track::from_init(init.info()).expect("the header is one LOCMAF can use")
+    Track::from_init(init.info())
+        .expect("the header is one LOCMAF can use")
+        .with_packaging_version(version)
 }

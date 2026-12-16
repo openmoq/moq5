@@ -963,7 +963,7 @@ int main()
         auto r = moq::msf::parse(moq::bytes_view(
             R"({"version":"draft-01","tracks":[)"
             R"({"name":"ok","packaging":"locmaf","isLive":true,"locmafVersion":"0.3"},)"
-            R"({"name":"future","packaging":"locmaf","isLive":true,"locmafVersion":"0.4"},)"
+            R"({"name":"future","packaging":"locmaf","isLive":true,"locmafVersion":"0.5"},)"
             R"({"name":"number","packaging":"locmaf","isLive":true,"locmafVersion":3},)"
             R"({"name":"missing","packaging":"locmaf","isLive":true},)"
             R"({"name":"plain","packaging":"cmaf","isLive":true}]})"));
@@ -976,7 +976,7 @@ int main()
                 MOQ_CHECK(ok.locmaf->malformed == 0);
             }
             MOQ_CHECK(r->locmaf_check(0) == MOQ_MSF_LOCMAF_OK);
-            MOQ_CHECK(r->track(1).locmaf && r->track(1).locmaf->version == "0.4");
+            MOQ_CHECK(r->track(1).locmaf && r->track(1).locmaf->version == "0.5");
             MOQ_CHECK(r->locmaf_check(1) == MOQ_MSF_LOCMAF_ERR_VERSION_UNSUPPORTED);
             auto num = r->track(2);
             MOQ_CHECK(num.locmaf && num.locmaf->version && num.locmaf->version->empty());
@@ -999,7 +999,7 @@ int main()
         t.has_codec = true; t.codec = "avc1.64001f";
         t.has_bitrate = true; t.bitrate = 1000000;
         {
-            std::string version = MOQ_MSF_LOCMAF_VERSION;
+            std::string version = MOQ_MSF_LOCMAF_VERSION_0_3;
             t.locmaf_version = version;
             version.assign("9.9");   // the track holds its own copy
         }
@@ -1051,6 +1051,87 @@ int main()
             auto r = moq::msf::encode(cat);
             MOQ_CHECK(!r.ok() && r.error().code() == moq::errc::invalid);
         }
+    }
+
+    // LOCMAF packaging version 0.4 (draft-einarsson-moq-locmaf-02 section
+    // 5): the "version" key of packagingMetadata, read in either revision,
+    // and authored through the supplement in MSF-02 only.
+    {
+        auto r = moq::msf::parse(moq::bytes_view(
+            R"({"version":"draft-02","tracks":[)"
+            R"({"name":"v4","packaging":"locmaf","isLive":true,)"
+            R"("packagingMetadata":"streamMapping=group;version=0.4"},)"
+            R"({"name":"v3","packaging":"locmaf","isLive":true,"locmafVersion":"0.3"},)"
+            R"({"name":"both","packaging":"locmaf","isLive":true,"locmafVersion":"0.3",)"
+            R"("packagingMetadata":"version=0.4"}]})"));
+        MOQ_CHECK(r.ok());
+        if (r.ok() && r->track_count() == 3) {
+            auto v4 = r->track(0);
+            MOQ_CHECK(!v4.locmaf && v4.locmaf_packaging_version == "0.4");
+            MOQ_CHECK(r->locmaf_check(0) == MOQ_MSF_LOCMAF_OK);
+            MOQ_CHECK(r->track(1).locmaf_packaging_version == "0.3");
+            auto both = r->track(2);   // the key decides
+            MOQ_CHECK(both.locmaf && both.locmaf->version == "0.3" &&
+                      both.locmaf_packaging_version == "0.4");
+        }
+        auto r1 = moq::msf::parse(moq::bytes_view(
+            R"({"version":"draft-01","tracks":[)"
+            R"({"name":"v4","packaging":"locmaf","isLive":true,)"
+            R"("packagingMetadata":"version=0.4"},)"
+            R"({"name":"c","packaging":"cmaf","isLive":true,)"
+            R"("packagingMetadata":"version=0.4"}]})"));
+        MOQ_CHECK(r1.ok());
+        if (r1.ok() && r1->track_count() == 2) {
+            auto v4 = r1->track(0);
+            MOQ_CHECK(v4.locmaf && !v4.locmaf->version &&
+                      v4.locmaf->packaging_metadata == "version=0.4");
+            MOQ_CHECK(v4.locmaf_packaging_version == "0.4");
+            MOQ_CHECK(r1->locmaf_check(0) == MOQ_MSF_LOCMAF_OK);
+            MOQ_CHECK(!r1->track(1).locmaf && !r1->track(1).locmaf_packaging_version);
+        }
+
+        moq::msf::track t;
+        t.name = "video"; t.packaging = "locmaf"; t.is_live = true;
+        t.has_role = true; t.role = "video";
+        t.has_codec = true; t.codec = "avc1.64001f";
+        t.has_bitrate = true; t.bitrate = 1000000;
+        t.has_init_ref = true; t.init_ref = moq::bytes_view("i");
+        t.has_packaging_metadata = true;
+        t.packaging_metadata = moq::bytes_view("version=0.4");
+        moq::msf::init_data_entry idl{ moq::bytes_view("i"), moq::bytes_view("inline"),
+                                       moq::bytes_view("AAAA") };
+        moq::msf::catalog cat;
+        cat.tracks = &t; cat.track_count = 1;
+        cat.init_data_list = &idl; cat.init_data_count = 1;
+        cat.revision = MOQ_MSF_REVISION_02;
+        auto enc = moq::msf::encode(cat);
+        MOQ_CHECK(enc.ok());
+        if (enc.ok()) {
+            std::string_view json(reinterpret_cast<const char *>(enc->data()), enc->size());
+            MOQ_CHECK(json.find(R"("packagingMetadata":"version=0.4")") != std::string_view::npos);
+            MOQ_CHECK(json.find("locmafVersion") == std::string_view::npos);
+            auto dec = moq::msf::parse(moq::bytes_view(enc->data(), enc->size()));
+            MOQ_CHECK(dec.ok() && dec->track(0).locmaf_packaging_version == "0.4" &&
+                      dec->locmaf_check(0) == MOQ_MSF_LOCMAF_OK);
+        }
+        // Refused: the key in MSF-01, without init_ref, beside locmafVersion,
+        // and locmafVersion "0.4".
+        moq::msf::track no_ref = t;
+        no_ref.has_init_ref = false;
+        moq::msf::track two = t;
+        two.locmaf_version = std::string(MOQ_MSF_LOCMAF_VERSION_0_3);
+        moq::msf::track rec04 = t;
+        rec04.has_packaging_metadata = false;
+        rec04.locmaf_version = std::string(MOQ_MSF_LOCMAF_VERSION_0_4);
+        for (const moq::msf::track *bad : {&no_ref, &two, &rec04}) {
+            cat.tracks = bad;
+            auto e = moq::msf::encode(cat);
+            MOQ_CHECK(!e.ok() && e.error().code() == moq::errc::invalid);
+        }
+        cat.tracks = &t;
+        cat.revision = MOQ_MSF_REVISION_01;
+        auto e1 = moq::msf::encode(cat);
+        MOQ_CHECK(!e1.ok() && e1.error().code() == moq::errc::invalid);
     }
 
     // namespace_split(): the MSF-02 5.2.2 fields, borrowed from the input.

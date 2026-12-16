@@ -2,9 +2,9 @@
 #define MOQ_LOCMAF_HPP
 
 // Header-only C++ view of <moq/locmaf.h>: LOCMAF (Low Overhead CMAF,
-// draft-einarsson-moq-locmaf-01) decoding into the effective values of a
-// CMAF chunk, the canonical CMAF chunk they define, and encoding CMAF chunks
-// into LOCMAF Objects.
+// packaging versions 0.3 and 0.4, draft-einarsson-moq-locmaf-01 and -02)
+// decoding into the effective values of a CMAF chunk, the canonical CMAF
+// chunk they define, and encoding CMAF chunks into LOCMAF Objects.
 //
 // A decoder or encoder owns two allocations: its C state, and the storage
 // the C library carves into its arrays. Moving a wrapper moves the two
@@ -44,9 +44,27 @@ using encoder_stats = moq_locmaf_encoder_stats_t;
 /// A stable name for a reason ("" for an unknown value).
 inline const char *reason_name(reason r) noexcept { return moq_locmaf_reason_name(r); }
 
-/// The CMAF Header facts the encoding is relative to (section 6,
-/// moq_locmaf_track_t): the single trak's track_ID, the trex defaults and
-/// the track encryption defaults.
+/// A packaging version (moq_locmaf_version_t), as the catalog names it for
+/// the track (section 5).
+using version = moq_locmaf_version_t;
+inline constexpr version version_unset = MOQ_LOCMAF_VERSION_UNSET;
+inline constexpr version version_0_3   = MOQ_LOCMAF_VERSION_0_3;   ///< draft -01
+inline constexpr version version_0_4   = MOQ_LOCMAF_VERSION_0_4;   ///< draft -02
+
+/// The catalog spelling of a version ("0.3", "0.4"); "" for one this build
+/// does not implement.
+inline const char *version_name(version v) noexcept { return moq_locmaf_version_name(v); }
+
+/// The version a catalog spelling names; version_unset for any other.
+inline version version_from_name(bytes_view name) noexcept
+{
+    return moq_locmaf_version_from_name(name.raw());
+}
+
+/// The facts the encoding is relative to (moq_locmaf_track_t): from the
+/// CMAF Header, the single trak's track_ID, the trex defaults, the track
+/// encryption defaults, its handler type and whether it has an edit list;
+/// from the catalog, the packaging version.
 struct track {
     uint32_t track_id = 0;
     uint32_t trex_default_sample_description_index = 0;
@@ -55,12 +73,20 @@ struct track {
     uint32_t trex_default_sample_flags = 0;      ///< sample_flags
     bool     is_protected = false;               ///< tenc default_isProtected == 1
     uint8_t  default_per_sample_iv_size = 0;     ///< tenc: 0, 8 or 16
+    /// The catalog's version for the track. Unset until the caller sets it:
+    /// decoder::make, encoder::make and write_cmaf report errc::invalid for
+    /// an unset version and errc::unsupported for one this build does not
+    /// implement.
+    version  packaging_version = version_unset;
+    uint32_t handler_type = 0;                   ///< hdlr handler_type; 0 without one
+    bool     has_edit_list = false;              ///< trak/edts/elst present
 
     bool operator==(const track &) const = default;
 
-    /// The facts of a parsed CMAF Header record (a moq_cmaf_parse_init_sized
-    /// output, or a receiver description's cmaf record). errc::invalid for a
-    /// record whose stamp does not cover the header facts block;
+    /// The header facts of a parsed CMAF Header record (a
+    /// moq_cmaf_parse_init_sized output, or a receiver description's cmaf
+    /// record), with packaging_version unset. errc::invalid for a record
+    /// whose stamp does not cover the handler type and edit-list block;
     /// errc::protocol for a header LOCMAF cannot use (not one trak, no trex
     /// for the track, track_ID 0, an IV size other than 0, 8 or 16).
     static result<track> from_cmaf(const moq_cmaf_init_info_t &init);
@@ -91,6 +117,9 @@ inline moq_locmaf_track_t to_c(const track &t) noexcept
     c.trex_default_sample_flags = t.trex_default_sample_flags;
     c.is_protected = t.is_protected;
     c.default_per_sample_iv_size = t.default_per_sample_iv_size;
+    c.packaging_version = t.packaging_version;
+    c.handler_type = t.handler_type;
+    c.has_edit_list = t.has_edit_list;
     return c;
 }
 
@@ -104,6 +133,9 @@ inline track from_c(const moq_locmaf_track_t &c) noexcept
     t.trex_default_sample_flags = c.trex_default_sample_flags;
     t.is_protected = c.is_protected;
     t.default_per_sample_iv_size = c.default_per_sample_iv_size;
+    t.packaging_version = c.packaging_version;
+    t.handler_type = c.handler_type;
+    t.has_edit_list = c.has_edit_list;
     return t;
 }
 
@@ -198,6 +230,9 @@ public:
     object_kind kind() const noexcept { return c_.kind; }
     uint64_t base_media_decode_time() const noexcept { return c_.base_media_decode_time; }
     uint32_t sample_description_index() const noexcept { return c_.sample_description_index; }
+    /// The effective mfhd sequence_number (section 15.1): the source's on a
+    /// 0.4 track, 0 on a 0.3 track.
+    uint32_t sequence_number() const noexcept { return c_.sequence_number; }
     std::span<const sample> samples() const noexcept
     {
         return span_of(c_.samples, c_.sample_count);

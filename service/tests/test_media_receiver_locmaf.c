@@ -1,8 +1,9 @@
 /*
- * LOCMAF tracks (draft-einarsson-moq-locmaf-01) through the receiver's live
- * intake, queue and poll paths, on drafts 16, 18 and 22, fed Objects
- * directly (no wire). Each Object is a real encoder's output for a canonical
- * source chunk, so a rebuilt Object equals its source byte for byte.
+ * LOCMAF tracks (draft-einarsson-moq-locmaf-01 and -02) through the
+ * receiver's live intake, queue and poll paths, on drafts 16, 18 and 22, fed
+ * Objects directly (no wire). Each Object is a real encoder's output for a
+ * canonical source chunk, so a rebuilt Object equals its source byte for
+ * byte.
  *
  * Pinned:
  * - a LOCMAF track's description carries packaging LOCMAF and its CMAF
@@ -25,7 +26,13 @@
  *   closed record and its floor;
  * - a disable resets the decoders, so a Group resumes at its next full
  *   header; an Object of an earlier subscription is dropped before decode;
- * - an unsupported or missing locmafVersion, property-carried init and
+ * - each track is decoded at the packaging version its catalog entry
+ *   signals: 0.3 or 0.4, from locmafVersion or the "version" key of its
+ *   packagingMetadata (which decides), in either catalog revision; on 0.4
+ *   the source's mfhd sequence numbers come back and a video track without
+ *   an edit list has trun version 1; a change of version replaces the
+ *   handle;
+ * - an unsupported or missing version, property-carried init and
  *   encryptionScheme leave the track without a delivery path, and
  *   subscribe_track refuses it; an in-band init carried in rawBoxes is
  *   refused;
@@ -33,7 +40,8 @@
  *   advisory update keeps the chain, and a critical one replaces the handle,
  *   whose decoder then rebuilds an earlier Group with the new Header's
  *   facts (the documented limitation);
- * - every catalog revision and companion delivers the same chunks;
+ * - every catalog revision, companion and packaging version delivers the
+ *   chunks;
  * - an allocation failure while starting the stage fails the start with
  *   nothing leaked, and one while rebuilding loses that Object only.
  */
@@ -614,6 +622,104 @@ static void test_old_generation(void)
     lmx_close(&f);
 }
 
+/* -- Packaging version 0.4 ------------------------------------------------------ */
+
+/* The bytes of the source chunk's mfhd sequence_number and trun version. */
+static uint32_t canon_seq(const lmx_obj_t *o)
+{
+    return ((uint32_t)o->canon[20] << 24) | ((uint32_t)o->canon[21] << 16) |
+           ((uint32_t)o->canon[22] << 8) | o->canon[23];
+}
+
+static uint8_t canon_trun_version(const lmx_obj_t *o)
+{
+    for (size_t i = 4; i + 5 <= o->canon_len; i++)
+        if (memcmp(o->canon + i, "trun", 4) == 0) return o->canon[i + 4];
+    return 0xFF;
+}
+
+/* A track whose catalog entry signals 0.4, in either revision (the MSF-01
+ * catalog through the key the LOCMAF record keeps), is decoded at 0.4: the
+ * source's mfhd sequence numbers come back, wrapping, and a video track
+ * without an edit list gets its trun as version 1 (section 15.6). */
+static void test_version_04(void)
+{
+    static const struct { const char *name, *version, *extra; uint32_t handler; } rows[] = {
+        { "v04 msf02 vide", "draft-02", ",\"packagingMetadata\":\"version=0.4\"", MOQ_TEST_HANDLER_VIDE },
+        { "v04 msf02", "draft-02", ",\"packagingMetadata\":\"version=0.4\"", 0 },
+        { "v04 msf01 vide", "draft-01", ",\"packagingMetadata\":\"version=0.4\"", MOQ_TEST_HANDLER_VIDE },
+        { "v04 msf02 both carriers", "draft-02",
+          ",\"locmafVersion\":\"0.3\",\"packagingMetadata\":\"streamMapping=group;version=0.4\"",
+          MOQ_TEST_HANDLER_VIDE },
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        ROW(rows[i].name);
+        lmx_version = MOQ_LOCMAF_VERSION_0_4;
+        lmx_handler = rows[i].handler;
+        lmx_t f;
+        bool open = lmx_open_full(&f, g_draft, g_draft == MOQ_VERSION_DRAFT_22
+                                      ? MOQ_MEDIA_COMPANION_D22_MSF01_LOC05_PUBLIC
+                                      : MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
+                                  rows[i].version, rows[i].extra, false, false);
+        if (open) {
+            MOQ_TEST_CHECK(f.t->desc.cmaf &&
+                           f.t->desc.cmaf->handler_type == rows[i].handler);
+            lmx_obj_t g0[6], g1[4];
+            lmx_group(&f, 0, 6, g0);
+            lmx_group(&f, 1, 4, g1);
+            /* The sources: the sequence wraps in group 1; video without
+             * an edit list has trun version 1. */
+            MOQ_TEST_CHECK(canon_seq(&g0[0]) == 0xFFFFFFF0u &&
+                           canon_seq(&g1[3]) == 0xFFFFFFFBu);
+            MOQ_TEST_CHECK(canon_trun_version(&g0[0]) == (rows[i].handler ? 1 : 0));
+            for (uint64_t o = 0; o < 6; o++) lmx_push(&f, 0, o, &g0[o]);
+            for (uint64_t o = 0; o < 4; o++) lmx_push(&f, 1, o, &g1[o]);
+            lmx_poll(&f);
+            MOQ_TEST_CHECK(f.got_count == 10);
+            for (uint64_t o = 0; o < 6; o++) MOQ_TEST_CHECK(lmx_rebuilt(&f, 0, o, &g0[o]));
+            for (uint64_t o = 0; o < 4; o++) MOQ_TEST_CHECK(lmx_rebuilt(&f, 1, o, &g1[o]));
+            MOQ_TEST_CHECK(lmx_stats(&f).locmaf_objects_rebuilt == 10);
+            MOQ_TEST_CHECK(lmx_balanced(&f, 0));
+        }
+        lmx_close(&f);
+        lmx_version = MOQ_LOCMAF_VERSION_0_3;
+        lmx_handler = 0;
+    }
+}
+
+/* The packaging version belongs to the track's tuple: a catalog that only
+ * changes it (here through the key, beside an unchanged locmafVersion)
+ * replaces the handle, and the successor decodes at the new version. */
+static void test_version_change_replaces(void)
+{
+    ROW("version_change_replaces");
+    lmx_t f;
+    if (!lmx_open_full(&f, g_draft, g_draft == MOQ_VERSION_DRAFT_22
+                           ? MOQ_MEDIA_COMPANION_D22_MSF01_LOC05_PUBLIC
+                           : MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01,
+                       "draft-02",
+                       ",\"locmafVersion\":\"0.3\",\"packagingMetadata\":\"streamMapping=group\"",
+                       false, false)) {
+        lmx_close(&f);
+        return;
+    }
+    char json[4096];
+    lmx_catalog(json, sizeof(json), "draft-02",
+                ",\"locmafVersion\":\"0.3\","
+                "\"packagingMetadata\":\"streamMapping=group;version=0.4\"");
+    moq_media_receiver_test_ingest(f.r, 1, 0, json, strlen(json));
+    moq_media_track_t *succ = NULL;
+    moq_media_track_event_t ev;
+    while (moq_media_receiver_poll_track(f.r, &ev, sizeof(ev)) == MOQ_OK)
+        if (ev.kind == MOQ_MEDIA_TRACK_ADDED && ev.replaces == f.t) succ = ev.track;
+    MOQ_TEST_CHECK(succ != NULL && succ != f.t);
+    if (succ) {
+        MOQ_TEST_CHECK(lm_desc_version(&succ->desc) == MOQ_LOCMAF_VERSION_0_4);
+        MOQ_TEST_CHECK(lm_desc_version(&f.t->desc) == MOQ_LOCMAF_VERSION_0_3);
+    }
+    lmx_close(&f);
+}
+
 /* -- Delivery paths ------------------------------------------------------------ */
 
 static bool open_path(const char *version, const char *extra, bool *has_path,
@@ -654,12 +760,29 @@ static void test_no_delivery_path(void)
     ROW("no_delivery_path");
     bool path = false;
     moq_result_t rc = MOQ_OK;
-    /* The control: a supported version has a path. */
-    MOQ_TEST_CHECK(open_path("draft-01", ",\"locmafVersion\":\"0.3\"", &path, &rc));
-    MOQ_TEST_CHECK(path && rc == MOQ_OK);
-    static const struct { const char *version, *extra; } rows[] = {
-        { "draft-01", ",\"locmafVersion\":\"0.4\"" },
+    /* The controls: each supported version, from each carrier, has a path. */
+    static const struct { const char *version, *extra; } ok_rows[] = {
+        { "draft-01", ",\"locmafVersion\":\"0.3\"" },
+        { "draft-02", ",\"locmafVersion\":\"0.3\"" },
+        { "draft-02", ",\"packagingMetadata\":\"version=0.4\"" },
+        { "draft-01", ",\"packagingMetadata\":\"version=0.4\"" },
         { "draft-02", ",\"locmafVersion\":\"0.4\"" },
+        { "draft-02", ",\"packagingMetadata\":\"version=0.3\"" },
+    };
+    for (size_t i = 0; i < sizeof(ok_rows) / sizeof(ok_rows[0]); i++) {
+        path = false;
+        rc = MOQ_ERR_INVAL;
+        MOQ_TEST_CHECK(open_path(ok_rows[i].version, ok_rows[i].extra, &path, &rc));
+        if (!path || rc != MOQ_OK)
+            fprintf(stderr, "  ok row %zu: path %d rc %d\n", i, (int)path, (int)rc);
+        MOQ_TEST_CHECK(path && rc == MOQ_OK);
+    }
+    static const struct { const char *version, *extra; } rows[] = {
+        { "draft-01", ",\"locmafVersion\":\"0.5\"" },
+        { "draft-02", ",\"locmafVersion\":\"0.5\"" },
+        { "draft-02", ",\"packagingMetadata\":\"version=0.5\"" },
+        { "draft-02", ",\"packagingMetadata\":\"version=0.5\",\"locmafVersion\":\"0.3\"" },
+        { "draft-02", ",\"packagingMetadata\":\"streamMapping=group\"" },
         { "draft-01", "" },
         { "draft-01", ",\"locmafVersion\":3" },
         { "draft-01", ",\"locmafVersion\":\"0.3\",\"encryptionScheme\":\"moq-secure-objects\"" },
@@ -756,14 +879,23 @@ static void test_matrix(void)
         { "auto-22", MOQ_VERSION_DRAFT_22, MOQ_MEDIA_COMPANION_AUTO },
     };
     static const char *const versions[] = { "draft-01", "draft-02" };
+    static const struct { moq_locmaf_version_t v; const char *extra; } lm[] = {
+        { MOQ_LOCMAF_VERSION_0_3, ",\"locmafVersion\":\"0.3\"" },
+        { MOQ_LOCMAF_VERSION_0_4, ",\"packagingMetadata\":\"version=0.4\"" },
+    };
+    for (size_t li = 0; li < 2; li++)
     for (size_t vi = 0; vi < 2; vi++) {
         for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
             char name[64];
-            snprintf(name, sizeof(name), "matrix %s %s", versions[vi], rows[i].name);
+            snprintf(name, sizeof(name), "matrix %s %s %s", versions[vi], rows[i].name,
+                     moq_locmaf_version_name(lm[li].v));
             ROW(name);
             lmx_t f;
-            if (!lmx_open_full(&f, rows[i].v, rows[i].c, versions[vi],
-                               ",\"locmafVersion\":\"0.3\"", false, false)) {
+            lmx_version = lm[li].v;
+            bool open = lmx_open_full(&f, rows[i].v, rows[i].c, versions[vi],
+                                      lm[li].extra, false, false);
+            lmx_version = MOQ_LOCMAF_VERSION_0_3;
+            if (!open) {
                 fprintf(stderr, "  %s: no path\n", name);
                 failures++;
                 lmx_close(&f);
@@ -1045,6 +1177,8 @@ int main(void)
         test_stream_mapping_ignored();
         test_advisory_update_keeps_chain();
         test_stale_group_after_replacement();
+        test_version_04();
+        test_version_change_replaces();
         test_oom_start();
         test_oom_rebuild();
         test_stats_extent();

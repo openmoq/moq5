@@ -144,16 +144,19 @@ subscribed under them), and these MSF policies:
    companion carries no per-Object configuration, so a decoder would get
    media without it (desc.init_source says where it comes from);
  - an MSF-02 "loc" audio or video track without a codec;
- - a LOCMAF track (packaging "locmaf", draft-einarsson-moq-locmaf-01)
-   whose locmafVersion this build does not support, or is missing or
-   malformed; whose CMAF Header is not inline, does not parse, does not
-   have exactly one trak or has no trex; or in a build without
-   moq::locmaf.
+ - a LOCMAF track (packaging "locmaf", draft-einarsson-moq-locmaf-01 and
+   -02) whose packaging version (moq_msf_track_locmaf_version(): the
+   "version" key of its packagingMetadata, else its locmafVersion) this
+   build does not support, or is missing or malformed; whose CMAF Header
+   is not inline, does not parse, does not have exactly one trak or has
+   no trex; or in a build without moq::locmaf.
 
 LOCMAF. A LOCMAF track's description has info.packaging
 MOQ_MEDIA_PACKAGING_LOCMAF and its CMAF Header record in desc.cmaf. Each
-of its Objects is decoded against the earlier Objects of its Group and
-reaches poll_object as the canonical CMAF chunk it encodes (section 15):
+track is decoded at the packaging version its own catalog entry signals,
+0.3 or 0.4. Each of its Objects is decoded against the earlier Objects of
+its Group and reaches poll_object as the canonical CMAF chunk it encodes
+(section 15; on 0.4 with the source's mfhd sequence number):
 packaging MOQ_MEDIA_PACKAGING_CMAF, the chunk as `fragment`, `payload`
 empty, with a loss report. Within a Group Objects surface in Object
 order; across Groups, in arrival order. Groups decode independently, up

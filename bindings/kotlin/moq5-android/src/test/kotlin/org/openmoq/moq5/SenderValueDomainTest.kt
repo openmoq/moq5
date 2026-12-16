@@ -185,6 +185,12 @@ class SenderValueDomainTest {
         assertEquals(false, VIDEO.emitMediaTimeline)
         assertEquals(8u, VIDEO.mediaTimelineHistoryGroups)
         assertNull(VIDEO.altGroup)
+        assertNull(VIDEO.locmafVersion, "no version: 0.3")
+        assertEquals(3u, LocmafVersion.V0_3.code)
+        assertEquals(4u, LocmafVersion.V0_4.code)
+        assertEquals("LocmafVersion.V0_4", LocmafVersion.V0_4.toString())
+        assertEquals("LocmafVersion(9)", LocmafVersion(9u).toString())
+        assertFailsWith<IllegalArgumentException> { LocmafVersion(0u) }
         assertNull(VIDEO.maxGroupSap)
         assertNull(VIDEO.maxObjectSap)
         assertFailsWith<IllegalArgumentException> { VIDEO.copy(name = TrackName(ByteArray(0))) }

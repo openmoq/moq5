@@ -1,0 +1,20 @@
+{
+  "name": "first-sample-flags",
+  "description": "sync-led chunks: ID 12 emitted, then deleted via ID 27, then re-introduced by delta",
+  "locmafVersion": "0.4",
+  "draftCommit": "2485d93",
+  "groups": 1,
+  "objects": 3,
+  "files": {
+    "canonical/g000_o000.cmfc": "a9a54b56da06da43b58f6d839d755dfd70edda7415ed71fd36fe689776299f02",
+    "canonical/g000_o001.cmfc": "af958a5b209adb6526abd4c4dbeaaf47520e36be543ca1170936182019fd711e",
+    "canonical/g000_o002.cmfc": "f707801e27c75787123ac29f4d9dfddb3864d89c281c018a6b4c47df793e21c8",
+    "effective/g000_o000.json": "72dd6246dfb941dd2561d05835e8a9b958aec267435a2565a7644da74d63b32e",
+    "effective/g000_o001.json": "ff2fca0ea2833c003bd58f49d3a2df6cab63ca1989b0fe94125839790b76175d",
+    "effective/g000_o002.json": "0c5939320740c25b0c982c25b622339129476ac00c9b67e7afd4d724f34e7c41",
+    "init.mp4": "7687cd75458963205546acc3ae5ecdce319a2a04164204de5034c06528441230",
+    "objects/g000_o000.locmafobj": "5b748c635c68420bed4e2c9982efe5339c61d4793c56b724ad3e1a1e3e5bd269",
+    "objects/g000_o001.locmafobj": "f93dfa8a7147dcb5a222e04240c40fd6b7ada15a0958f5ed21ff282841c3b1bd",
+    "objects/g000_o002.locmafobj": "94a967b0c322a4f7f11e20526237b287113ead31f5a714a779daabc66b1671f8"
+  }
+}

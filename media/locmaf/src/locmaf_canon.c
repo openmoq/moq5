@@ -1,7 +1,7 @@
 /*
  * The canonical decisions (sections 11.1, 15.4, 15.6): which fields an
- * encoder emits and which box flags the writer sets, both from the same
- * effective values and track facts.
+ * encoder emits and which box flags and trun version the writer sets, both
+ * from the same effective values and track facts.
  */
 #include "locmaf_internal.h"
 
@@ -11,6 +11,9 @@ void locmaf_decide(const moq_locmaf_track_t *track, uint32_t sdi,
 {
     memset(out, 0, sizeof(*out));
     out->n = n;
+    /* Section 15.6: the trun version follows the track, so it is decided
+     * before the n = 0 case; a negative offset adds version 1 below. */
+    out->trun_v1 = locmaf_trun_v1_track(track);
     /* n = 0: fields 10 and 14 only; no optional tfhd field, no trun flag
      * beyond the data offset (sections 14, 15.6). */
     if (n == 0) return;
@@ -47,4 +50,5 @@ void locmaf_decide(const moq_locmaf_track_t *track, uint32_t sdi,
         out->cto |= samples[i].composition_offset != 0;
         out->cto_signed |= samples[i].composition_offset < 0;
     }
+    out->trun_v1 |= out->cto_signed;
 }

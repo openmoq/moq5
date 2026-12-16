@@ -14,3 +14,8 @@ media/locmaf/tests/vectors/**/*.mp4 binary
 media/locmaf/tests/vectors/**/*.cmfc binary
 media/locmaf/tests/vectors/**/*.locmafobj binary
 media/locmaf/tests/vectors/**/*.locmaf binary
+media/locmaf/tests/vectors-0.4/** -text
+media/locmaf/tests/vectors-0.4/**/*.mp4 binary
+media/locmaf/tests/vectors-0.4/**/*.cmfc binary
+media/locmaf/tests/vectors-0.4/**/*.locmafobj binary
+media/locmaf/tests/vectors-0.4/**/*.locmaf binary

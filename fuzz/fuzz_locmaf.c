@@ -3,7 +3,9 @@
  * writer (media/locmaf/include/moq/locmaf.h).
  *
  * Input: byte 0 selects the track (clear, cenc with an 8-byte IV, cbcs with
- * a constant IV) and small limits; then records of [flags][vi64 length]
+ * a constant IV), its trex defaults and its packaging version (bit 0x08:
+ * 0.4, where bit 0x04 makes it video and bit 0x02 gives it an edit list);
+ * then records of [flags][vi64 length]
  * [Object], the length-prefixed framing of LOCMAF section 17. Flag bit 0
  * starts a new group, bit 1 skips one Object ID (a gap), bit 2 resets the
  * decoder before the push.
@@ -17,7 +19,8 @@
  *      writes the chunk except on OK.
  *   3. Every OK chunk is written by moq_locmaf_write_cmaf(): the probe
  *      returns BUFFER (or OK for an exact empty fit), the write returns OK
- *      with the probed length, and for n >= 1 the written moof and mdat
+ *      with the probed length, the written mfhd holds the chunk's sequence
+ *      number (always 0 at 0.3), and for n >= 1 the written moof and mdat
  *      parse with moq_cmaf_parse_fragment() to the decoder's sample table.
  */
 
@@ -43,6 +46,9 @@ static moq_locmaf_track_t pick_track(uint8_t sel)
 {
     moq_locmaf_track_t t;
     moq_locmaf_track_init(&t);
+    t.packaging_version = (sel & 0x08) ? MOQ_LOCMAF_VERSION_0_4 : MOQ_LOCMAF_VERSION_0_3;
+    t.handler_type = (sel & 0x04) ? 0x76696465u : 0x736f756eu;      /* vide, soun */
+    t.has_edit_list = (sel & 0x02) != 0;
     t.track_id = 1;
     t.trex_default_sample_description_index = 1;
     t.trex_default_sample_duration = (sel & 0x10) ? 0 : 1024;
@@ -87,6 +93,18 @@ static void check_write(const moq_locmaf_track_t *track, const moq_locmaf_chunk_
     size_t len = 0;
     if (moq_locmaf_write_cmaf(track, c, buf, need, &len) != MOQ_OK || len != need)
         __builtin_trap();
+    if (c->kind != MOQ_LOCMAF_OBJECT_RAW_BOXES) {
+        if (track->packaging_version != MOQ_LOCMAF_VERSION_0_4 && c->sequence_number != 0)
+            __builtin_trap();
+        /* the moof follows the wrapped genBoxes; its mfhd's sequence_number
+         * is 20 bytes in */
+        size_t at = 0;
+        for (size_t g = 0; g < c->gen_box_count; g++) at += 8 + c->gen_boxes[g].payload.len;
+        if (at + 24 > len) __builtin_trap();
+        uint32_t seq = ((uint32_t)buf[at + 20] << 24) | ((uint32_t)buf[at + 21] << 16) |
+                       ((uint32_t)buf[at + 22] << 8) | buf[at + 23];
+        if (seq != c->sequence_number) __builtin_trap();
+    }
     if (c->kind != MOQ_LOCMAF_OBJECT_RAW_BOXES && c->sample_count > 0 &&
         c->sample_count <= 64) {
         /* The CMAF parser skips only some boxes ahead of a moof: read the
@@ -166,7 +184,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             (moq_bytes_t){ obj, (size_t)len }, &chunk, sizeof(chunk), &why);
         object++;
         if (rc == MOQ_OK) {
-            if (chunk.struct_size != MOQ_LOCMAF_CHUNK_V0_SIZE) __builtin_trap();
+            if (chunk.struct_size != MOQ_LOCMAF_CHUNK_SIZE_THROUGH_SEQUENCE_NUMBER)
+                __builtin_trap();
             check_span(obj, (size_t)len, chunk.mdat_payload);
             check_span(obj, (size_t)len, chunk.raw_boxes);
             check_write(&track, &chunk);

@@ -347,15 +347,24 @@ moq5_reg_result_t moq5_test_reg_insert_child(moq5_handle_t owner, void *ptr, moq
  * "No track was added" must be an observation, not an inference from a name
  * still being free: this forwards to the shipped function and counts the
  * crossings, so a row can state exactly how many times the product reached it.
+ * It also records the LOCMAF packaging version the last crossing carried (0
+ * when its struct_size stops before the field), read from a copy of the
+ * cfg's extent, so a row can see the value the C was given.
  */
 static long g_add_track_calls;
+static uint32_t g_add_track_locmaf_version;
 
 moq_result_t moq5_test_media_sender_add_track(moq_media_sender_t *s,
                                               const moq_media_track_cfg_t *cfg,
                                               moq_media_track_t **out)
 {
+    moq_media_track_cfg_t seen;
+    memset(&seen, 0, sizeof(seen));
+    if (cfg != NULL)
+        memcpy(&seen, cfg, cfg->struct_size < sizeof(seen) ? cfg->struct_size : sizeof(seen));
     pthread_mutex_lock(&g_cnt_mu);
     g_add_track_calls++;
+    g_add_track_locmaf_version = seen.locmaf_version;
     pthread_mutex_unlock(&g_cnt_mu);
     return moq_media_sender_add_track(s, cfg, out);
 }
@@ -1389,6 +1398,17 @@ static jlong JNICALL ledger_nativeAddTrackCalls(JNIEnv *env, jclass self)
     return n;
 }
 
+/* The LOCMAF packaging version the last add-track call carried to the C. */
+static jlong JNICALL ledger_nativeAddTrackLastLocmafVersion(JNIEnv *env, jclass self)
+{
+    jlong v;
+    (void)env; (void)self;
+    pthread_mutex_lock(&g_cnt_mu);
+    v = (jlong)g_add_track_locmaf_version;
+    pthread_mutex_unlock(&g_cnt_mu);
+    return v;
+}
+
 /* -- the codec utility, forwarded and recorded --------------------------------- *
  * The product's two codec calls are redirected here at compile time. Each call
  * is recorded -- its arguments, its input bytes and what it returned -- and
@@ -1935,6 +1955,7 @@ static const JNINativeMethod ledger_methods[] = {
     { "nativeArmAllocFault", "(ZI)V",               (void *)ledger_nativeArmAllocFault },
     { "nativeAllocFaultPending", "()Z",             (void *)ledger_nativeAllocFaultPending },
     { "nativeAddTrackCalls", "()J",                 (void *)ledger_nativeAddTrackCalls },
+    { "nativeAddTrackLastLocmafVersion", "()J",     (void *)ledger_nativeAddTrackLastLocmafVersion },
     { "nativeIngestCatalogAt", "(JJJJ[B)I",         (void *)ledger_nativeIngestCatalogAt },
     { "nativeSetTransportVersion", "(JJI)I",        (void *)ledger_nativeSetTransportVersion },
     { "nativeMarkTrackDesired", "(JJJ)I",           (void *)ledger_nativeMarkTrackDesired },

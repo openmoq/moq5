@@ -25,6 +25,7 @@ moq_msf_packaging_metadata_find
 moq_msf_switch_point_group
 moq_msf_track_locmaf
 moq_msf_track_locmaf_check
+moq_msf_track_locmaf_version
 moq_msf_track_matches
 moq_msf_track_mpeg2ts
 moq_msf_track_mpeg2ts_check

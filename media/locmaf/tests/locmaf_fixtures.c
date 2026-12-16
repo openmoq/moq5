@@ -52,12 +52,20 @@ void lm_fill(uint8_t *out, size_t len, uint8_t seed)
     for (size_t i = 0; i < len; i++) out[i] = (uint8_t)(seed + i);
 }
 
+size_t lm_find_box(const uint8_t *b, size_t n, const char *type)
+{
+    for (size_t i = 4; i + 4 <= n; i++)
+        if (memcmp(b + i, type, 4) == 0) return i - 4;
+    return SIZE_MAX;
+}
+
 /* -- Tracks ----------------------------------------------------------------- */
 
 static moq_locmaf_track_t track_base(uint32_t dur, uint32_t flags)
 {
     moq_locmaf_track_t t;
     moq_locmaf_track_init(&t);
+    t.packaging_version = MOQ_LOCMAF_VERSION_0_3;
     t.track_id = 1;
     t.trex_default_sample_description_index = 1;
     t.trex_default_sample_duration = dur;
@@ -586,7 +594,9 @@ size_t lm_gen_source(lm_rng_t *rng, const moq_locmaf_track_t *track,
     lm_chunk_spec_t s;
     memset(&s, 0, sizeof(s));
     s.track_id = track->track_id;
-    s.mfhd_seq = lm_rng_below(rng, 100);
+    /* sequence numbers, some just below the 2^32 wrap */
+    uint32_t q = lm_rng_below(rng, 100);
+    s.mfhd_seq = q < 95 ? q : 0xFFFFFFFBu + (q - 95);
     s.tfdt_version = g->bmdt <= 0xFFFFFFFFu && lm_rng_below(rng, 2) ? 0 : 1;
     s.bmdt = g->bmdt;
     s.tfhd_flags = lm_rng_below(rng, 2) ? 0x020000u : 0;

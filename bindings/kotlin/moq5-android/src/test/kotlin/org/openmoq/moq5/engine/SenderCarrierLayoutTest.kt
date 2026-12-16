@@ -36,7 +36,7 @@ internal class SenderCarrierLayoutTest {
         )
         assertEquals(6, SendTrackBytes.COUNT)
         assertEquals(
-            (0..20).toList(),
+            (0..21).toList(),
             listOf(
                 SendTrackScalars.MEDIA_TYPE, SendTrackScalars.PACKAGING, SendTrackScalars.TIMESCALE, SendTrackScalars.IS_LIVE,
                 SendTrackScalars.WIDTH, SendTrackScalars.HEIGHT, SendTrackScalars.FRAMERATE_MILLIS, SendTrackScalars.SAMPLERATE,
@@ -44,9 +44,10 @@ internal class SenderCarrierLayoutTest {
                 SendTrackScalars.MAX_OBJ_SAP, SendTrackScalars.EMIT_SAP_TIMELINE, SendTrackScalars.SAP_TIMELINE_HISTORY_GROUPS,
                 SendTrackScalars.HAS_TRACK_DURATION, SendTrackScalars.TRACK_DURATION_MS, SendTrackScalars.EMIT_MEDIA_TIMELINE,
                 SendTrackScalars.MEDIA_TIMELINE_HISTORY_GROUPS, SendTrackScalars.HAS_ALT_GROUP, SendTrackScalars.ALT_GROUP,
+                SendTrackScalars.LOCMAF_VERSION,
             ),
         )
-        assertEquals(21, SendTrackScalars.COUNT)
+        assertEquals(22, SendTrackScalars.COUNT)
         assertEquals(1, SendTrackScalars.OUT_COUNT, "the borrowed track token")
     }
 

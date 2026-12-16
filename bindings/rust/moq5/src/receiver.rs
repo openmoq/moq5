@@ -739,6 +739,34 @@ impl<'receiver> TrackDescription<'receiver> {
         self.generation_block()
             .then_some(self.raw.init_property_type)
     }
+    /// The LOCMAF packaging version the track's catalog entry signals
+    /// (`moq_msf_track_locmaf_version`): the "version" key of its
+    /// packagingMetadata (draft-einarsson-moq-locmaf-02 section 5) when that
+    /// has one, else its locmafVersion (-01 section 5), as spelled. `None` when neither carries
+    /// one, or the library did not report the track's extension list. The
+    /// receiver decodes a LOCMAF track at this version: 0.3 and 0.4
+    /// ([`crate::LocmafVersion::from_name`] names them); a track at any other has
+    /// no delivery path.
+    #[must_use]
+    pub fn locmaf_version(&self) -> Option<&'receiver [u8]> {
+        let entries = self.extension_entries();
+        let track = sys::moq_msf_track_t {
+            struct_size: mem::size_of::<sys::moq_msf_track_t>() as u32,
+            packaging: self.raw.packaging,
+            has_packaging: true,
+            extensions: entries.as_ptr(),
+            extension_count: entries.len(),
+            ..Default::default()
+        };
+        let mut version = sys::moq_bytes_t::default();
+        // SAFETY: the track record is whole and only read; its packaging
+        // span and extension entries are owned by the track handle, valid
+        // for the receiver's life.
+        let found = unsafe { sys::moq_msf_track_locmaf_version(&track, &mut version) };
+        // SAFETY: the span the call returns borrows the same catalog
+        // storage, valid for the receiver's life.
+        found.then(|| unsafe { ffi::bytes(version) })
+    }
     /// The track's MPEG-TS record (`moq_msf_ext_mpeg2ts`): the catalog's
     /// mpeg2ts keys as parsed. `None` when the track carries none, or the
     /// library did not report the list or the record.
@@ -1884,7 +1912,8 @@ pub struct ReceiverStats {
     pub loc_order_gaps: Option<u64>,
     /// Advances the ordering stage's capacity policy forced.
     pub loc_order_forced: Option<u64>,
-    /// LOCMAF Objects (draft-einarsson-moq-locmaf-01) rebuilt as canonical
+    /// LOCMAF Objects (draft-einarsson-moq-locmaf-01 or -02, the track's
+    /// packaging version) rebuilt as canonical
     /// CMAF and handed to delivery, where the queue may still drop them.
     /// On a track subscription every LOCMAF Object received is counted once,
     /// in this counter or one of the next three.
@@ -2815,6 +2844,54 @@ mod tests {
             extension_count: entries.len(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn locmaf_version_follows_the_catalog_entry() {
+        static LOCMAF: &[u8] = b"locmaf";
+        let record = sys::moq_msf_locmaf_t {
+            struct_size: mem::size_of::<sys::moq_msf_locmaf_t>() as u32,
+            has_version: true,
+            version: ffi::span(b"0.3"),
+            ..Default::default()
+        };
+        let locmaf_entry = sys::moq_msf_track_ext_t {
+            kind: sys::MOQ_MSF_EXT_LOCMAF,
+            u: sys::moq_msf_track_ext__bindgen_ty_1 { locmaf: &record },
+        };
+        let key = sys::moq_msf_track_supplement_t {
+            struct_size: mem::size_of::<sys::moq_msf_track_supplement_t>() as u32,
+            has_packaging_metadata: true,
+            packaging_metadata: ffi::span(b"streamMapping=group;version=0.4"),
+            ..Default::default()
+        };
+        let located = |entries: &[sys::moq_msf_track_ext_t]| sys::moq_media_track_desc_t {
+            packaging: ffi::span(LOCMAF),
+            ..with_extensions(entries)
+        };
+        // locmafVersion alone.
+        let entries = [locmaf_entry];
+        let description = view(located(&entries), &entries);
+        assert_eq!(description.locmaf_version(), Some(&b"0.3"[..]));
+        // The packagingMetadata key decides.
+        let entries = [locmaf_entry, supplement_entry(&key)];
+        let description = view(located(&entries), &entries);
+        assert_eq!(description.locmaf_version(), Some(&b"0.4"[..]));
+        assert_eq!(
+            description
+                .locmaf_version()
+                .and_then(crate::LocmafVersion::from_name),
+            Some(crate::LocmafVersion::V0_4)
+        );
+        // Neither carrier, or no reported list: none.
+        let description = view(located(&[]), &());
+        assert_eq!(description.locmaf_version(), None);
+        let short = sys::moq_media_track_desc_t {
+            struct_size: sys::MOQ_MEDIA_TRACK_DESC_V0_SIZE as u32,
+            ..located(&entries)
+        };
+        let description = view(short, &entries);
+        assert_eq!(description.locmaf_version(), None);
     }
 
     #[test]

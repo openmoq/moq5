@@ -105,7 +105,7 @@ static void test_bound(void)
      * the largest payload */
     CHECK(locmaf_encode_bound_counts(256u * (4u + 100u), 256, 65536, 1u << 20,
                                      0xFFFFFFF7u, &out));
-    uint64_t want = 256u * 104u + 2560u + (10 + 20 + 42 + 70 + 19) +
+    uint64_t want = 256u * 104u + 2560u + (10 + 20 + 42 + 70 + 19 + 12) +
                     65536ull * 44u + (1ull << 20) * 8u + 0xFFFFFFF7ull;
     if (sizeof(size_t) == 8) CHECK(out == want);
     /* overflow is refused, never wrapped */

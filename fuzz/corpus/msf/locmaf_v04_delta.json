@@ -1,0 +1,11 @@
+{
+  "generatedAt": 1746104606045,
+  "deltaUpdate": [
+    { "op": "clone", "tracks": [
+      { "parentName": "video", "name": "video2", "packagingMetadata": "version=0.3" },
+      { "parentName": "video", "name": "video3" } ] },
+    { "op": "add", "tracks": [
+      { "name": "added", "packaging": "locmaf", "isLive": true, "initRef": "v",
+        "packagingMetadata": "version=0.4" } ] }
+  ]
+}

@@ -192,7 +192,7 @@ void operator delete(void *p, std::size_t, std::align_val_t al) noexcept
     ::operator delete(p, al);
 }
 
-// -- Fixtures (draft-einarsson-moq-locmaf-01, hand-built) -----------------
+// -- Fixtures (version 0.3, draft-einarsson-moq-locmaf-01, hand-built) ----
 //
 // Track A: track_ID 1, trex sample description index 1, duration 1024,
 // size 0, flags 0x02000000; clear. F1 is a full header for one 4-byte
@@ -251,6 +251,7 @@ const std::vector<uint8_t> f3_chunk = canonical("00000800", "01020304");
 moq::locmaf::track track_a()
 {
     moq::locmaf::track t;
+    t.packaging_version = moq::locmaf::version_0_3;
     t.track_id = 1;
     t.trex_default_sample_description_index = 1;
     t.trex_default_sample_duration = 1024;
@@ -304,18 +305,27 @@ int main()
         size_t len = moq_test_build_cmaf_init_trex(init, 1, 48000, trex, 1, true);
         auto t = moq::locmaf::track::from_init(moq::bytes_view(init, len));
         MOQ_CHECK(t.ok());
-        if (t.ok()) MOQ_CHECK(*t == track_a());
+        // The header gives every fact but the version, which is the
+        // catalog's: from_init leaves it unset.
+        moq::locmaf::track want = track_a();
+        want.packaging_version = moq::locmaf::version_unset;
+        if (t.ok()) MOQ_CHECK(*t == want);
 
         moq_cmaf_init_info_t ci;
         moq_cmaf_init_info_init(&ci);
         MOQ_CHECK(moq_cmaf_parse_init_sized(moq::bytes_view(init, len).raw(), &ci,
                                             sizeof(ci)) == MOQ_OK);
         auto c = moq::locmaf::track::from_cmaf(ci);
-        MOQ_CHECK(c.ok() && *c == track_a());
+        MOQ_CHECK(c.ok() && *c == want);
         // A record an older library stamped carries no header facts.
         ci.struct_size = MOQ_CMAF_INIT_INFO_SIZE_THROUGH_RESERVED;
         auto old = moq::locmaf::track::from_cmaf(ci);
         MOQ_CHECK(!old.ok() && old.error().code() == moq::errc::invalid);
+        // One that covers the encryption defaults but not the handler type
+        // and edit-list block lacks facts the whole track record needs.
+        ci.struct_size = MOQ_CMAF_INIT_INFO_SIZE_THROUGH_CONSTANT_IV;
+        auto no_handler = moq::locmaf::track::from_cmaf(ci);
+        MOQ_CHECK(!no_handler.ok() && no_handler.error().code() == moq::errc::invalid);
 
         len = moq_test_build_cmaf_init_trex(init, 1, 48000, trex, 1, false);
         auto no_trex = moq::locmaf::track::from_init(moq::bytes_view(init, len));
@@ -683,6 +693,60 @@ int main()
             MOQ_CHECK(e->reset().ok());
             auto fresh = e->encode_chunk(1, 1, view(f2_chunk));
             MOQ_CHECK(fresh.ok() && (*fresh)[0] == MOQ_LOCMAF_ELEMENT_FULL_HEADER);
+        }
+    }
+
+    // version_0_4: the version names; make refuses an unset or unknown
+    // version; on 0.4 the source's mfhd sequence numbers survive (section
+    // 15.1), on 0.3 they are rebuilt as 0.
+    {
+        MOQ_CHECK(std::string_view(moq::locmaf::version_name(moq::locmaf::version_0_4)) == "0.4");
+        MOQ_CHECK(moq::locmaf::version_from_name(moq::bytes_view("0.3")) ==
+                  moq::locmaf::version_0_3);
+        MOQ_CHECK(moq::locmaf::version_from_name(moq::bytes_view("0.5")) ==
+                  moq::locmaf::version_unset);
+        moq::locmaf::track unset = track_a();
+        unset.packaging_version = moq::locmaf::version_unset;
+        auto du = moq::locmaf::decoder::make(unset);
+        MOQ_CHECK(!du.ok() && du.error().code() == moq::errc::invalid);
+        moq::locmaf::track future = track_a();
+        future.packaging_version = static_cast<moq::locmaf::version>(5);
+        auto ef = moq::locmaf::encoder::make(future);
+        MOQ_CHECK(!ef.ok() && ef.error().code() == moq::errc::unsupported);
+
+        auto with_seq = [](std::vector<uint8_t> c, uint32_t seq) {
+            c[20] = uint8_t(seq >> 24); c[21] = uint8_t(seq >> 16);
+            c[22] = uint8_t(seq >> 8);  c[23] = uint8_t(seq);
+            return c;
+        };
+        const std::vector<uint8_t> s1 = with_seq(f1_chunk, 7), s2 = with_seq(f2_chunk, 8);
+        for (moq::locmaf::version v : {moq::locmaf::version_0_3, moq::locmaf::version_0_4}) {
+            moq::locmaf::track t = track_a();
+            t.packaging_version = v;
+            const bool v04 = v == moq::locmaf::version_0_4;
+            auto e = moq::locmaf::encoder::make(t);
+            auto d = moq::locmaf::decoder::make(t);
+            MOQ_CHECK(e.ok() && d.ok());
+            if (!e.ok() || !d.ok()) continue;
+            auto o1 = e->encode_chunk(0, 0, view(s1));
+            MOQ_CHECK(o1.ok() && e->commit().ok());
+            auto o2 = e->encode_chunk(0, 1, view(s2));
+            MOQ_CHECK(o2.ok() && e->commit().ok());
+            if (!o1.ok() || !o2.ok()) continue;
+            auto c1 = d->push(0, 0, view(*o1));
+            MOQ_CHECK(c1.ok() && c1->sequence_number() == (v04 ? 7u : 0u));
+            if (c1.ok()) {
+                auto w = moq::locmaf::write_cmaf(t, *c1);
+                MOQ_CHECK(w.ok() && same(*w, v04 ? s1 : f1_chunk));
+            }
+            auto c2 = d->push(0, 1, view(*o2));
+            MOQ_CHECK(c2.ok() && c2->sequence_number() == (v04 ? 8u : 0u));
+            if (c2.ok()) {
+                auto w = moq::locmaf::write_cmaf(t, *c2);
+                MOQ_CHECK(w.ok() && same(*w, v04 ? s2 : f2_chunk));
+            }
+            auto st = e->stats();
+            MOQ_CHECK(st.ok() && st->boxes_not_carried == 0 && st->stages_committed == 2);
         }
     }
 

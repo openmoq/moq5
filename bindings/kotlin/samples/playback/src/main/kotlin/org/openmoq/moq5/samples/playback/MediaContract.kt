@@ -45,8 +45,9 @@ internal enum class VideoFraming {
 
 /**
  * Whether a track's objects arrive as CMAF chunks: a CMAF track's do, and so
- * do a LOCMAF track's, which the service rebuilds as canonical CMAF
- * (draft-einarsson-moq-locmaf-01) before they are delivered. Such an object's
+ * do a LOCMAF track's (packaging version 0.3 or 0.4,
+ * draft-einarsson-moq-locmaf-01 or -02), which the service rebuilds as
+ * canonical CMAF before they are delivered. Such an object's
  * framing, sample table and timing are CMAF's whatever the catalog called the
  * packaging.
  */

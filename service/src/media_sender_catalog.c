@@ -356,7 +356,17 @@ moq_result_t sender_catalog_probe_r02(moq_media_sender_t *s,
 {
     moq_msf_track_t mt[3];
     if (n == 0 || n > sizeof(mt) / sizeof(mt[0])) return MOQ_ERR_INVAL;
-    for (size_t i = 0; i < n; i++) track_fill_msf(tracks[i], &mt[i]);
+    for (size_t i = 0; i < n; i++) {
+        track_fill_msf(tracks[i], &mt[i]);
+        /* A LOCMAF track's initRef, which the build assigns once the track
+         * is registered, stands in by the track's name: a 0.4 track needs
+         * one (draft-einarsson-moq-locmaf-02 section 5). */
+        if (tracks[i]->packaging == MOQ_MEDIA_PACKAGING_LOCMAF &&
+            sender_init_by_reference(tracks[i])) {
+            mt[i].has_init_ref = true;
+            mt[i].init_ref = tracks[i]->name;
+        }
+    }
     moq_msf_catalog_t cat;
     memset(&cat, 0, sizeof(cat));
     cat.struct_size = sizeof(cat);

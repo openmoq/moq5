@@ -157,10 +157,11 @@ public final class MediaReceiver: @unchecked Sendable {
         public let locOrderGaps: UInt64?
         /// Advances the ordering stage's capacity forced.
         public let locOrderForced: UInt64?
-        /// LOCMAF objects (draft-einarsson-moq-locmaf-01) decoded and handed
-        /// to delivery as canonical CMAF; the queue may still drop them. Each
-        /// LOCMAF object a track subscription receives is counted once, here
-        /// or in one of the next three.
+        /// LOCMAF objects (draft-einarsson-moq-locmaf-01 or -02, the track's
+        /// packaging version) decoded and handed to delivery as canonical
+        /// CMAF; the queue may still drop them. Each LOCMAF object a track
+        /// subscription receives is counted once, here or in one of the next
+        /// three.
         public let locmafObjectsRebuilt: UInt64?
         /// LOCMAF objects that could not be decoded: malformed, unsupported,
         /// without their reference, or refused by the per-group rules.

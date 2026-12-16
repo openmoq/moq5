@@ -110,9 +110,9 @@ if(MOQ_BUILD_TESTS)
     endif()
     add_test(NAME msf02 COMMAND test_msf02)
 
-    # draft-einarsson-moq-locmaf-01 catalog fields, in both revisions. With
-    # the LOCMAF library built, the test also pins the version the catalog
-    # gates on to the one the codec implements.
+    # LOCMAF catalog fields (draft-einarsson-moq-locmaf-01 and -02 section 5),
+    # in both MSF revisions. With the LOCMAF library built, the test also pins
+    # the catalog's spelling of each packaging version to the codec's.
     add_executable(test_msf_locmaf tests/test_msf_locmaf.c)
     target_link_libraries(test_msf_locmaf PRIVATE moq::msf)
     if(TARGET moq::locmaf)

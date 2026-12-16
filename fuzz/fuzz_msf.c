@@ -451,6 +451,22 @@ static void fuzz_accessors(const moq_msf_catalog_t *cat)
             moq_msf_packaging_metadata_find(s->packaging_metadata,
                                             "streamMapping", &v))
             check_dom_slice(v);
+        /* A LOCMAF track resolves to a version exactly when the check
+         * judges one (supported or not), and is accepted exactly for 0.3
+         * and 0.4. */
+        moq_bytes_t lv = { NULL, 0 };
+        bool resolved = moq_msf_track_locmaf_version(t, &lv);
+        moq_msf_locmaf_error_t why;
+        moq_result_t lrc = moq_msf_track_locmaf_check(t, &why);
+        if (resolved) {
+            check_dom_slice(lv);
+            bool known = (lv.len == 3 && (memcmp(lv.data, "0.3", 3) == 0 ||
+                                          memcmp(lv.data, "0.4", 3) == 0));
+            if (lv.len == 0 || (known ? lrc != MOQ_OK : lrc != MOQ_ERR_UNSUPPORTED))
+                __builtin_trap();
+        } else if (lrc == MOQ_OK || lrc == MOQ_ERR_UNSUPPORTED) {
+            __builtin_trap();
+        }
         if (!t->has_namespace)
             continue;
         moq_bytes_t fields[MOQ_MSF_NAMESPACE_MAX_FIELDS];

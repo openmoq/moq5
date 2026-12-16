@@ -2,15 +2,18 @@
 //! Header, a group decoded to its effective values and written as the
 //! canonical CMAF chunks it stands for, the same chunks encoded back to the
 //! same Objects with an explicit commit, rawBoxes both ways, the bound, the
-//! refusals and their reasons, and the counters.
+//! refusals and their reasons, and the counters; the packaging version the
+//! facts need, and the mfhd sequence numbers a 0.4 track carries.
 
 mod locmaf_support;
 
-use locmaf_support::{canonical, track, DELTA, DELTA_PAYLOAD, FULL, FULL_PAYLOAD};
+use locmaf_support::{
+    canonical, canonical_seq, track, track_at, DELTA, DELTA_PAYLOAD, FULL, FULL_PAYLOAD,
+};
 use moq5_core::Error;
 use moq5_media::cmaf::{CmafInit, Trex};
 use moq5_media::locmaf::{write_cmaf, Decoder, Encoder, Limits, ObjectKind, Reason, Track};
-use moq5_media::sys;
+use moq5_media::{sys, LocmafVersion};
 
 #[test]
 fn track_facts_come_from_the_header() {
@@ -28,6 +31,11 @@ fn track_facts_come_from_the_header() {
     assert!(!track.is_protected());
     assert_eq!(track.default_per_sample_iv_size(), 0);
     assert!(format!("{track:?}").contains("1024"));
+    // The header has no hdlr and no edit list.
+    assert_eq!(
+        (track.handler_type(), track.has_edit_list()),
+        ([0; 4], false)
+    );
 
     // A header without the track's trex is not one LOCMAF can use.
     let mut segment = locmaf_support::init_segment();
@@ -319,4 +327,111 @@ fn a_header_from_an_older_record_is_refused() {
     // SAFETY: the record's spans point into `init`, alive here.
     let older = unsafe { moq5_media::cmaf::InitInfo::from_raw(&raw) };
     assert_eq!(Track::from_init(older).expect_err("refused"), Error::INVAL);
+}
+
+#[test]
+fn a_header_record_without_its_handler_facts_is_refused() {
+    // A record that covers the encryption defaults but stops before the
+    // handler type and edit-list block lacks facts a track record through
+    // its facts block needs.
+    let init = CmafInit::parse(locmaf_support::init_segment()).expect("the test header parses");
+    let mut raw = *init.info().raw();
+    raw.struct_size = (std::mem::offset_of!(sys::moq_cmaf_init_info_t, default_constant_iv)
+        + std::mem::size_of::<sys::moq_bytes_t>()) as u32;
+    // SAFETY: the record's spans point into `init`, alive here.
+    let short = unsafe { moq5_media::cmaf::InitInfo::from_raw(&raw) };
+    assert_eq!(Track::from_init(short).expect_err("refused"), Error::INVAL);
+}
+
+#[test]
+fn the_facts_need_a_packaging_version() {
+    // The header gives every fact but the version, which is the catalog's.
+    let init = CmafInit::parse(locmaf_support::init_segment()).expect("the test header parses");
+    let unset = Track::from_init(init.info()).expect("the header is one LOCMAF can use");
+    assert_eq!(unset.packaging_version(), None);
+    assert_eq!(
+        Decoder::new(&unset, Limits::default()).expect_err("refused"),
+        Error::INVAL
+    );
+    assert_eq!(
+        Encoder::new(&unset, Limits::default()).expect_err("refused"),
+        Error::INVAL
+    );
+    let future = unset.with_packaging_version(LocmafVersion::from_code(5));
+    assert_eq!(
+        future.packaging_version(),
+        Some(LocmafVersion::from_code(5))
+    );
+    assert_eq!(
+        Decoder::new(&future, Limits::default()).expect_err("refused"),
+        Error::UNSUPPORTED
+    );
+    assert_eq!(track().packaging_version(), Some(LocmafVersion::V0_3));
+    // The crate's codes are the library's.
+    assert_eq!(LocmafVersion::V0_3.code(), sys::MOQ_LOCMAF_VERSION_0_3);
+    assert_eq!(LocmafVersion::V0_4.code(), sys::MOQ_LOCMAF_VERSION_0_4);
+    for version in [
+        LocmafVersion::V0_3,
+        LocmafVersion::V0_4,
+        LocmafVersion::from_code(5),
+    ] {
+        // SAFETY: a pure function returning a static string.
+        let name =
+            unsafe { std::ffi::CStr::from_ptr(sys::moq_locmaf_version_name(version.code())) };
+        assert_eq!(version.name().unwrap_or(""), name.to_str().expect("ASCII"));
+    }
+    // The crate reads a catalog spelling as the library does: exact bytes.
+    for spelling in [&b"0.3"[..], b"0.4", b"0.5", b"0.30", b" 0.3", b"0.3\0", b""] {
+        // SAFETY: a pure function reading the span for the call.
+        let code = unsafe {
+            sys::moq_locmaf_version_from_name(sys::moq_bytes_t {
+                data: spelling.as_ptr(),
+                len: spelling.len(),
+            })
+        };
+        assert_eq!(
+            LocmafVersion::from_name(spelling).map_or(sys::MOQ_LOCMAF_VERSION_UNSET, |v| v.code()),
+            code,
+            "{spelling:?}"
+        );
+    }
+}
+
+#[test]
+fn a_04_track_keeps_its_sequence_numbers() {
+    // The same two chunks, their mfhd sequence numbers 7 and 8: a 0.4 track
+    // carries them (draft-einarsson-moq-locmaf-02 section 15.1), a 0.3
+    // track rebuilds them as 0.
+    let sources = [
+        canonical_seq(0, &FULL_PAYLOAD, 7),
+        canonical_seq(1024, &DELTA_PAYLOAD, 8),
+    ];
+    for version in [LocmafVersion::V0_3, LocmafVersion::V0_4] {
+        let track = track_at(version);
+        let v04 = version == LocmafVersion::V0_4;
+        let mut encoder = Encoder::new(&track, Limits::default()).expect("an encoder");
+        let mut decoder = Decoder::new(&track, Limits::default()).expect("a decoder");
+        for (object, source) in sources.iter().enumerate() {
+            let object_id = object as u64;
+            let wire = encoder.encode_chunk(0, object_id, source).expect("encodes");
+            encoder.commit();
+            let chunk = decoder.push(0, object_id, &wire).expect("decodes");
+            let seq = 7 + object as u32;
+            assert_eq!(chunk.sequence_number(), if v04 { seq } else { 0 });
+            let payload = if object == 0 {
+                &FULL_PAYLOAD
+            } else {
+                &DELTA_PAYLOAD
+            };
+            let want = if v04 {
+                source.clone()
+            } else {
+                canonical(1024 * object_id, payload)
+            };
+            assert_eq!(write_cmaf(&track, &chunk).expect("consistent"), want);
+        }
+        let stats = encoder.stats().expect("the counters");
+        assert_eq!(stats.boxes_not_carried, Some(0));
+        assert_eq!(stats.stages_committed, 2);
+    }
 }

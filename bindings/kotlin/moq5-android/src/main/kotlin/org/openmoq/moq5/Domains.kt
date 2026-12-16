@@ -63,6 +63,36 @@ public value class ReceiverFatalCode(public val value: ULong) {
 }
 
 /**
+ * A LOCMAF packaging version (`moq_locmaf_version_t`): the version a LOCMAF
+ * track's catalog entry names and its Objects are encoded at. The value space
+ * is open, as [MoqVersion]'s is: a version this build does not name is carried
+ * as itself, and the C refuses one it does not implement (`UNSUPPORTED`).
+ * Zero is `MOQ_LOCMAF_VERSION_UNSET`, which no track has: it is rejected at
+ * construction, and a track that names no version is a `null` one.
+ */
+@JvmInline
+public value class LocmafVersion(public val code: UInt) {
+    init {
+        require(code != 0u) { "version code 0 is MOQ_LOCMAF_VERSION_UNSET, not a version; leave the version null instead" }
+    }
+
+    override fun toString(): String =
+        when (code) {
+            3u -> "LocmafVersion.V0_3"
+            4u -> "LocmafVersion.V0_4"
+            else -> "LocmafVersion($code)"
+        }
+
+    public companion object {
+        /** Version 0.3, draft-einarsson-moq-locmaf-01 (`MOQ_LOCMAF_VERSION_0_3`). */
+        public val V0_3: LocmafVersion = LocmafVersion(3u)
+
+        /** Version 0.4, draft-einarsson-moq-locmaf-02 (`MOQ_LOCMAF_VERSION_0_4`). */
+        public val V0_4: LocmafVersion = LocmafVersion(4u)
+    }
+}
+
+/**
  * A MoQ Request ID, `uint64_t` on the wire
  * (`core/include/moq/session.h`). Full width, unsigned.
  */

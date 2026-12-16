@@ -168,6 +168,13 @@ moq_result_t sender_check_extensions(const moq_media_track_cfg_t *cfg,
     }
     bool is_ts = cfg->packaging == MOQ_MEDIA_PACKAGING_MPEG2TS;
     if ((*rec != NULL) != is_ts) return MOQ_ERR_INVAL;
+    /* A LOCMAF track's packagingMetadata is the service's too: it carries
+     * the packaging version (draft-einarsson-moq-locmaf-02 section 5). */
+    if (cfg->packaging == MOQ_MEDIA_PACKAGING_LOCMAF && *supp) {
+        moq_msf_track_supplement_t sp;
+        sender_supp_read(*supp, &sp);
+        if (sp.has_packaging_metadata) return MOQ_ERR_INVAL;
+    }
     return MOQ_OK;
 }
 
@@ -175,22 +182,39 @@ moq_result_t sender_check_extensions(const moq_media_track_cfg_t *cfg,
 /* Deep-copy the checked records into one block -- the entries in kind
  * order, then each record with what it owns (the MPEG2TS record's SI PIDs
  * and names, the supplement's packagingMetadata) -- so the caller's buffers
- * need not outlive add_track; a LOCMAF track's own record is added last.
- * Every size is checked before the one allocation, and nothing is changed
- * on failure. */
+ * need not outlive add_track. A LOCMAF track's version is the service's to
+ * write: a 0.3 track's own record is added last; a 0.4 track's supplement
+ * (the application's, or one of its own) carries packagingMetadata
+ * "version=0.4". Every size is checked before the one allocation, and
+ * nothing is changed on failure. */
 moq_result_t sender_copy_extensions(moq_media_sender_t *s,
                                     moq_media_track_t *t,
                                     const moq_msf_mpeg2ts_t *src,
                                     const moq_msf_track_supplement_t *supp_src)
 {
     bool lm = t->packaging == MOQ_MEDIA_PACKAGING_LOCMAF;
-    size_t entries = (src ? 1u : 0u) + (supp_src ? 1u : 0u) + (lm ? 1u : 0u);
+    /* draft-einarsson-moq-locmaf-02 section 5. */
+    static const char lm_v04_pm[] = "version=" MOQ_MSF_LOCMAF_VERSION_0_4;
+#ifdef MOQ_SERVICE_HAVE_LOCMAF
+    bool lm04 = lm && t->lm_version == MOQ_LOCMAF_VERSION_0_4;
+#else
+    bool lm04 = false;   /* add_track refused the track */
+#endif
+    bool lm03 = lm && !lm04;
+    bool has_supp = supp_src != NULL || lm04;
+    size_t entries = (src ? 1u : 0u) + (has_supp ? 1u : 0u) + (lm03 ? 1u : 0u);
     if (entries == 0) return MOQ_OK;
     moq_msf_track_supplement_t supp;
+    moq_msf_track_supplement_init(&supp);
     moq_bytes_t pm = { NULL, 0 };
     if (supp_src) {
         sender_supp_read(supp_src, &supp);
         if (supp.has_packaging_metadata) pm = supp.packaging_metadata;
+    }
+    if (lm04) {
+        /* sender_check_extensions refused an application's own. */
+        supp.has_packaging_metadata = true;
+        pm = (moq_bytes_t){ (const uint8_t *)lm_v04_pm, sizeof(lm_v04_pm) - 1u };
     }
     size_t pids = src ? src->si_pid_count * sizeof(uint32_t) : 0u;
     size_t need = sender_align8(entries * sizeof(moq_msf_track_ext_t));
@@ -203,13 +227,13 @@ moq_result_t sender_copy_extensions(moq_media_sender_t *s,
          src->timestamp_mode_name.len > SIZE_MAX - 8u ||
          !sender_sum_fits(&need, sender_align8(src->timestamp_mode_name.len))))
         return MOQ_ERR_INVAL;
-    if (supp_src &&
+    if (has_supp &&
         (!sender_sum_fits(&need,
                           sender_align8(sizeof(moq_msf_track_supplement_t))) ||
          pm.len > SIZE_MAX - 8u ||
          !sender_sum_fits(&need, sender_align8(pm.len))))
         return MOQ_ERR_INVAL;
-    if (lm && !sender_sum_fits(&need, sender_align8(sizeof(moq_msf_locmaf_t))))
+    if (lm03 && !sender_sum_fits(&need, sender_align8(sizeof(moq_msf_locmaf_t))))
         return MOQ_ERR_INVAL;
     uint8_t *blk = (uint8_t *)s->alloc.alloc(need, s->alloc.ctx);
     if (!blk) return MOQ_ERR_NOMEM;
@@ -247,7 +271,7 @@ moq_result_t sender_copy_extensions(moq_media_sender_t *s,
         list[k].kind = MOQ_MSF_EXT_MPEG2TS;
         list[k++].u.mpeg2ts = rec;
     }
-    if (supp_src) {
+    if (has_supp) {
         /* Only the fields sender_check_supplement admits; every other one
          * stays absent. */
         moq_msf_track_supplement_t *rec =
@@ -269,15 +293,14 @@ moq_result_t sender_copy_extensions(moq_media_sender_t *s,
         list[k].kind = MOQ_MSF_EXT_SUPPLEMENT;
         list[k++].u.supplement = rec;
     }
-    if (lm) {
-        /* draft-einarsson-moq-locmaf-01 section 5: the version this build
-         * encodes (static bytes). */
+    if (lm03) {
+        /* draft-einarsson-moq-locmaf-01 section 5 (static bytes). */
         moq_msf_locmaf_t *rec = (moq_msf_locmaf_t *)(void *)(blk + off);
         off += sender_align8(sizeof(*rec));
         moq_msf_locmaf_init(rec);
         rec->has_version = true;
-        rec->version = (moq_bytes_t){ (const uint8_t *)MOQ_MSF_LOCMAF_VERSION,
-                                      sizeof(MOQ_MSF_LOCMAF_VERSION) - 1u };
+        rec->version = (moq_bytes_t){ (const uint8_t *)MOQ_MSF_LOCMAF_VERSION_0_3,
+                                      sizeof(MOQ_MSF_LOCMAF_VERSION_0_3) - 1u };
         list[k].kind = MOQ_MSF_EXT_LOCMAF;
         list[k++].u.locmaf = rec;
     }
