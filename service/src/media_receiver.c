@@ -55,6 +55,7 @@
 #define RECEIVER_PARSE_STACK_SAMPLES 64u
 #define RECEIVER_DEFAULT_SAP_RECORDS 256u  /* bounded SAP-record queue depth */
 #define RECEIVER_DEFAULT_MT_RECORDS  256u  /* bounded media-timeline queue depth */
+#define RECEIVER_EVENT_QUEUE          64u  /* bounded event-timeline Object queue */
 #define RECEIVER_DEFAULT_STREAM_TERMINALS 64u /* stream-terminal lane depth */
 #define RECEIVER_DEFAULT_TS_SLOTS    64u      /* MPEG2TS reorder slots per track */
 #define RECEIVER_DEFAULT_TS_WINDOW_US 300000u /* MPEG2TS reorder window */
@@ -562,6 +563,9 @@ struct moq_media_track {
     bool             is_event_timeline;
     bool             is_media_timeline;
     bool             is_sap_timeline;
+    /* Application event timeline (poll_event): last surfaced Group. */
+    bool             ev_has_last;
+    uint64_t         ev_last_group;
     bool             sap_has_last;
     uint64_t         sap_last_group;
     uint64_t         sap_last_object;
@@ -919,6 +923,14 @@ struct moq_media_receiver {
      * queue: plain values, drop-oldest under-poll. */
     moq_media_timeline_record_t *mts;
     uint32_t         mt_cap, mt_head, mt_tail;
+    /* Bounded queue of application event-timeline Objects (poll_event). Each
+     * entry owns its payload ref; drop-oldest under-poll. */
+    struct receiver_event_entry {
+        moq_media_track_t *track;
+        uint64_t           group_id, object_id;
+        moq_rcbuf_t       *payload;
+    } evq[RECEIVER_EVENT_QUEUE];
+    uint32_t         evq_head, evq_tail;
     bool             fatal;
     uint64_t         fatal_code;
     moq_media_receiver_stats_t stats;    /* counter fields only */
@@ -2535,9 +2547,9 @@ static moq_media_track_t *receiver_track_build(moq_media_receiver_t *r,
      * derived and this build parses it; the policy above can take either
      * away. */
     bool policy = receiver_track_policy_ok(mt, src, &init);
-    if (t->is_sap_timeline || t->is_media_timeline)
+    if (t->is_event_timeline || t->is_media_timeline)
         t->has_path = policy;
-    else if (!t->is_event_timeline)
+    else
         t->has_media_path = t->has_path =
             policy && irc == MOQ_OK && receiver_parse_probe(r, d);
     if (!t->has_ns_fields)
@@ -4688,6 +4700,15 @@ static void receiver_auth_fail(moq_media_receiver_t *r,
                 r->mts[out++ % r->mt_cap] = r->mts[in % r->mt_cap];
         }
         r->mt_tail = out;
+        out = r->evq_head;
+        for (uint32_t in = r->evq_head; in != r->evq_tail; in++) {
+            struct receiver_event_entry *e = &r->evq[in % RECEIVER_EVENT_QUEUE];
+            if (e->track != t)
+                r->evq[out++ % RECEIVER_EVENT_QUEUE] = *e;
+            else if (e->payload)
+                moq_rcbuf_decref(e->payload);
+        }
+        r->evq_tail = out;
     }
     pthread_mutex_unlock(&r->mu);
     if (t) {
@@ -7843,6 +7864,57 @@ static void mt_queue_push(moq_media_receiver_t *r, moq_media_track_t *track,
     r->mt_tail++;
 }
 
+/* Queue one Object of an application event timeline for poll_event. Takes
+ * over / releases the facade object's refs. A re-send (Group not past the
+ * last surfaced one) is dropped; the payload is not parsed. */
+static void receiver_on_event_object(moq_media_receiver_t *r,
+                                     moq_media_track_t *track,
+                                     moq_sub_object_t *so)
+{
+    if (so->status == MOQ_OBJECT_END_OF_TRACK) {
+        receiver_mark_track_ended(r, track);
+        moq_sub_object_cleanup(so);
+        return;
+    }
+    if (so->status != MOQ_OBJECT_NORMAL || !so->payload ||
+        moq_rcbuf_len(so->payload) == 0) {
+        moq_sub_object_cleanup(so);
+        return;
+    }
+    pthread_mutex_lock(&r->mu);
+    bool wanted = track->desired_subscribed;
+    pthread_mutex_unlock(&r->mu);
+    if (!wanted) { moq_sub_object_cleanup(so); return; }
+    if (!receiver_timeline_payload_ok(r, track, so, MOQ_MEDIA_PARSE_DROP_MEDIA_TIMELINE)) {
+        moq_sub_object_cleanup(so);
+        return;
+    }
+
+    moq_rcbuf_t *dropped = NULL;
+    pthread_mutex_lock(&r->mu);
+    if (track->ev_has_last && so->group_id <= track->ev_last_group) {
+        pthread_mutex_unlock(&r->mu);
+        moq_sub_object_cleanup(so);
+        return;
+    }
+    if (r->evq_tail - r->evq_head >= RECEIVER_EVENT_QUEUE) {
+        dropped = r->evq[r->evq_head % RECEIVER_EVENT_QUEUE].payload;
+        r->evq_head++;
+    }
+    struct receiver_event_entry *e = &r->evq[r->evq_tail % RECEIVER_EVENT_QUEUE];
+    e->track = track;
+    e->group_id = so->group_id;
+    e->object_id = so->object_id;
+    e->payload = so->payload;
+    so->payload = NULL;           /* the queue owns it now */
+    r->evq_tail++;
+    track->ev_has_last = true;
+    track->ev_last_group = so->group_id;
+    pthread_mutex_unlock(&r->mu);
+    if (dropped) moq_rcbuf_decref(dropped);
+    moq_sub_object_cleanup(so);
+}
+
 /* Parse an MSF §7.1.1 explicit media-timeline object and enqueue its NEW records
  * (those with a media Location past this track's last surfaced one). Takes over /
  * releases the facade object's refs (the caller must NOT also cleanup).
@@ -9255,7 +9327,7 @@ static void receiver_hook(moq_endpoint_t *ep, moq_session_t *session,
         else if (t->is_media_timeline)
             receiver_on_media_timeline_object(r, t, &obj, now_us);
         else if (t->is_event_timeline)
-            moq_sub_object_cleanup(&obj);
+            receiver_on_event_object(r, t, &obj);
         else if (track_is_ts(t))
             receiver_on_ts_object(r, t, &obj, now_us);
         else if (track_is_locmaf(t))
@@ -9781,6 +9853,11 @@ static void receiver_free(moq_media_receiver_t *r)
     if (r->mts)
         r->alloc.free(r->mts, r->mt_cap * sizeof(moq_media_timeline_record_t),
                       r->alloc.ctx);
+    while (r->evq_head != r->evq_tail) {
+        moq_rcbuf_t *p = r->evq[r->evq_head % RECEIVER_EVENT_QUEUE].payload;
+        if (p) moq_rcbuf_decref(p);
+        r->evq_head++;
+    }
     if (r->ns_parts)
         r->alloc.free(r->ns_parts,
                       r->namespace_.count * sizeof(moq_bytes_t),
@@ -10190,6 +10267,7 @@ bool moq_media_receiver_has_input_internal(moq_media_receiver_t *r)
     bool have = (r->ev_tail != r->ev_head) ||
                 (r->obj_tail - r->obj_head != r->catalog_objects_queued) ||
                 (r->sap_tail != r->sap_head) || (r->mt_tail != r->mt_head) ||
+                (r->evq_tail != r->evq_head) ||
                 (r->parse_drop_pending_count > 0) ||
                 (r->local_failure_pending_count > 0) ||
                 (r->fill_ready_count > 0) || st_head_pollable_locked(r);
@@ -10206,6 +10284,7 @@ moq_result_t moq_media_receiver_wait(moq_media_receiver_t *r,
     bool have = (r->ev_tail != r->ev_head) ||
                 (r->obj_tail - r->obj_head != r->catalog_objects_queued) ||
                 (r->sap_tail != r->sap_head) || (r->mt_tail != r->mt_head) ||
+                (r->evq_tail != r->evq_head) ||
                 (r->parse_drop_pending_count > 0) ||
                 (r->local_failure_pending_count > 0) ||
                 (r->fill_ready_count > 0) || st_head_pollable_locked(r);
@@ -10220,6 +10299,7 @@ moq_result_t moq_media_receiver_wait(moq_media_receiver_t *r,
     have = (r->ev_tail != r->ev_head) ||
            (r->obj_tail - r->obj_head != r->catalog_objects_queued) ||
            (r->sap_tail != r->sap_head) || (r->mt_tail != r->mt_head) ||
+                (r->evq_tail != r->evq_head) ||
            (r->parse_drop_pending_count > 0) ||
            (r->local_failure_pending_count > 0) ||
            (r->fill_ready_count > 0) || st_head_pollable_locked(r);
@@ -11375,6 +11455,41 @@ moq_result_t moq_media_receiver_poll_media_timeline(
     return MOQ_OK;
 }
 
+moq_result_t moq_media_receiver_poll_event(moq_media_receiver_t *r,
+                                           moq_media_event_object_t *out,
+                                           size_t out_size)
+{
+    if (!r || !out || out_size < sizeof(*out))
+        return MOQ_ERR_INVAL;
+    memset(out, 0, sizeof(*out));
+    pthread_mutex_lock(&r->mu);
+    if (r->evq_tail == r->evq_head) {
+        bool fatal = r->fatal;
+        pthread_mutex_unlock(&r->mu);
+        if (fatal || moq_endpoint_is_closed(r->ep)) return MOQ_ERR_CLOSED;
+        return MOQ_DONE;
+    }
+    struct receiver_event_entry e = r->evq[r->evq_head % RECEIVER_EVENT_QUEUE];
+    r->evq_head++;
+    pthread_mutex_unlock(&r->mu);
+    out->struct_size = (uint32_t)sizeof(*out);
+    out->track = e.track;
+    out->group_id = e.group_id;
+    out->object_id = e.object_id;
+    out->payload_ref = e.payload;
+    out->payload = (moq_bytes_t){ moq_rcbuf_data(e.payload),
+                                  moq_rcbuf_len(e.payload) };
+    return MOQ_OK;
+}
+
+void moq_media_event_object_cleanup(moq_media_event_object_t *obj)
+{
+    if (!obj || obj->struct_size < sizeof(*obj)) return;
+    if (obj->payload_ref) moq_rcbuf_decref(obj->payload_ref);
+    obj->payload_ref = NULL;
+    obj->payload = (moq_bytes_t){ NULL, 0 };
+}
+
 moq_result_t moq_media_receiver_get_stats(const moq_media_receiver_t *r,
                                           moq_media_receiver_stats_t *out,
                                           size_t out_size)
@@ -12169,7 +12284,7 @@ void moq_media_receiver_test_push_object_ex(moq_media_receiver_t *r, moq_media_t
     else if (track->is_media_timeline)
         receiver_on_media_timeline_object(r, track, &so, 0);
     else if (track->is_event_timeline)
-        moq_sub_object_cleanup(&so);
+        receiver_on_event_object(r, track, &so);
     else if (track_is_ts(track))
         receiver_on_ts_object(r, track, &so, 0);
     else if (track_is_locmaf(track))

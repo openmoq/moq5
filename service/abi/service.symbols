@@ -16,6 +16,7 @@ moq_endpoint_stop
 moq_endpoint_wait
 moq_endpoint_wake
 moq_media_auth_cfg_init_sized
+moq_media_event_object_cleanup
 moq_media_fetch_cfg_init
 moq_media_fetch_cfg_init_sized
 moq_media_merge_cfg_init_sized
@@ -48,6 +49,7 @@ moq_media_receiver_get_info
 moq_media_receiver_get_stats
 moq_media_receiver_is_closed
 moq_media_receiver_is_fatal
+moq_media_receiver_poll_event
 moq_media_receiver_poll_media_timeline
 moq_media_receiver_poll_object
 moq_media_receiver_poll_object_within
@@ -63,6 +65,7 @@ moq_media_receiver_track_subscribe_cfg_init_sized
 moq_media_receiver_unsubscribe_track
 moq_media_receiver_wait
 moq_media_receiver_withdraw_fetch
+moq_media_sender_add_event_track
 moq_media_sender_add_track
 moq_media_sender_attach
 moq_media_sender_callbacks_init
@@ -92,6 +95,7 @@ moq_media_sender_track_has_subscriber
 moq_media_sender_track_subscriptions
 moq_media_sender_wait
 moq_media_sender_write
+moq_media_sender_write_event
 moq_media_sender_write_mpeg2ts
 moq_media_track_cfg_init
 moq_media_track_cfg_init_sized
