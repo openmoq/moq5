@@ -971,9 +971,16 @@ void sender_hook(moq_endpoint_t *ep, moq_session_t *session,
      * session is network-thread confined and nothing the facade touches
      * re-enters s->mu, so this cannot deadlock with the app thread. */
     pthread_mutex_lock(&s->mu);
+    bool was_finalized = s->complete_finalized;
     if (s->ready && !s->fatal)
         sender_drain(s, now_us);
+    /* A completion the drain finalizes removes its tracks after this pass's
+     * teardown has run: retiring them, and the terminal catalog held behind
+     * that, fall to the next pass. Ask for it here, since with nothing in
+     * flight no transport event would start one. */
+    bool finalized_now = !was_finalized && s->complete_finalized;
     pthread_mutex_unlock(&s->mu);
+    if (finalized_now) moq_endpoint_wake(s->ep);
 
     /* MSF §11.3 step 1: finish converting tracks' live subscribers (Track Ended)
      * BEFORE the conversion catalog publishes. Strict ordering -- the done is

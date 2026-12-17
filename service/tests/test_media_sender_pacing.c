@@ -88,6 +88,14 @@ bool moq_media_sender_test_timeline_held(moq_media_sender_t *s);
 void moq_media_sender_test_set_alloc(const moq_alloc_t *alloc);
 void moq_media_sender_test_refuse_catalog_build(moq_media_sender_t *s);
 void moq_media_sender_test_refuse_teardown_end(moq_media_sender_t *s, uint32_t n);
+void moq_media_sender_test_set_ep(moq_media_sender_t *s, moq_endpoint_t *ep);
+/* Bare endpoint whose facade only records wakes (endpoint.c). */
+moq_endpoint_t *moq_endpoint_test_make_bare(void);
+void moq_endpoint_test_free_bare(moq_endpoint_t *ep);
+size_t moq_endpoint_test_probe_size(void);
+moq_result_t moq_endpoint_test_install_probe(moq_endpoint_t *ep, void *storage,
+                                             size_t size, int report);
+unsigned moq_endpoint_test_probe_wakes(const void *probe);
 
 /* -- Trace ------------------------------------------------------------- *
  * One record per object the PEER actually received, in arrival order, tagged
@@ -5133,6 +5141,138 @@ out:
     else         printf("FAIL: %s (%d diagnostics)\n", label, nf);
 }
 
+/* One sender pass, then the pair runs until quiet. Returns how many units
+ * the pair carried from the sender's session to its peer: output the
+ * transport took, whose completion a managed transport reports with a pump
+ * of its own. */
+static size_t tlc_drive_carried(tlc_t *x, uint64_t now)
+{
+    x->pass++;
+    moq_media_sender_test_pump(x->s, moq_simpair_client(x->sp), now);
+    size_t carried = 0;
+    bool quiet = false;
+    for (int i = 0; i < 64 && !quiet; i++) {
+        size_t to_server = 0, to_client = 0;
+        if (moq_simpair_step_directional(x->sp, &to_server, &to_client) != MOQ_OK)
+            break;
+        carried += to_server;
+        quiet = to_server == 0 && to_client == 0;
+    }
+    MOQ_TEST_CHECK(quiet);
+    tlc_collect(x, now);
+    return carried;
+}
+
+/* ===================================================================== *
+ *  complete() after the track's own end has gone out.
+ *
+ *  Nothing is in flight when complete() is called, so a managed transport
+ *  pumps the sender for two reasons only: a wake the sender asked for, or
+ *  the completion of output it handed over. The endpoint here records each
+ *  wake; one pass serves every request pending when it starts, and nothing
+ *  else starts one. The pass complete() asks for finalizes the completion
+ *  and hands nothing over; the removed track's retirement and the terminal
+ *  catalog held behind it are then owed, and a pass that leaves output owed
+ *  must have asked for another or handed the transport something. The
+ *  terminal catalog reaches the peer after the track's request has finished,
+ *  and nothing stays owed.
+ * ===================================================================== */
+static void test_complete_after_end_wakes(moq_version_t version, bool push,
+                                          const char *label)
+{
+    int before = failures;
+    test_alloc_state_t as = {0};
+    moq_alloc_t alloc = test_allocator(&as);
+    tlc_t x;
+    memset(&x, 0, sizeof(x));
+    uint64_t now = 1000;
+    moq_endpoint_t *ep = NULL;
+    void *probe = NULL;
+    x.sp = tlc_pair_config(&alloc, 0, version, NULL, NULL);
+    if (!x.sp) { failures++; goto out; }
+    x.push = push;
+    x.forward = push;
+    g_ns[0] = MOQ_BYTES_LITERAL("svc");
+    g_ns[1] = MOQ_BYTES_LITERAL("complete-after-end");
+    moq_media_sender_cfg_t cfg;
+    moq_media_sender_cfg_init_live_sized(&cfg, sizeof(cfg));
+    cfg.namespace_ = (moq_namespace_t){ g_ns, 2 };
+    cfg.publish_tracks = push;
+    cfg.catalog_refresh_interval_us = UINT64_MAX;
+    x.s = moq_media_sender_test_new_cfg(&cfg);
+    if (!x.s) { failures++; goto out; }
+    x.v = add_track(x.s, "v", MOQ_MEDIA_TYPE_VIDEO);
+    if (!x.v) { failures++; goto out; }
+    for (int i = 0; i < 16 && !moq_media_sender_is_ready(x.s); i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK(moq_media_sender_is_ready(x.s));
+    if (!push) {
+        MOQ_TEST_CHECK(tlc_subscribe(&x, TLC_CAT, MOQ_MSF_CATALOG_TRACK_NAME, now));
+        MOQ_TEST_CHECK(tlc_subscribe(&x, TLC_V, "v", now));
+    }
+    MOQ_TEST_CHECK(tlc_write(&x, 0x60, true, MOQ_SAP_TYPE_1, 0) == MOQ_OK);
+    MOQ_TEST_CHECK(moq_media_sender_end_track(x.s, x.v) == MOQ_OK);
+    for (int i = 0; i < 8; i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_V), 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_STATUS, TLC_V), 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_first_complete_catalog(&x), -1);
+    MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+
+    size_t probe_size = moq_endpoint_test_probe_size();
+    ep = moq_endpoint_test_make_bare();
+    probe = calloc(1, probe_size);
+    if (!ep || !probe ||
+        moq_endpoint_test_install_probe(ep, probe, probe_size, 0) != MOQ_OK) {
+        failures++;
+        goto out;
+    }
+    moq_media_sender_test_set_ep(x.s, ep);
+    MOQ_TEST_CHECK(moq_media_sender_complete(x.s) == MOQ_OK);
+    unsigned served = 0;
+    size_t carried = 0;
+    MOQ_TEST_CHECK(moq_endpoint_test_probe_wakes(probe) > served);
+    for (int pumps = 0;
+         (served < moq_endpoint_test_probe_wakes(probe) || carried) && pumps < 16;
+         pumps++) {
+        served = moq_endpoint_test_probe_wakes(probe);
+        carried = tlc_drive_carried(&x, now);
+        if (moq_media_sender_test_has_pending_output(x.s) && !carried)
+            MOQ_TEST_CHECK(moq_endpoint_test_probe_wakes(probe) > served);
+    }
+    MOQ_TEST_CHECK_EQ_U64(served, moq_endpoint_test_probe_wakes(probe));
+    MOQ_TEST_CHECK_EQ_U64(carried, 0);
+
+    int term = tlc_first_complete_catalog(&x);
+    MOQ_TEST_CHECK(term >= 0);
+    if (term >= 0) {
+        MOQ_TEST_CHECK(x.log[term].cat_terminal);
+        int done = tlc_find(&x, TLC_DONE, TLC_V, false);
+        MOQ_TEST_CHECK(done >= 0 && done < term);
+    }
+    MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(x.s));
+    MOQ_TEST_CHECK(!moq_media_sender_test_complete_failed(x.s));
+    MOQ_TEST_CHECK(!x.overflow && !x.unexpected);
+out:
+    if (x.s) {
+        moq_media_sender_test_set_ep(x.s, NULL);   /* the bare endpoint is the test's */
+        moq_media_sender_test_free(x.s);
+    }
+    moq_endpoint_test_free_bare(ep);
+    free(probe);
+    if (x.sp) {
+        moq_event_t ev;
+        while (moq_session_poll_events(moq_simpair_client(x.sp), &ev, 1) == 1)
+            moq_event_cleanup(&ev);
+        while (moq_session_poll_events(moq_simpair_server(x.sp), &ev, 1) == 1)
+            moq_event_cleanup(&ev);
+        moq_simpair_destroy(x.sp);
+    }
+    MOQ_TEST_CHECK(as.balance == 0);
+    int nf = failures - before;
+    if (nf == 0) printf("PASS: %s\n", label);
+    else         printf("FAIL: %s (%d diagnostics)\n", label, nf);
+}
+
 /* ===================================================================== *
  *  The terminal catalog finishes the catalog's own deliveries.
  *
@@ -6471,6 +6611,12 @@ int main(void)
     test_complete_control_order(true, false);
     test_complete_control_order(false, false);
     test_complete_control_order(true, true);
+    test_complete_after_end_wakes(MOQ_VERSION_DRAFT_18, true,
+                                  "pacing_complete_after_end_wakes_push_d18");
+    test_complete_after_end_wakes(MOQ_VERSION_DRAFT_22, true,
+                                  "pacing_complete_after_end_wakes_push_d22");
+    test_complete_after_end_wakes(MOQ_VERSION_DRAFT_18, false,
+                                  "pacing_complete_after_end_wakes_pull_d18");
     static const cf_case_t finish_cases[] = {
         { .label = "pacing_catalog_finish_pull_d18", .version = MOQ_VERSION_DRAFT_18,
           .catalog_sub = true, .late_join = true },

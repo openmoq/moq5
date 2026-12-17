@@ -3634,4 +3634,11 @@ void moq_endpoint_test_probe_set_service(void *probe, void (*fn)(void *), void *
     p->service_ctx = ctx;
 }
 
+/* How many wakes the endpoint has asked of the facade so far. */
+unsigned moq_endpoint_test_probe_wakes(const void *probe);
+unsigned moq_endpoint_test_probe_wakes(const void *probe)
+{
+    return probe ? ((const struct ep_test_probe *)probe)->wakes : 0;
+}
+
 #endif /* MOQ_MEDIA_SENDER_TESTING || MOQ_MEDIA_RECEIVER_TESTING */
