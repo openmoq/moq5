@@ -2518,6 +2518,11 @@ struct moq_session {
     size_t           fetch_cancel_tomb_cap;
     size_t           fetch_cancel_tomb_count;
 
+    /* One past the newest FETCH request ID this side sent (0 before the
+     * first). A late data stream for an older FETCH whose cancel has left
+     * fetch_cancel_tombs is stopped, not treated as an unknown request. */
+    uint64_t         fetch_sent_id_end;
+
     /* Bounded grace cache of request IDs of publisher-role fetches this side
      * ABORTED (moq_session_abort_fetch): the slot is freed at abort, and on
      * profiles whose cancellation is a control message (draft-16 FETCH_CANCEL)
