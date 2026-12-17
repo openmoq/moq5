@@ -1891,6 +1891,40 @@ MOQ_API moq_result_t moq_media_receiver_poll_media_timeline(
     moq_media_timeline_record_t *out,
     size_t out_size);
 
+/* -- Application event timelines (MSF-02 8, any other eventType) ------- *
+ * An "eventtimeline" track that is neither the CMSF SAP timeline nor a media
+ * timeline (for example a SCTE-35 track, eventType
+ * "urn:scte:scte35:2022:bin") is not auto-subscribed. An application that
+ * wants it subscribes the track explicitly with
+ * moq_media_receiver_subscribe_track(); each Object of it then surfaces here,
+ * as received, never via poll_object. The receiver does not parse the
+ * payload (the JSON array of records): the application does. Objects come in
+ * arrival order; one whose Group is not past the last surfaced Group of its
+ * track is a re-send and is dropped. The bounded queue (64 Objects) drops
+ * the oldest under sustained non-polling. */
+typedef struct moq_media_event_object {
+    uint32_t           struct_size;
+    moq_media_track_t *track;      /* the eventtimeline TRACK_ADDED handle */
+    uint64_t           group_id;
+    uint64_t           object_id;
+    moq_bytes_t        payload;    /* the Object payload; valid until cleanup */
+    moq_rcbuf_t       *payload_ref; /* owned until cleanup; treat as opaque */
+} moq_media_event_object_t;
+
+/* Dequeue the next event-timeline Object into *out (pass sizeof(*out)).
+ * MOQ_OK transfers the payload (release it with
+ * moq_media_event_object_cleanup), MOQ_DONE when none is queued,
+ * MOQ_ERR_CLOSED when empty and terminal, MOQ_ERR_INVAL for NULL args or a
+ * short out_size. */
+MOQ_API moq_result_t moq_media_receiver_poll_event(
+    moq_media_receiver_t *r,
+    moq_media_event_object_t *out,
+    size_t out_size);
+
+/* Release what a successful poll_event transferred. Safe on a zeroed struct;
+ * idempotent. */
+MOQ_API void moq_media_event_object_cleanup(moq_media_event_object_t *obj);
+
 /* -- Stats (§6.4: every drop is counted, never silent) ----------------- */
 
 typedef struct moq_media_receiver_stats {
