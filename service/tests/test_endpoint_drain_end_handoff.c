@@ -27,6 +27,16 @@
  * own drain inputs are quiet -- it began before the work. And a refused drain
  * thread unwinds without a join.
  *
+ * Repeated drains, in short slices as a caller polling its own cancellation
+ * makes them: a drain that times out takes nothing with it.
+ *   - With the network thread held, a second batch and its END are queued;
+ *     each slice times out as its own request and nothing is delivered.
+ *     Released, slices repeat until one succeeds, and the peer has every
+ *     object once and the end once.
+ *   - With the publication paused (Forward 0) and its END queued, a repeated
+ *     slice still times out rather than succeeding. Resumed, slices repeat
+ *     until one succeeds, after the retained object and the end.
+ *
  * "PENDING" is shown by the drain's own facade wakes advancing while it has
  * not returned, never by a wait that timed out. Holds and parks are bounded
  * and recorded: a hold or park that timed out fails the row. Built on the
@@ -96,8 +106,12 @@ typedef moq_pq_threaded_test_drain_facts_t facts_t;
 
 enum { BOUND_MS = 5000, OBJECTS = 12 };
 
+/* The slices of the repeated-drain rows, and how many a row may take. */
+enum { SLICE_US = 100000, MAX_SLICES = 100 };
+
 typedef enum {
-    MODE_SUCCESS, MODE_INTERRUPT, MODE_PEER_CLOSE, MODE_OLD_PASS, MODE_SPAWN_FAIL
+    MODE_SUCCESS, MODE_INTERRUPT, MODE_PEER_CLOSE, MODE_OLD_PASS, MODE_SPAWN_FAIL,
+    MODE_REPEAT, MODE_PAUSED
 } row_mode_t;
 
 /* -- push-only peer -------------------------------------------------- */
@@ -109,6 +123,8 @@ typedef struct {
     int               objs, finished;
     uint64_t          fin_status, fin_streams;
     bool              close_now, closed;
+    /* Forward for "v": the value asked for and the last one sent (-1: none). */
+    int               forward_want, forward_sent;
 } peer_t;
 
 static peer_t g_peer;
@@ -155,6 +171,26 @@ static void peer_events(moq_session_t *s, uint64_t now_us)
     }
 }
 
+/* The peer sends the Forward value asked for, once its last update is no
+ * longer pending; a refused update is retried on the next pump. */
+static void peer_forward(moq_session_t *s, uint64_t now_us)
+{
+    pthread_mutex_lock(&g_peer.mu);
+    int want = g_peer.forward_want;
+    bool send = want >= 0 && want != g_peer.forward_sent && g_peer.pub_v_ok;
+    moq_publication_t pub = g_peer.pub_v;
+    pthread_mutex_unlock(&g_peer.mu);
+    if (!send) return;
+    moq_publication_update_cfg_t u;
+    moq_publication_update_cfg_init(&u);
+    u.has_forward = true;
+    u.forward = want == 1;
+    if (moq_session_update_publication(s, pub, &u, now_us) != MOQ_OK) return;
+    pthread_mutex_lock(&g_peer.mu);
+    g_peer.forward_sent = want;
+    pthread_mutex_unlock(&g_peer.mu);
+}
+
 /* The peer closes once asked: true when the close was accepted (not proof
  * that it reached the wire). */
 static bool peer_close_requested(void)
@@ -180,6 +216,7 @@ static int peer_pump(moq_pico_wt_managed_t *m, uint64_t now_us, void *ctx)
     moq_session_t *s = moq_pico_wt_managed_session(m);
     if (!s || moq_session_state(s) != MOQ_SESS_ESTABLISHED) return 0;
     peer_events(s, now_us);
+    peer_forward(s, now_us);
     if (peer_close_requested() && moq_session_close(s, 0, "peer close", now_us) == MOQ_OK)
         peer_close_accepted();
     return 0;
@@ -195,6 +232,7 @@ static int peer_pump(moq_pq_threaded_t *t, moq_pq_threaded_lane_t *lane,
         moq_session_t *s = moq_pq_threaded_conn_session(c);
         if (!s || moq_session_state(s) != MOQ_SESS_ESTABLISHED) continue;
         peer_events(s, now_us);
+        peer_forward(s, now_us);
         if (peer_close_requested() && moq_pq_threaded_conn_close(c, 0) == MOQ_OK)
             peer_close_accepted();
     }
@@ -460,9 +498,9 @@ static moq_rcbuf_t *mkbuf(size_t n, uint8_t fill)
     return b;
 }
 
-static bool write_objects(moq_media_sender_t *s, moq_media_track_t *v)
+static bool write_n_objects(moq_media_sender_t *s, moq_media_track_t *v, int n)
 {
-    for (int i = 0; i < OBJECTS; i++) {
+    for (int i = 0; i < n; i++) {
         moq_rcbuf_t *b = mkbuf(64, (uint8_t)i);
         if (!b) return false;
         moq_media_send_object_t o;
@@ -475,6 +513,11 @@ static bool write_objects(moq_media_sender_t *s, moq_media_track_t *v)
         if (rc != MOQ_OK) { moq_rcbuf_decref(b); return false; }
     }
     return true;
+}
+
+static bool write_objects(moq_media_sender_t *s, moq_media_track_t *v)
+{
+    return write_n_objects(s, v, OBJECTS);
 }
 
 static bool wait_peer(int *field, int want)
@@ -490,12 +533,130 @@ static bool wait_peer(int *field, int want)
     return false;
 }
 
+static int peer_count(const int *field)
+{
+    pthread_mutex_lock(&g_peer.mu);
+    int v = *field;
+    pthread_mutex_unlock(&g_peer.mu);
+    return v;
+}
+
 static const char *mode_name(row_mode_t m)
 {
     return m == MODE_SUCCESS ? "end_handoff" :
            m == MODE_INTERRUPT ? "end_handoff_interrupt" :
            m == MODE_PEER_CLOSE ? "end_handoff_peer_close" :
-           m == MODE_OLD_PASS ? "old_pass_publication" : "drain_thread_refused";
+           m == MODE_OLD_PASS ? "old_pass_publication" :
+           m == MODE_REPEAT ? "repeated_slices" :
+           m == MODE_PAUSED ? "repeated_slices_paused" : "drain_thread_refused";
+}
+
+/* Drains of SLICE_US repeated until one returns anything but MOQ_DONE, as a
+ * caller checking its own cancellation between them would; at most
+ * MAX_SLICES. *slices counts the calls. */
+static moq_result_t drain_in_slices(moq_endpoint_t *ep, int *slices)
+{
+    moq_result_t rc = MOQ_DONE;
+    for (*slices = 0; rc == MOQ_DONE && *slices < MAX_SLICES; (*slices)++)
+        rc = moq_endpoint_drain(ep, SLICE_US);
+    return rc;
+}
+
+/* Each of `n` drains of SLICE_US times out as its own request, and the
+ * network thread has published none of them as quiet. */
+static void slices_time_out(moq_endpoint_t *ep, int n)
+{
+    uint64_t req0 = moq_endpoint_test_drain_req(ep);
+    for (int i = 0; i < n; i++)
+        MOQ_TEST_CHECK_EQ_INT((int)moq_endpoint_drain(ep, SLICE_US), (int)MOQ_DONE);
+    MOQ_TEST_CHECK_EQ_U64(moq_endpoint_test_drain_req(ep), req0 + (uint64_t)n);
+    MOQ_TEST_CHECK(moq_endpoint_test_drain_quiet(ep) <= req0);
+}
+
+/* The peer has every object of `objs` and the end once: TRACK_ENDED, with
+ * the streams of `groups` groups plus the end's own. */
+static void peer_has_all_once(int objs, uint64_t groups)
+{
+    bool fin = wait_peer(&g_peer.finished, 1);
+    MOQ_TEST_CHECK(fin);
+    pthread_mutex_lock(&g_peer.mu);
+    MOQ_TEST_CHECK_EQ_INT(g_peer.objs, objs);
+    MOQ_TEST_CHECK_EQ_INT(g_peer.finished, 1);
+    MOQ_TEST_CHECK_EQ_U64(g_peer.fin_status, 0x2);   /* TRACK_ENDED */
+    MOQ_TEST_CHECK_EQ_U64(g_peer.fin_streams, groups + 1);
+    pthread_mutex_unlock(&g_peer.mu);
+}
+
+/* Repeated slices while nothing can be handed over, then until success. */
+static void run_repeat(moq_endpoint_t *ep, moq_media_sender_t *s,
+                       moq_media_track_t *v)
+{
+    lock();
+    g.hold_next = true;
+    moq_endpoint_wake(ep);
+    bool held = wait_flag(&g.held);
+    unlock();
+    MOQ_TEST_CHECK(held);
+    if (!held) return;
+    bool wrote = write_objects(s, v);
+    MOQ_TEST_CHECK(wrote);
+    if (!wrote) return;
+    MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_end_track(s, v), (int)MOQ_OK);
+    slices_time_out(ep, 3);
+    lock();
+    MOQ_TEST_CHECK(g.held);                       /* no pass ran meanwhile */
+    g.hold_release = true;
+    pthread_cond_broadcast(&g.cv);
+    unlock();
+    MOQ_TEST_CHECK_EQ_INT(peer_count(&g_peer.objs), OBJECTS);
+    MOQ_TEST_CHECK_EQ_INT(peer_count(&g_peer.finished), 0);
+    int slices = 0;
+    MOQ_TEST_CHECK_EQ_INT((int)drain_in_slices(ep, &slices), (int)MOQ_OK);
+    peer_has_all_once(2 * OBJECTS, 2 * OBJECTS / 4);
+    lock();
+    MOQ_TEST_CHECK(!g.hold_timed_out);
+    unlock();
+    printf("  repeated slices: success on slice %d\n", slices);
+}
+
+/* Until the sender reads demand `want` for its publication, the peer
+ * re-pumped meanwhile; bounded. */
+static bool sender_demand(moq_media_sender_t *s, peer_facade_t *srv, bool want)
+{
+    for (uint64_t end = mono_us() + (uint64_t)BOUND_MS * 1000u; mono_us() < end;) {
+        if (moq_media_sender_has_media_demand(s) == want) return true;
+        peer_wake(srv);
+        struct timespec ts = { 0, 10000000 };
+        nanosleep(&ts, NULL);                    /* polling an observed state */
+    }
+    return false;
+}
+
+/* Repeated slices while a paused publication holds its END, then resumed. */
+static void run_paused(moq_endpoint_t *ep, moq_media_sender_t *s,
+                       moq_media_track_t *v, peer_facade_t *srv)
+{
+    pthread_mutex_lock(&g_peer.mu);
+    g_peer.forward_want = 0;
+    pthread_mutex_unlock(&g_peer.mu);
+    bool paused = sender_demand(s, srv, false);
+    MOQ_TEST_CHECK(paused);
+    if (!paused) return;
+    bool wrote = write_n_objects(s, v, 1);       /* retained at Forward 0 */
+    MOQ_TEST_CHECK(wrote);
+    if (!wrote) return;
+    MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_end_track(s, v), (int)MOQ_OK);
+    slices_time_out(ep, 3);
+    MOQ_TEST_CHECK_EQ_INT(peer_count(&g_peer.objs), OBJECTS);
+    MOQ_TEST_CHECK_EQ_INT(peer_count(&g_peer.finished), 0);
+    pthread_mutex_lock(&g_peer.mu);
+    g_peer.forward_want = 1;
+    pthread_mutex_unlock(&g_peer.mu);
+    peer_wake(srv);
+    int slices = 0;
+    MOQ_TEST_CHECK_EQ_INT((int)drain_in_slices(ep, &slices), (int)MOQ_OK);
+    peer_has_all_once(OBJECTS + 1, OBJECTS / 4 + 1);
+    printf("  paused publication: success on slice %d after resume\n", slices);
 }
 
 /* The old pass: a pass whose pump is over when END is queued and its wake
@@ -561,6 +722,7 @@ static void run_row(const char *cert, const char *key, row_mode_t mode)
     pthread_mutex_init(&g.mu, NULL);
     pthread_cond_init(&g.cv, NULL);
     memset(&g_peer, 0, sizeof(g_peer));
+    g_peer.forward_want = g_peer.forward_sent = -1;
     pthread_mutex_init(&g_peer.mu, NULL);
     moq_endpoint_t *ep = NULL;
     moq_media_sender_t *s = NULL;
@@ -633,6 +795,14 @@ static void run_row(const char *cert, const char *key, row_mode_t mode)
 
     if (mode == MODE_OLD_PASS) {
         run_old_pass(ep, s, v, f);
+        goto out;
+    }
+    if (mode == MODE_REPEAT) {
+        run_repeat(ep, s, v);
+        goto out;
+    }
+    if (mode == MODE_PAUSED) {
+        run_paused(ep, s, v, srv);
         goto out;
     }
 
@@ -816,5 +986,7 @@ int main(int argc, char **argv)
     run_row(cert, key, MODE_PEER_CLOSE);
     run_row(cert, key, MODE_OLD_PASS);
     run_row(cert, key, MODE_SPAWN_FAIL);
+    run_row(cert, key, MODE_REPEAT);
+    run_row(cert, key, MODE_PAUSED);
     return failures ? 1 : 0;
 }

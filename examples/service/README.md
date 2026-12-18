@@ -173,6 +173,14 @@ start point or priority would require the subscription to end first.
    for acknowledgement too).
    It is transport acknowledgement, not the peer application having consumed
    the media.
+   A drain that returns `MOQ_DONE` (timeout) or `MOQ_ERR_INTERRUPTED` discards
+   and latches nothing: owed output stays owed, and `moq_endpoint_drain` may be
+   called again any number of times (after an interrupt, once the latch is
+   cleared). An application that polls its own cancellation on the draining
+   thread can drain in short slices (tens of milliseconds or more, such as
+   100 ms) up to its overall timeout and check between slices; from another
+   thread, `moq_endpoint_set_interrupted(ep, true)` wakes a blocked drain,
+   which returns `MOQ_ERR_INTERRUPTED`.
 
 For WebTransport interop with deployed relays that negotiate WT but omit the
 `reset_stream_at` transport parameter required by draft-ietf-webtrans-http3, the

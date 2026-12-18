@@ -661,6 +661,17 @@ MOQ_API void moq_endpoint_wake(moq_endpoint_t *ep);
  * A success is always observed after the services' output was handed over:
  * never a transport state that predates it.
  *
+ * A drain that ends with MOQ_DONE or MOQ_ERR_INTERRUPTED consumes, discards
+ * and latches nothing: what was owed is still owed. It may be called again
+ * any number of times (after an interrupt, once the latch is cleared), and
+ * each call is a new request that checks the owed output afresh. So a caller
+ * that must poll its own cancellation on this thread can drain in short
+ * slices up to its overall bound and check between them; give each slice time
+ * for the network thread to pass over the endpoint (tens of milliseconds),
+ * since a slice shorter than that may never succeed. From another thread,
+ * moq_endpoint_set_interrupted() wakes a blocked drain, which then returns
+ * MOQ_ERR_INTERRUPTED.
+ *
  * Direct MsQuic and WTQuic-MsQuic may conservatively wait for acknowledgment
  * of non-superseded output. Accepted send cancellation or lawful peer STOP
  * of ordinary stream output can withdraw that stream's remaining byte/FIN
