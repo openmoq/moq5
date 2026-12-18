@@ -1109,6 +1109,10 @@ moq_result_t session_core_on_publish_ok(moq_session_t *s,
     if (rc < 0) return rc;
 
     e->state = MOQ_PUB_ESTABLISHED;
+    /* Forward 0 here stops objects that went out before this answer, as an
+     * update to Forward 0 does; the subgroups already open are the caller's
+     * to reset. */
+    e->send_before_ok = false;
     e->send_allowed = fwd;
     e->subscriber_priority = prio;
     e->group_order = go;
@@ -1189,6 +1193,22 @@ void pub_latch_joining_location(const moq_session_t *s, moq_pub_entry_t *pe)
 
 /* -- Inbound PUBLISH error (REQUEST_ERROR for publish) ------------- */
 
+/* Reset every open subgroup of publication `pub` as it ends. A reset that
+ * does not fit beside `keep` reserved actions is owed on its stream and
+ * issued once capacity returns. */
+static void pub_reset_open_subgroups(moq_session_t *s, moq_publication_t pub,
+                                     size_t keep)
+{
+    for (int32_t i = s->sg_occ_head; i >= 0; i = s->subgroups[i].occ_next) {
+        const moq_sg_entry_t *sg = &s->subgroups[i];
+        if ((sg->state == MOQ_SG_OPEN || sg->state == MOQ_SG_STREAMING) &&
+            moq_publication_is_valid(sg->pub) &&
+            moq_publication_eq(sg->pub, pub))
+            sg_reset_or_owe(s, (size_t)i, 0x1 /* CANCELLED */, keep);
+    }
+    sg_settle_cancelled_closing(s, MOQ_SUBSCRIPTION_INVALID, pub, keep);
+}
+
 moq_result_t session_core_on_publish_error(moq_session_t *s, int slot,
     uint64_t error_code, bool can_retry, uint64_t retry_after_ms,
     const uint8_t *reason, size_t reason_len, bool free_now,
@@ -1209,6 +1229,8 @@ moq_result_t session_core_on_publish_error(moq_session_t *s, int slot,
             MOQ_REQUEST_FAMILY_PUBLISH, pe->handle._opaque, redirect,
             error_code, can_retry, retry_after_ms, reason, reason_len);
         if (rrc < 0 || s->state == MOQ_SESS_CLOSED) return rrc;
+        if (pub_carries_objects(pe))
+            pub_reset_open_subgroups(s, pe->handle, close_half ? 1u : 0u);
         if (free_now) {
             pub_free_entry(s, slot);
         } else {
@@ -1249,6 +1271,10 @@ moq_result_t session_core_on_publish_error(moq_session_t *s, int slot,
         return rc;
     }
 
+    /* Objects sent before the answer: the refused subscription's open
+     * subgroups end with it. */
+    if (pub_carries_objects(pe))
+        pub_reset_open_subgroups(s, pe->handle, close_half ? 1u : 0u);
     if (free_now) {
         pub_free_entry(s, slot);
     } else {
@@ -1393,6 +1419,8 @@ moq_result_t moq_session_publish(moq_session_t *s,
     const bool has_location = PUB_CFG_HAS(location) && cfg->location != NULL;
     const bool has_object_dt = PUB_CFG_HAS(object_delivery_timeout_ms) && cfg->has_object_delivery_timeout;
     const bool has_subgroup_dt = PUB_CFG_HAS(subgroup_delivery_timeout_ms) && cfg->has_subgroup_delivery_timeout;
+    const bool send_before_ok = PUB_CFG_HAS(send_before_publish_ok) &&
+                                cfg->send_before_publish_ok;
     const bool typed_initial = s->profile->publish_initial_parameters;
     if (!typed_initial && (has_expires || has_priority || has_order || has_location ||
                  has_object_dt || has_subgroup_dt)) return MOQ_ERR_UNSUPPORTED;
@@ -1652,6 +1680,12 @@ moq_result_t moq_session_publish(moq_session_t *s,
         entry->request_id = req_ep.request_id;
         entry->track_alias = alias;
         entry->publish_forward = forward;
+        /* Objects before the answer run under the Forward 1 this PUBLISH set
+         * and the subscriber priority a response without one implies. */
+        entry->send_before_ok = send_before_ok && forward;
+        entry->send_allowed = entry->send_before_ok;
+        if (entry->send_before_ok && !typed_initial)
+            entry->subscriber_priority = 128;
         if (typed_initial) {
             entry->subscriber_priority = initial.subscriber_priority;
             entry->group_order = (uint8_t)initial.group_order;
@@ -2348,16 +2382,8 @@ moq_result_t session_core_on_publish_unsubscribed(moq_session_t *s, int slot,
                   reserve_after;
     if (keep > action_queue_avail(s))
         return MOQ_ERR_WOULD_BLOCK;
-    if (pe->state == MOQ_PUB_ESTABLISHED) {
-        for (int32_t i = s->sg_occ_head; i >= 0; i = s->subgroups[i].occ_next) {
-            const moq_sg_entry_t *sg = &s->subgroups[i];
-            if ((sg->state == MOQ_SG_OPEN || sg->state == MOQ_SG_STREAMING) &&
-                moq_publication_is_valid(sg->pub) &&
-                moq_publication_eq(sg->pub, pub_handle))
-                sg_reset_or_owe(s, (size_t)i, 0x1 /* CANCELLED */, keep);
-        }
-        sg_settle_cancelled_closing(s, MOQ_SUBSCRIPTION_INVALID, pub_handle, keep);
-    }
+    if (pub_carries_objects(pe))
+        pub_reset_open_subgroups(s, pub_handle, keep);
 
     moq_event_t ev;
     memset(&ev, 0, sizeof(ev));
@@ -3668,7 +3694,7 @@ moq_result_t moq_session_open_pub_subgroup(
 
     int pub_slot = pub_resolve_handle(s, pub);
     if (pub_slot < 0) return MOQ_ERR_STALE_HANDLE;
-    if (s->publishes[pub_slot].state != MOQ_PUB_ESTABLISHED)
+    if (!pub_carries_objects(&s->publishes[pub_slot]))
         return MOQ_ERR_WRONG_STATE;
     if (s->publishes[pub_slot].role != MOQ_PUB_ROLE_PUBLISHER)
         return MOQ_ERR_WRONG_STATE;

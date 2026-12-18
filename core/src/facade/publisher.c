@@ -377,10 +377,14 @@ struct moq_pub_track {
     uint64_t            max_retained_bytes;
 
     /* Publisher-initiated PUBLISH state, independent of advertise/subscribe
-     * above (both may be live on one track). The data slot opens on PUBLISH_OK. */
+     * above (both may be live on one track). The data slot opens on PUBLISH_OK,
+     * or with the PUBLISH when publish_early. */
     bool                publish_requested;
     bool                publish_ok;
     bool                publish_forward;
+    /* Sent with send_before_publish_ok and Forward 1: objects reach the
+     * publication before its answer. */
+    bool                publish_early;
     moq_publication_t   publication;
 
     /* Private reservation in the session's track-largest history registry,
@@ -727,11 +731,17 @@ static void slot_forward_drop(moq_pub_track_t *t, pub_sub_slot_t *sl)
  * the session enforces it), so Forward-0 destinations are SKIPPED, never
  * errors -- a Forward-0 publication must not break a Forward-1 subscription
  * and vice versa. */
+static bool track_publication_sends(const moq_pub_track_t *t)
+{
+    return (t->publish_ok || (t->publish_requested && t->publish_early)) &&
+           t->publish_forward;
+}
+
 static bool slot_eligible(const moq_pub_track_t *t, const pub_sub_slot_t *sl)
 {
     if (!sl->active || sl->needs_reset) return false;
     if (sl->kind == PUB_SLOT_PUBLICATION)
-        return t->publish_ok && t->publish_forward;
+        return track_publication_sends(t);
     return sl->forward;
 }
 
@@ -987,6 +997,7 @@ static moq_result_t track_run_completions(moq_publisher_t *pub,
             if (rc != MOQ_OK && rc != MOQ_ERR_STALE_HANDLE) return rc;
             t->publish_requested = false;
             t->publish_ok = false;
+            t->publish_early = false;
             track_clear_slot(pub, sl);
             continue;
         }
@@ -4119,6 +4130,7 @@ moq_result_t moq_pub_remove_track(moq_publisher_t *pub,
         if (rc != MOQ_OK && rc != MOQ_ERR_STALE_HANDLE) return rc;
         track->publish_requested = false;
         track->publish_ok = false;
+        track->publish_early = false;
         if (psl) track_clear_slot(pub, psl);
     }
 
@@ -5994,13 +6006,31 @@ static moq_result_t pub_dispatch_event(moq_publisher_t *pub,
         moq_pub_track_t *t = find_track_by_pub(pub, event->u.publish_ok.pub);
         if (!t) return MOQ_OK;
         *result = MOQ_PUB_EVENT_CONSUMED;
+        const bool was_sending = track_publication_sends(t);
+        const bool fwd = event->u.publish_ok.send_allowed;
         t->publish_ok = true;
-        t->publish_forward = event->u.publish_ok.send_allowed;
-        if (!track_find_publication_slot(t))
+        t->publish_early = false;
+        bool armed_retire = false;
+        pub_sub_slot_t *sl = track_find_publication_slot(t);
+        if (!sl) {
             track_set_publication(pub, t, t->publication);
+        } else {
+            /* Opened with the PUBLISH: the answer's Forward 0 and filter
+             * apply as an update's would. */
+            if (was_sending && !fwd) slot_forward_drop(t, sl);
+            slot_install_pub_window(pub, sl);
+            slot_window_cut_check(t, sl);
+            armed_retire = sl->needs_reset;
+        }
+        t->publish_forward = fwd;
         if (CB_HAS(&pub->callbacks, on_publish_ok))
             pub->callbacks.on_publish_ok(pub->callbacks.ctx, t,
                 t->publish_forward);
+        if (armed_retire) {
+            moq_result_t rr = track_run_retires(pub, t, now_us);
+            if (rr == MOQ_ERR_WOULD_BLOCK) return MOQ_ERR_WOULD_BLOCK;
+            if (rr < 0 && rr != MOQ_ERR_STALE_HANDLE) return rr;
+        }
         /* §10: the PUBLISH_OK-resolved window may already be covered
          * by the declared watermark -- complete the fresh slot now. */
         {
@@ -6090,6 +6120,7 @@ static moq_result_t pub_dispatch_event(moq_publisher_t *pub,
             rd->track_name);
         t->publish_requested = false;
         t->publish_ok = false;
+        t->publish_early = false;
         pub_sub_slot_t *sl = track_find_publication_slot(t);
         if (sl) track_clear_slot(pub, sl);
         if (CB_HAS(&pub->callbacks, on_publish_error))
@@ -6137,6 +6168,7 @@ static moq_result_t pub_dispatch_event(moq_publisher_t *pub,
             ga->timeout_ms, ga->new_session_uri, NULL, (moq_bytes_t){ NULL, 0 });
         t->publish_requested = false;
         t->publish_ok = false;
+        t->publish_early = false;
         pub_sub_slot_t *sl = track_find_publication_slot(t);
         if (sl) track_retire_slot(pub, t, sl);
         if (CB_HAS(&pub->callbacks, on_publish_finished))
@@ -6152,6 +6184,7 @@ static moq_result_t pub_dispatch_event(moq_publisher_t *pub,
          * moq_pub_publish_track may retry, and drop any data slot. */
         t->publish_requested = false;
         t->publish_ok = false;
+        t->publish_early = false;
         pub_sub_slot_t *sl = track_find_publication_slot(t);
         if (sl) track_clear_slot(pub, sl);
         if (CB_HAS(&pub->callbacks, on_publish_error))
@@ -6176,6 +6209,7 @@ static moq_result_t pub_dispatch_event(moq_publisher_t *pub,
          * idempotent no-op that puts no PUBLISH on the wire. */
         t->publish_requested = false;
         t->publish_ok = false;
+        t->publish_early = false;
         pub_sub_slot_t *sl = track_find_publication_slot(t);
         if (sl) track_clear_slot(pub, sl);
         if (CB_HAS(&pub->callbacks, on_publish_finished))
@@ -6460,6 +6494,17 @@ moq_result_t moq_pub_publish_track(moq_publisher_t *pub,
     if (track->ended) return MOQ_ERR_WRONG_STATE;
     if (track->publish_requested) return MOQ_OK;   /* idempotent */
 
+    const bool forward = cfg->has_forward ? cfg->forward : true;
+    const bool early = forward &&
+        cfg->struct_size >= offsetof(moq_pub_publish_cfg_t, send_before_publish_ok) +
+                            sizeof(cfg->send_before_publish_ok) &&
+        cfg->send_before_publish_ok;
+    /* The data slot opens with the PUBLISH: hold one before anything is sent. */
+    if (early) {
+        moq_result_t src = track_reserve_sub_slots(pub, track);
+        if (src < 0) return src;
+    }
+
     moq_publish_cfg_t pcfg;
     /* Sets the auth-token tail past the frozen v0 prefix, so the sized init is
      * required (the pointer init would leave it reader-ignored). */
@@ -6476,6 +6521,7 @@ moq_result_t moq_pub_publish_track(moq_publisher_t *pub,
         : (moq_bytes_t){ track->props, track->props_len };
     pcfg.auth_tokens = cfg->auth_tokens;
     pcfg.auth_token_count = cfg->auth_token_count;
+    pcfg.send_before_publish_ok = early;
 
     moq_publication_t handle;
     moq_result_t rc = moq_session_publish(pub->session, &pcfg, now_us, &handle);
@@ -6488,7 +6534,9 @@ moq_result_t moq_pub_publish_track(moq_publisher_t *pub,
     }
     facade_migration_clear(&track->migration, &pub->alloc);
     track->publish_requested = true;
-    track->publish_forward = cfg->has_forward ? cfg->forward : true;
+    track->publish_forward = forward;
+    track->publish_early = early;
+    if (early) track_set_publication(pub, track, handle);
     return MOQ_OK;
 }
 
@@ -6551,6 +6599,7 @@ moq_result_t moq_pub_unpublish_track(moq_publisher_t *pub,
 
     track->publish_requested = false;
     track->publish_ok = false;
+    track->publish_early = false;
     if (psl) track_clear_slot(pub, psl);
     return MOQ_OK;
 }
@@ -6577,7 +6626,7 @@ bool moq_pub_track_forward(const moq_publisher_t *pub,
 {
     if (!pub || !track) return false;
     if (track->pub != pub) return false;
-    return track->publish_ok && track->publish_forward;
+    return track_publication_sends(track);
 }
 
 bool moq_pub_is_draining(const moq_publisher_t *pub)
