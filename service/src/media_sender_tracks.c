@@ -685,7 +685,10 @@ moq_result_t moq_media_sender_add_track(moq_media_sender_t *s,
      * completion has been requested (§11.3) the sender is terminal. */
     pthread_mutex_lock(&s->mu);
     if (s->fatal) { pthread_mutex_unlock(&s->mu); return MOQ_ERR_CLOSED; }
-    if (s->completing) { pthread_mutex_unlock(&s->mu); return MOQ_ERR_WRONG_STATE; }
+    if (s->completing || s->unpublishing) {
+        pthread_mutex_unlock(&s->mu);
+        return MOQ_ERR_WRONG_STATE;
+    }
     moq_version_t negotiated = s->transport_version;
     bool loc05_ok = sender_loc05_track_input_ok_locked(s);
     pthread_mutex_unlock(&s->mu);
@@ -1045,7 +1048,8 @@ moq_result_t moq_media_sender_end_track(moq_media_sender_t *s,
     /* A removed track is terminal: it is being torn down (END_OF_TRACK + pub
      * removal) by the hook, so end_track is refused rather than queuing a
      * terminal marker the drain would drop. */
-    if (track->removed || track->auth_failed || s->completing) {
+    if (track->removed || track->auth_failed || s->completing ||
+        s->unpublishing) {
         pthread_mutex_unlock(&s->mu);
         return MOQ_ERR_WRONG_STATE;
     }
@@ -1141,7 +1145,7 @@ moq_result_t moq_media_sender_remove_track(moq_media_sender_t *s,
     /* Removing an already-removed handle is a terminal-state error (the handle
      * stays valid but inert until sender destroy), and so is removing one
      * after complete(). */
-    if (track->removed || s->completing) {
+    if (track->removed || s->completing || s->unpublishing) {
         pthread_mutex_unlock(&s->mu);
         return MOQ_ERR_WRONG_STATE;
     }
