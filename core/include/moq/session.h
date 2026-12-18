@@ -4864,6 +4864,12 @@ typedef struct moq_publish_cfg {
     uint64_t object_delivery_timeout_ms;
     bool has_subgroup_delivery_timeout;
     uint64_t subgroup_delivery_timeout_ms;
+    /* Appended, every draft: with Forward 1, objects may be sent on the
+     * publication while its PUBLISH still awaits the answer (draft-16 5.1,
+     * draft-18 5.1, draft-22 3.1). A refusal then resets the subgroups
+     * already open; an acceptance with Forward 0 stops new objects as an
+     * update to Forward 0 does. Ignored with Forward 0. Absent: false. */
+    bool send_before_publish_ok;
 } moq_publish_cfg_t;
 
 /*
@@ -5162,7 +5168,9 @@ MOQ_API moq_result_t moq_session_send_status_datagram(
 
 /*
  * Send an object datagram on a publisher-initiated publication.
- * Same semantics as send_object_datagram but targets a publication.
+ * Same semantics as send_object_datagram but targets a publication. The
+ * publication must be able to carry objects, as for
+ * moq_session_open_pub_subgroup; so must the status datagram's below.
  */
 MOQ_API moq_result_t moq_session_send_pub_object_datagram(
     moq_session_t *s,
@@ -6325,7 +6333,9 @@ MOQ_API moq_result_t moq_session_finish_publish(
  * Open a subgroup for a publisher-initiated subscription.
  * Mirrors moq_session_open_subgroup but takes a publication handle.
  * The existing write_object/close_subgroup/reset_subgroup APIs
- * work on the returned subgroup handle.
+ * work on the returned subgroup handle. Needs an established publication
+ * with Forward 1, or a pending one published with send_before_publish_ok;
+ * MOQ_ERR_WRONG_STATE otherwise.
  */
 MOQ_API moq_result_t moq_session_open_pub_subgroup(
     moq_session_t *s,

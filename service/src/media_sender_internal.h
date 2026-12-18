@@ -545,6 +545,7 @@ struct moq_media_sender {
     bool             validate_cmaf;       /* CMSF §3.3/§3.4 object validation;
                                              strict by default (cfg_init) */
     bool             publish_paused;      /* those PUBLISHes carry Forward 0 */
+    bool             publish_before_ok;   /* media goes out before PUBLISH_OK */
     bool             publish_tracks;      /* publisher-initiated PUBLISH per
                                              track + live initial catalog */
     bool             drop_without_demand; /* drop queued media without demand
