@@ -135,6 +135,7 @@ internal class ScriptedEndpointBackend(private val failures: TestFailures) : End
         val senderEndTracks: List<TrackCall> = emptyList(),
         val senderVodConversions: List<VodCall> = emptyList(),
         val senderCompletes: List<Long> = emptyList(),
+        val senderUnpublishes: List<Long> = emptyList(),
         val senderProbes: Int = 0,
         val senderDemandReads: List<TrackCall> = emptyList(),
         val senderStatsReads: List<TrackCall> = emptyList(),
@@ -496,6 +497,19 @@ internal class ScriptedEndpointBackend(private val failures: TestFailures) : End
             senderCheckLocked("senderComplete", token)
             val result = senderCommandResult ?: BackendCommandResult.Ok
             r = r.copy(senderCompletes = r.senderCompletes + token, callOrder = r.callOrder + "sender-complete")
+            changed.signalAll()
+            exitLocked()
+            return result
+        }
+    }
+
+    override fun senderUnpublish(token: Long): BackendCommandResult {
+        lock.withLock {
+            enterLocked("senderUnpublish")
+            noteServiceThreadLocked("senderUnpublish")
+            senderCheckLocked("senderUnpublish", token)
+            val result = senderCommandResult ?: BackendCommandResult.Ok
+            r = r.copy(senderUnpublishes = r.senderUnpublishes + token, callOrder = r.callOrder + "sender-unpublish")
             changed.signalAll()
             exitLocked()
             return result

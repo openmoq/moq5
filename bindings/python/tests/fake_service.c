@@ -5207,6 +5207,87 @@ PyObject *test_complete_simulate(PyObject *self, PyObject *args)
     return PyLong_FromLong((long)rc);
 }
 
+/* -- non-final stop recorder ----------------------------------------------- *
+ * A bridge witness for moq_media_sender_unpublish. It records WHICH sender was
+ * passed and how many times, and keeps its own latch so a repeat is the
+ * idempotent no-op the service makes it, while a scripted refusal still
+ * answers first, as the service's interrupt and terminal checks do. It marks
+ * no track removed: the request removes nothing. The finishes the service
+ * sends later, on its network pump, are not modelled. */
+
+static int up_entries, up_accepted;
+static moq_result_t up_result;
+static bool up_seen, up_sender_null, up_unpublishing;
+static Py_ssize_t up_sender_index;
+
+moq_result_t moq_media_sender_unpublish(moq_media_sender_t *s)
+{
+    pthread_mutex_lock(&mutex);
+    up_entries++;
+    up_seen = true;
+    sender_log_add("unpublish");
+    up_sender_null = (s == NULL);
+    up_sender_index = (s && s == current_sender) ? 0 : (s ? 1 : -1);
+    if (up_result != MOQ_OK) {
+        moq_result_t scripted = up_result;
+        pthread_mutex_unlock(&mutex);
+        return scripted;                 /* nothing is latched on refusal */
+    }
+    if (!up_unpublishing) {
+        up_unpublishing = true;
+        up_accepted++;
+    }
+    pthread_mutex_unlock(&mutex);
+    return MOQ_OK;
+}
+
+PyObject *test_unpublish_reset(PyObject *self, PyObject *args)
+{
+    (void)self; (void)args;
+    pthread_mutex_lock(&mutex);
+    up_entries = up_accepted = 0;
+    up_result = MOQ_OK;
+    up_seen = up_sender_null = up_unpublishing = false;
+    up_sender_index = -1;
+    pthread_mutex_unlock(&mutex);
+    Py_RETURN_NONE;
+}
+
+PyObject *test_unpublish_counts(PyObject *self, PyObject *args)
+{
+    (void)self; (void)args;
+    pthread_mutex_lock(&mutex);
+    PyObject *r = Py_BuildValue("{s:i,s:i,s:O}",
+        "entries", up_entries,
+        "accepted", up_accepted,
+        "unpublishing", up_unpublishing ? Py_True : Py_False);
+    pthread_mutex_unlock(&mutex);
+    return r;
+}
+
+PyObject *test_unpublish_target(PyObject *self, PyObject *args)
+{
+    (void)self; (void)args;
+    pthread_mutex_lock(&mutex);
+    if (!up_seen) { pthread_mutex_unlock(&mutex); Py_RETURN_NONE; }
+    PyObject *r = Py_BuildValue("{s:n,s:O}",
+        "sender_index", up_sender_index,
+        "sender_null", up_sender_null ? Py_True : Py_False);
+    pthread_mutex_unlock(&mutex);
+    return r;
+}
+
+PyObject *test_unpublish_result(PyObject *self, PyObject *args)
+{
+    (void)self;
+    int code = 0;
+    if (!PyArg_ParseTuple(args, "i", &code)) return NULL;
+    pthread_mutex_lock(&mutex);
+    up_result = (moq_result_t)code;
+    pthread_mutex_unlock(&mutex);
+    Py_RETURN_NONE;
+}
+
 PyObject *test_send_track_simulate_add(PyObject *self, PyObject *args)
 {
     (void)self;

@@ -3240,6 +3240,22 @@ static jint JNICALL moq5_impl_nativeSenderComplete(JNIEnv *env, jobject self, jl
     return (jint)crc;
 }
 
+static jint JNICALL moq5_impl_nativeSenderUnpublish(JNIEnv *env, jobject self, jlong root,
+                                                    jlong tx)
+{
+    moq5_sender_child_t *child = NULL;
+    jint rc;
+    moq_result_t crc;
+
+    (void)env;
+    (void)self;
+    rc = moq5_sender_acquire(root, tx, &child);
+    if (rc != (jint)MOQ_OK) return rc;
+    crc = moq_media_sender_unpublish(child->s);
+    moq5_sender_release(tx);
+    return (jint)crc;
+}
+
 static jint JNICALL moq5_impl_nativeSenderProbe(JNIEnv *env, jobject self, jlong root,
                                                 jlong tx, jlongArray scalars)
 {

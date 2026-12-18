@@ -782,16 +782,18 @@ if [ -n "$c_epoch" ] && [ -n "$kt_epoch" ]; then
 fi
 
 # -- the SENDER contract ------------------------------------------------------
-# Eleven rows: the sender is an OWNED child of the root, its tracks BORROWED
+# Twelve rows: the sender is an OWNED child of the root, its tracks BORROWED
 # children of the sender; every block is refused short before any acquire,
 # and the write row transfers its buffers on MOQ_OK only.
 #
 #   ABI epoch 15 or later, moved on BOTH sides together; the add-track
-#   block's LOCMAF version slot (after alt_group) needs epoch 21 or later
+#   block's LOCMAF version slot (after alt_group) needs epoch 21 or later,
+#   and the unpublish row epoch 22 or later
 for _pair in 'nativeSenderAttach|(J[[B[B[J[J)I' 'nativeSenderClose|(JJ)I' \
              'nativeSenderAddTrack|(JJ[[B[J[J)I' 'nativeSenderRemoveTrack|(JJJ)I' \
              'nativeSenderWrite|(JJJ[B[B[J)I' 'nativeSenderEndTrack|(JJJ)I' \
              'nativeSenderConvertToVod|(JJ[J[J)I' 'nativeSenderComplete|(JJ)I' \
+             'nativeSenderUnpublish|(JJ)I' \
              'nativeSenderProbe|(JJ[J)I' 'nativeSenderTrackDemand|(JJJ[J)I' \
              'nativeSenderStats|(JJ[J)I'; do
     _sn=${_pair%%|*}
@@ -820,6 +822,12 @@ if [ -n "$c_epoch" ] && [ -n "$kt_epoch" ]; then
             "the add-track block's LOCMAF version slot is an ABI change: both sides must declare epoch 21 or later, found C=$c_epoch Kotlin=$kt_epoch"
     else
         pass bridge.sender.locmaf-epoch "both sides declare ABI epoch $c_epoch (the add-track block's LOCMAF version slot needs 21 or later)"
+    fi
+    if ! printf '%s' "$c_epoch" | grep -qE '^[0-9]+$' || [ "$c_epoch" -lt 22 ] || [ "$kt_epoch" != "$c_epoch" ]; then
+        fail bridge.sender.unpublish-epoch \
+            "the unpublish row is an ABI change: both sides must declare epoch 22 or later, found C=$c_epoch Kotlin=$kt_epoch"
+    else
+        pass bridge.sender.unpublish-epoch "both sides declare ABI epoch $c_epoch (the unpublish row needs 22 or later)"
     fi
 fi
 

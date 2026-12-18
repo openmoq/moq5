@@ -136,20 +136,21 @@ internal class BridgeAbiSkewLowTest {
     }
 
     @Test
-    fun `epoch 20, whose add-track carrier had no LOCMAF version slot, is refused at the handshake`() {
-        // 20 is the last epoch at which `nativeSenderAddTrack` read 21
-        // scalars (19 the last at which `nativeReceiverStats` filled 27, 18
-        // the last whose receiver carriers had no replacement, generation or
-        // appended stats slots). This Kotlin side writes 22; a native side
-        // still at 20 would read the first 21 and drop the version, so it
-        // must be refused before any row runs.
-        assertTrue(NativeBridge.ABI_EPOCH > 20, "this binding must sit past epoch 20, is at ${NativeBridge.ABI_EPOCH}")
-        assertEquals(21, NativeBridge.ABI_EPOCH, "the fixture one epoch back must be 20 for this row to hold; update the row with the next bump")
+    fun `epoch 21, whose table had no unpublish row, is refused at the handshake`() {
+        // 21 is the last epoch whose method table had no
+        // `nativeSenderUnpublish` (20 the last at which `nativeSenderAddTrack`
+        // read 21 scalars, 19 the last at which `nativeReceiverStats` filled
+        // 27, 18 the last whose receiver carriers had no replacement,
+        // generation or appended stats slots). A native side still at 21
+        // cannot register this Kotlin side's table, so it must be refused
+        // before any row runs.
+        assertTrue(NativeBridge.ABI_EPOCH > 21, "this binding must sit past epoch 21, is at ${NativeBridge.ABI_EPOCH}")
+        assertEquals(22, NativeBridge.ABI_EPOCH, "the fixture one epoch back must be 21 for this row to hold; update the row with the next bump")
         val bridge = BridgeInitializer()
         val outcome = bridge.initialize(BridgeDsos.image("bridge_epoch_low"))
         assertTrue(outcome is BridgeInit.AbiMismatch, "expected an ABI mismatch, got $outcome")
         outcome as BridgeInit.AbiMismatch
-        assertEquals(20, outcome.observed)
+        assertEquals(21, outcome.observed)
         assertEquals(NativeBridge.ABI_EPOCH, outcome.expected)
         assertFalse(bridge.isReady)
     }

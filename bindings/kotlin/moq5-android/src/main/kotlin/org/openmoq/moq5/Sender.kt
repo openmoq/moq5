@@ -443,6 +443,7 @@ public class MediaSender internal constructor(
      *
      * @throws SenderClosedException this sender is closed or terminal
      * @throws SenderCompletedException the broadcast was completed
+     * @throws SenderUnpublishedException the sender was unpublished
      * @throws TrackNameBusyException the name, or a generated sibling, is still tearing down: RETRY later
      * @throws TrackConfigRejectedException the C refused the configuration, with its exact code
      * @throws SenderInterruptedException the endpoint's interrupt latch is set
@@ -546,7 +547,7 @@ public class MediaSender internal constructor(
      * what reads [SendTrack.isVod] afterwards, whatever the caller does to
      * its list meanwhile. A converted track refuses writes here;
      * [tryEndTrack] and [removeTrack] stay available. Legal only after
-     * readiness and before [complete]. Ordinary cancellation: cancelled while
+     * readiness and before [complete] or [unpublish]. Ordinary cancellation: cancelled while
      * queued, nothing is converted; once claimed, a successful batch updates
      * the snapshotted handles even if the caller no longer awaits the result.
      *
@@ -555,6 +556,7 @@ public class MediaSender internal constructor(
      * @throws SenderClosedException this sender is closed or terminal
      * @throws SenderNotReadyException not ready yet
      * @throws SenderCompletedException the broadcast was completed
+     * @throws SenderUnpublishedException the sender was unpublished
      * @throws VodConversionRejectedException the C refused the batch (nothing converted), with its exact code
      * @throws SenderInterruptedException the endpoint's interrupt latch is set
      */
@@ -592,11 +594,39 @@ public class MediaSender internal constructor(
      *
      * @throws SenderClosedException this sender is closed or terminal
      * @throws SenderNotReadyException not ready yet
+     * @throws SenderUnpublishedException the sender was unpublished: a stop that does not end the broadcast cannot become one that does
      * @throws SenderInterruptedException the endpoint's interrupt latch is set
      */
     public suspend fun complete() {
         if (isClosed) throw SenderClosedException(model.status.value.terminal)
         engine.senderComplete(token, model)
+    }
+
+    /**
+     * Stop publishing WITHOUT ending the broadcast (`moq_media_sender_unpublish`),
+     * for a publisher that goes away and may come back. LATER service passes
+     * send the media already queued for a track with a subscriber, then end
+     * each track's publication and subscriptions with Track Ended, the
+     * catalog's last. No END_OF_TRACK, no new catalog generation and no
+     * `isComplete` are sent, so nothing a relay caches says the tracks ended.
+     * This call only RECORDS the stop: it performs no drain and implies none.
+     *
+     * Nothing is removed: the track handles stay registered. Queued media
+     * nobody receives (no subscriber, or a publication paused at Forward 0) is
+     * discarded and counted in [SenderStats.objectsDropped] instead of being
+     * held for a joiner, so a [MoqEndpoint.drain] after [unpublish] does not
+     * wait for one: `Flushed` then means every finish reached the core.
+     * Idempotent. Afterwards every mutation refuses, and [complete] refuses
+     * with [SenderUnpublishedException].
+     *
+     * @throws SenderClosedException this sender is closed or terminal
+     * @throws SenderNotReadyException not ready yet
+     * @throws SenderCompletedException the broadcast was completed
+     * @throws SenderInterruptedException the endpoint's interrupt latch is set
+     */
+    public suspend fun unpublish() {
+        if (isClosed) throw SenderClosedException(model.status.value.terminal)
+        engine.senderUnpublish(token, model)
     }
 
     /**
@@ -718,6 +748,9 @@ public class SenderNotReadyException internal constructor() : IllegalStateExcept
 
 /** The broadcast was completed: no further mutation is accepted. */
 public class SenderCompletedException internal constructor() : IllegalStateException("the broadcast was completed")
+
+/** The sender was unpublished without ending the broadcast: no further mutation is accepted. */
+public class SenderUnpublishedException internal constructor() : IllegalStateException("the sender was unpublished")
 
 /** The C refused the VOD conversion batch with [code]: NOTHING was converted. */
 public class VodConversionRejectedException internal constructor(

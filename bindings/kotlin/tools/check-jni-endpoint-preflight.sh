@@ -102,18 +102,18 @@ nativeReceiverClose|(JJ)I'
 
 # The media SENDER substrate the sender rows execute, named exactly: the
 # attach/close rows' initializers, attach and destroy, the track rows' add,
-# remove, write, end and convert, complete, the probe's five queries, the
+# remove, write, end and convert, complete, unpublish, the probe's five queries, the
 # demand count, the stats read, and the rcbufs the write row builds and
 # releases. Judged by identity whenever the ABI table carries the sender rows.
 TX_SET='moq_media_sender_cfg_init_sized moq_media_sender_callbacks_init_sized
 moq_media_sender_attach moq_media_sender_destroy moq_media_track_cfg_init
 moq_media_sender_add_track moq_media_sender_remove_track moq_media_sender_write
 moq_media_sender_end_track moq_media_sender_convert_to_vod moq_media_sender_complete
-moq_media_sender_is_ready moq_media_sender_is_closed moq_media_sender_is_fatal
+moq_media_sender_unpublish moq_media_sender_is_ready moq_media_sender_is_closed moq_media_sender_is_fatal
 moq_media_sender_fatal_code moq_media_sender_has_media_subscriber
 moq_media_sender_track_subscriptions moq_media_sender_get_stats
 moq_rcbuf_create moq_rcbuf_decref'
-TX_N=20
+TX_N=21
 SENDER_ROWS='nativeSenderAttach|(J[[B[B[J[J)I
 nativeSenderClose|(JJ)I'
 

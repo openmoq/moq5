@@ -43,6 +43,7 @@
     public final native int nativeSenderEndTrack(long, long, long);
     public final native int nativeSenderConvertToVod(long, long, long[], long[]);
     public final native int nativeSenderComplete(long, long);
+    public final native int nativeSenderUnpublish(long, long);
     public final native int nativeSenderProbe(long, long, long[]);
     public final native int nativeSenderTrackDemand(long, long, long, long[]);
     public final native int nativeSenderStats(long, long, long[]);

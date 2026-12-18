@@ -1198,6 +1198,32 @@ impl Sender {
         ffi::check(unsafe { sys::moq_media_sender_complete(self.as_ptr()) })
     }
 
+    /// Stop publishing without ending the broadcast, for a publisher that
+    /// may come back. The media already queued for a track with a
+    /// subscriber is sent, then each track's publication and subscriptions
+    /// end with Track Ended, the catalog's last; no END_OF_TRACK, no new
+    /// catalog and no isComplete follow. Queued media nobody receives is
+    /// discarded and counted in [`SenderStats::objects_dropped`]. Legal only
+    /// after readiness; asynchronous and idempotent. Afterwards
+    /// [`add_track`](Self::add_track), [`write`](Self::write),
+    /// [`write_mpeg2ts`](Self::write_mpeg2ts), [`end_track`](Self::end_track),
+    /// [`remove_track`](Self::remove_track) and
+    /// [`convert_to_vod`](Self::convert_to_vod) fail with
+    /// [`Error::WRONG_STATE`]. The finishes it owes are owed to
+    /// [`Endpoint::drain`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WRONG_STATE`] before readiness, or after
+    /// [`complete`](Self::complete) (which in turn refuses after this);
+    /// [`Error::CLOSED`] once the sender is terminal;
+    /// [`Error::INTERRUPTED`] while the endpoint's interrupt latch is set.
+    /// Nothing is stopped by a refused call.
+    pub fn unpublish(&self) -> Result<()> {
+        // SAFETY: a live sender.
+        ffi::check(unsafe { sys::moq_media_sender_unpublish(self.as_ptr()) })
+    }
+
     /// Convert live tracks to VOD in place, each with its duration in
     /// milliseconds, as one catalog generation. All or nothing.
     pub fn convert_to_vod(&self, tracks: impl IntoIterator<Item = (SendTrack, u64)>) -> Result<()> {

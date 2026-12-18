@@ -341,6 +341,9 @@ internal class JniEndpointBackend private constructor(
     override fun senderComplete(token: Long): BackendCommandResult =
         commandResultOf("sender-complete", NativeBridge.nativeSenderComplete(this.token, token))
 
+    override fun senderUnpublish(token: Long): BackendCommandResult =
+        commandResultOf("sender-unpublish", NativeBridge.nativeSenderUnpublish(this.token, token))
+
     override fun senderProbe(token: Long): BackendSenderProbeResult {
         val sc = LongArray(SenderProbeScalars.COUNT)
         val rc = NativeBridge.nativeSenderProbe(this.token, token, sc)

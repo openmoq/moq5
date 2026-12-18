@@ -141,6 +141,9 @@
 #ifndef MOQ5_FIXTURE_EMIT_nativeSenderComplete
 #define MOQ5_FIXTURE_EMIT_nativeSenderComplete 1
 #endif
+#ifndef MOQ5_FIXTURE_EMIT_nativeSenderUnpublish
+#define MOQ5_FIXTURE_EMIT_nativeSenderUnpublish 1
+#endif
 #ifndef MOQ5_FIXTURE_EMIT_nativeSenderProbe
 #define MOQ5_FIXTURE_EMIT_nativeSenderProbe 1
 #endif
@@ -254,6 +257,9 @@
 #endif
 #ifndef MOQ5_FIXTURE_DESC_nativeSenderComplete
 #define MOQ5_FIXTURE_DESC_nativeSenderComplete(d) d
+#endif
+#ifndef MOQ5_FIXTURE_DESC_nativeSenderUnpublish
+#define MOQ5_FIXTURE_DESC_nativeSenderUnpublish(d) d
 #endif
 #ifndef MOQ5_FIXTURE_DESC_nativeSenderProbe
 #define MOQ5_FIXTURE_DESC_nativeSenderProbe(d) d
@@ -595,6 +601,14 @@ static jint JNICALL fx_nativeSenderConvertToVod(JNIEnv *env, jobject self, jlong
 
 #if MOQ5_FIXTURE_EMIT_nativeSenderComplete
 static jint JNICALL fx_nativeSenderComplete(JNIEnv *env, jobject self, jlong root, jlong child)
+{
+    (void)env; (void)self; (void)root; (void)child;
+    return 0;
+}
+#endif
+
+#if MOQ5_FIXTURE_EMIT_nativeSenderUnpublish
+static jint JNICALL fx_nativeSenderUnpublish(JNIEnv *env, jobject self, jlong root, jlong child)
 {
     (void)env; (void)self; (void)root; (void)child;
     return 0;

@@ -30,6 +30,7 @@ import org.openmoq.moq5.SenderConfig
 import org.openmoq.moq5.SenderInterruptedException
 import org.openmoq.moq5.SenderNotReadyException
 import org.openmoq.moq5.SenderStats
+import org.openmoq.moq5.SenderUnpublishedException
 import org.openmoq.moq5.TrackConfigRejectedException
 import org.openmoq.moq5.TrackNameBusyException
 import org.openmoq.moq5.VodConversion
@@ -1185,7 +1186,11 @@ internal class EndpointEngine(
                     is BackendSenderTrackResult.WouldBlock -> throw TrackNameBusyException(config.name)
                     is BackendSenderTrackResult.Refused ->
                         throw senderCommonRefusalLocked(b, model, r.code.value)
-                            ?: if (r.code.value == MOQ_ERR_WRONG_STATE) SenderCompletedException() else TrackConfigRejectedException(r.code)
+                            ?: if (r.code.value == MOQ_ERR_WRONG_STATE) {
+                                if (model.isUnpublished) SenderUnpublishedException() else SenderCompletedException()
+                            } else {
+                                TrackConfigRejectedException(r.code)
+                            }
                     is BackendSenderTrackResult.Bridge -> throw quarantineLocked(r.failure)
                 }
             }
@@ -1292,7 +1297,12 @@ internal class EndpointEngine(
                     is BackendCommandResult.Refused ->
                         throw senderCommonRefusalLocked(b, model, r.code.value)
                             ?: when (r.code.value) {
-                                MOQ_ERR_WRONG_STATE -> if (model.isCompleted) SenderCompletedException() else SenderNotReadyException()
+                                MOQ_ERR_WRONG_STATE ->
+                                    when {
+                                        model.isCompleted -> SenderCompletedException()
+                                        model.isUnpublished -> SenderUnpublishedException()
+                                        else -> SenderNotReadyException()
+                                    }
                                 MOQ_ERR_INVAL -> VodConversionRejectedException(r.code)
                                 else -> quarantineLocked(BridgeFailure("sender-convert-to-vod", r.code.value))
                             }
@@ -1309,7 +1319,29 @@ internal class EndpointEngine(
                     is BackendCommandResult.Ok -> model.markCompleted()
                     is BackendCommandResult.Refused ->
                         throw senderCommonRefusalLocked(b, model, r.code.value)
-                            ?: if (r.code.value == MOQ_ERR_WRONG_STATE) SenderNotReadyException() else quarantineLocked(BridgeFailure("sender-complete", r.code.value))
+                            ?: if (r.code.value == MOQ_ERR_WRONG_STATE) {
+                                if (model.isUnpublished) SenderUnpublishedException() else SenderNotReadyException()
+                            } else {
+                                quarantineLocked(BridgeFailure("sender-complete", r.code.value))
+                            }
+                    is BackendCommandResult.Bridge -> throw quarantineLocked(r.failure)
+                }
+            }
+        }
+    }
+
+    suspend fun senderUnpublish(token: Long, model: SenderModel) {
+        perform {
+            senderOp(token, model) { b ->
+                when (val r = b.senderUnpublish(token)) {
+                    is BackendCommandResult.Ok -> model.markUnpublished()
+                    is BackendCommandResult.Refused ->
+                        throw senderCommonRefusalLocked(b, model, r.code.value)
+                            ?: if (r.code.value == MOQ_ERR_WRONG_STATE) {
+                                if (model.isCompleted) SenderCompletedException() else SenderNotReadyException()
+                            } else {
+                                quarantineLocked(BridgeFailure("sender-unpublish", r.code.value))
+                            }
                     is BackendCommandResult.Bridge -> throw quarantineLocked(r.failure)
                 }
             }

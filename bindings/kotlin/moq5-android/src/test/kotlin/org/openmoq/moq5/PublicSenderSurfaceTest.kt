@@ -63,6 +63,9 @@ import kotlin.time.Duration.Companion.seconds
  *  * [MediaSender.complete] RECORDS the completion: accepted is not emitted,
  *    no drain is implied or performed, and the documented barrier is
  *    complete, then [MoqEndpoint.drain], then close.
+ *  * [MediaSender.unpublish] RECORDS a stop that does not end the broadcast,
+ *    with the same barrier; it removes nothing and is not [MediaSender.complete].
+ *    The two exclude each other, and each refusal names the stop already made.
  *  * [MediaSender.status] is one native probe per pass (ready, terminal,
  *    media demand). The C demand callbacks are installed by the bridge only
  *    to wake the endpoint, so a demand change produces a pass promptly; the
@@ -415,6 +418,53 @@ internal class PublicSenderSurfaceTest : EngineFixture() {
             backend.scriptSenderAddTrack(BackendSenderTrackResult.Refused(MoqResultCode(WRONG_STATE)))
             assertFailsWith<SenderCompletedException> { sender.addTrack(VIDEO.copy(name = TrackName("w".toByteArray()))) }
             assertTrue(!sender.isClosed, "completion is not close")
+            endpoint.closeAndJoin()
+        }
+
+    @Test
+    fun `unpublish is accepted, not emitted -- it removes nothing, drains nothing, and later mutations are the C WRONG_STATE, typed as unpublished`() =
+        runTest {
+            val backend = newBackend()
+            val endpoint = MoqEndpoint.open(EndpointConfig(URL)) { backend }
+            val sender = endpoint.attachSender(CONFIG)
+            val track = withTimeout(BOUND) { sender.addTrack(VIDEO) }
+            backend.senderCommandResult = BackendCommandResult.Refused(MoqResultCode(WRONG_STATE))
+            assertFailsWith<SenderNotReadyException> { sender.unpublish() }
+            backend.senderCommandResult = BackendCommandResult.Refused(MoqResultCode(INTERRUPTED))
+            assertFailsWith<SenderInterruptedException> { sender.unpublish() }
+            backend.senderCommandResult = null
+            ready(backend, sender)
+            withTimeout(BOUND) { sender.unpublish() }
+            withTimeout(BOUND) { sender.unpublish() }
+            val seen = backend.observed()
+            assertEquals(4, seen.senderUnpublishes.size, "every call crosses -- the two refused ones and the two idempotent OKs")
+            assertEquals(0, seen.senderCompletes.size, "unpublish is not complete")
+            assertEquals(0, seen.senderRemoves.size, "unpublish removes no track: the handles stay registered")
+            assertEquals(0, seen.drainCalls, "unpublish never drains: the barrier is the app's endpoint.drain")
+            backend.senderCommandResult = BackendCommandResult.Refused(MoqResultCode(WRONG_STATE))
+            assertFailsWith<SenderUnpublishedException> { sender.complete() }
+            assertFailsWith<SenderUnpublishedException> { sender.convertToVod(listOf(VodConversion(track, MediaMillis(1uL)))) }
+            backend.senderCommandResult = null
+            backend.scriptSenderWrite(BackendWriteResult.Refused(MoqResultCode(WRONG_STATE)))
+            assertFailsWith<SendTrackUnavailableException> { sender.tryWrite(track, key("k")) }
+            backend.scriptSenderAddTrack(BackendSenderTrackResult.Refused(MoqResultCode(WRONG_STATE)))
+            assertFailsWith<SenderUnpublishedException> { sender.addTrack(VIDEO.copy(name = TrackName("w".toByteArray()))) }
+            assertTrue(!sender.isClosed, "unpublish is not close")
+            endpoint.closeAndJoin()
+        }
+
+    @Test
+    fun `after complete, unpublish is the C WRONG_STATE, typed as completed`() =
+        runTest {
+            val backend = newBackend()
+            val endpoint = MoqEndpoint.open(EndpointConfig(URL)) { backend }
+            val sender = endpoint.attachSender(CONFIG)
+            withTimeout(BOUND) { sender.addTrack(VIDEO) }
+            ready(backend, sender)
+            withTimeout(BOUND) { sender.complete() }
+            backend.senderCommandResult = BackendCommandResult.Refused(MoqResultCode(WRONG_STATE))
+            assertFailsWith<SenderCompletedException> { sender.unpublish() }
+            assertEquals(1, backend.observed().senderUnpublishes.size, "the refused call crossed once")
             endpoint.closeAndJoin()
         }
 

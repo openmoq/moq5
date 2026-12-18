@@ -11,8 +11,8 @@ import kotlin.concurrent.withLock
 /**
  * The durable state behind one sender: the sender-owned track handles keyed
  * by their native token, the status the worker publishes from each pass's
- * probe, and the completion latch. Mutation runs on the endpoint's service
- * worker; readers take the lock.
+ * probe, and the completion and unpublish latches. Mutation runs on the
+ * endpoint's service worker; readers take the lock.
  */
 internal class SenderModel {
     private val lock = ReentrantLock()
@@ -20,6 +20,7 @@ internal class SenderModel {
     /* lock-guarded */
     private val byToken = HashMap<Long, SendTrack>()
     private var completed = false
+    private var unpublished = false
     private var retired = false
 
     private val flow = MutableStateFlow(SenderStatus(ready = false, terminal = null, mediaDemand = false))
@@ -36,6 +37,11 @@ internal class SenderModel {
         get() = lock.withLock { completed }
 
     fun markCompleted() = lock.withLock { completed = true }
+
+    val isUnpublished: Boolean
+        get() = lock.withLock { unpublished }
+
+    fun markUnpublished() = lock.withLock { unpublished = true }
 
     /** Worker only: the status one probe answered. After a local close the terminal stays [SenderTerminal.Closed]. */
     fun publish(status: SenderStatus) =

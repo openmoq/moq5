@@ -55,12 +55,13 @@ class Sender:
 
     Configuration, attachment, readiness and terminal snapshots, owned
     lifetime, declaring and removing tracks, writing media objects, requesting
-    a per-track end, requesting broadcast completion, copying a statistics
-    snapshot, asking about subscriber demand, and a bounded wait for the
-    write level.
+    a per-track end, requesting broadcast completion or a non-final stop,
+    copying a statistics snapshot, asking about subscriber demand, and a
+    bounded wait for the write level.
 
-    Not here: a graceful finish and a drain. request_complete() is a request,
-    not a flush: it does not wait for anything to be emitted or received.
+    Not here: a graceful finish and a drain. request_complete() and
+    request_unpublish() are requests, not flushes: neither waits for
+    anything to be emitted or received.
     close() is DESTRUCTIVE -- it detaches immediately and discards anything
     the service had queued.
     """
@@ -295,6 +296,43 @@ class Sender:
         service already accepted: the tracks still report the removal.
         """
         _call(_native.sender_complete, self.__handle)
+
+    def request_unpublish(self) -> None:
+        """Ask the service to stop publishing WITHOUT ending the broadcast,
+        for a publisher that goes away and may come back.
+
+        It is a REQUEST, and its successful return means only that the
+        service accepted it. Nothing is removed: `SendTrack.removed` keeps
+        answering False and the handles stay registered. Everything a
+        receiver would see happens later, on the service's own network
+        thread: the media already queued for a track with a subscriber is
+        sent, then each track's publication and subscriptions end with Track
+        Ended, the catalog's last. No END_OF_TRACK, no new catalog generation
+        and no isComplete are sent, so nothing a relay caches says the
+        tracks ended. Queued media nobody receives is discarded there and
+        counted in `objects_dropped`.
+
+        Legal only once the broadcast is ready; the service answers a
+        pre-ready request with WRONG_STATE, and so it answers a request
+        after request_complete(), which in turn is refused after this one.
+        It is idempotent IN THE SERVICE, and this binding keeps no state of
+        its own, so a repeat is simply a second call that the service
+        answers.
+
+        Returns None on acceptance. Every other native result is raised as a
+        MoqError with its signed code and the operation
+        "request_unpublish" -- there is no retryable outcome here and
+        nothing is retried.
+
+        After an accepted request the service refuses add_track, write,
+        end_track and remove_track with WRONG_STATE. The namespace and the
+        endpoint stay up: this is not close(), which remains destructive.
+
+        A signal delivered while the call is in flight reaches the caller
+        after the native result is settled, so it does not undo a request
+        the service already accepted.
+        """
+        _call(_native.sender_unpublish, self.__handle)
 
     def remove_track(self, track: "_send_track.SendTrack") -> None:
         """Remove a track this sender owns. The handle stays valid but inert

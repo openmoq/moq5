@@ -753,6 +753,14 @@ moq_result_t moq_media_sender_complete(moq_media_sender_t *s)
     return (moq_result_t)get("complete_result");
 }
 
+moq_result_t moq_media_sender_unpublish(moq_media_sender_t *s)
+{
+    if (!s) return MOQ_ERR_INVAL;
+    logf_("unpublish");
+    if (s->ep->interrupted) return MOQ_ERR_INTERRUPTED;
+    return (moq_result_t)get("unpublish_result");
+}
+
 moq_result_t moq_media_sender_convert_to_vod(moq_media_sender_t *s,
                                              const moq_media_vod_track_t *items, size_t count)
 {

@@ -244,6 +244,14 @@ Even `Flushed` proves a local flush, not that a remote decoder presented media.
 can discard its queued media. `convertToVod` ends the live phase but is not
 broadcast completion. `close`/`closeAndJoin` do not implicitly flush.
 
+A publisher that will come back (the same process later, or a restarted one
+under the same namespace) stops with `unpublish` instead of `complete`: each
+track ends with Track Ended after its queued media, the catalog's last, with
+no END_OF_TRACK, no new catalog and no `isComplete`, so nothing a relay caches
+says the broadcast ended. Media nobody receives is discarded rather than held
+for a joiner, so one `endpoint.drain` afterwards is enough. The two exclude
+each other: after `unpublish`, `complete` throws `SenderUnpublishedException`.
+
 ## Trust, Cancellation and Ownership
 
 - `EndpointConfig` defaults to `TrustPolicy.PlatformTrustManager`. The

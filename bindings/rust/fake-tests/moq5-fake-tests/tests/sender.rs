@@ -475,6 +475,7 @@ fn refusals_come_back_as_their_codes() {
     assert_eq!(failure.error, Error::INTERRUPTED);
     assert_eq!(sender.end_track(track), Err(Error::INTERRUPTED));
     assert_eq!(sender.complete(), Err(Error::INTERRUPTED));
+    assert_eq!(sender.unpublish(), Err(Error::INTERRUPTED));
     assert_eq!(
         sender.wait(Duration::from_millis(1)),
         Err(Error::INTERRUPTED)
@@ -518,8 +519,19 @@ fn refusals_come_back_as_their_codes() {
     assert_eq!(sender.complete(), Err(Error::WRONG_STATE));
     s.set("complete_result", 0);
     assert_eq!(sender.complete(), Ok(()));
+    for code in [
+        sys::MOQ_ERR_WRONG_STATE,
+        sys::MOQ_ERR_CLOSED,
+        sys::MOQ_ERR_INTERRUPTED,
+    ] {
+        s.set("unpublish_result", i64::from(code));
+        assert_eq!(sender.unpublish(), Err(Error::from_code(code)));
+    }
+    s.set("unpublish_result", 0);
+    assert_eq!(sender.unpublish(), Ok(()));
     let log = s.take_log();
     assert!(log.iter().any(|l| l == "complete"));
+    assert_eq!(log.iter().filter(|l| *l == "unpublish").count(), 5);
     assert!(log.iter().any(|l| l == "remove_track 0"));
     assert!(log.iter().any(|l| l == "end_track 1"));
 }

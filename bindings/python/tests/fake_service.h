@@ -100,6 +100,10 @@ PyObject *test_complete_target(PyObject *, PyObject *);
 PyObject *test_complete_result(PyObject *, PyObject *);
 PyObject *test_complete_block(PyObject *, PyObject *);
 PyObject *test_complete_simulate(PyObject *, PyObject *);
+PyObject *test_unpublish_reset(PyObject *, PyObject *);
+PyObject *test_unpublish_counts(PyObject *, PyObject *);
+PyObject *test_unpublish_target(PyObject *, PyObject *);
+PyObject *test_unpublish_result(PyObject *, PyObject *);
 PyObject *test_send_track_index_for(PyObject *, PyObject *);
 PyObject *test_write_reset(PyObject *, PyObject *);
 PyObject *test_write_counts(PyObject *, PyObject *);
@@ -255,6 +259,10 @@ PyObject *moq5_test_track_capsule(PyObject *receiver_capsule, struct moq_media_t
     {"_test_complete_result", test_complete_result, METH_VARARGS, NULL}, \
     {"_test_complete_block", test_complete_block, METH_O, NULL}, \
     {"_test_complete_simulate", test_complete_simulate, METH_VARARGS, NULL}, \
+    {"_test_unpublish_reset", test_unpublish_reset, METH_NOARGS, NULL}, \
+    {"_test_unpublish_counts", test_unpublish_counts, METH_NOARGS, NULL}, \
+    {"_test_unpublish_target", test_unpublish_target, METH_NOARGS, NULL}, \
+    {"_test_unpublish_result", test_unpublish_result, METH_VARARGS, NULL}, \
     {"_test_send_track_index_for", test_send_track_index_for, METH_VARARGS, NULL}, \
     {"_test_write_reset", test_write_reset, METH_NOARGS, NULL}, \
     {"_test_write_counts", test_write_counts, METH_NOARGS, NULL}, \

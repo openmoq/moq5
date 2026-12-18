@@ -734,6 +734,31 @@ this is not `close()`. `close()` and leaving a `with` block remain
 DESTRUCTIVE -- they detach and discard whatever was still queued -- and this
 binding offers no flush, drain or graceful finish to pair with them.
 
+## Stopping without ending the broadcast
+
+`Sender.request_unpublish() -> None` asks the service to stop publishing
+WITHOUT ending the broadcast, for a publisher that goes away and may come
+back. Like completion it is a REQUEST: a successful return means the
+service ACCEPTED it, and nothing more.
+
+Nothing happens synchronously that this binding can observe: no track is
+removed, so `SendTrack.removed` keeps answering False. Later, on the
+service's own network thread, the media already queued for a track with a
+subscriber is sent, then each track's publication and subscriptions end with
+Track Ended, the catalog's last. No END_OF_TRACK, no new catalog generation
+and no `isComplete` are sent, so nothing a relay caches says the tracks
+ended. Queued media nobody receives is discarded there and counted in
+`objects_dropped`.
+
+The request is legal only once the broadcast is ready. It and
+`request_complete()` exclude each other: whichever is accepted first, the
+service refuses the other with WRONG_STATE. Idempotence belongs to the
+SERVICE, as for completion. Every non-OK native result is a `MoqError`
+keeping its signed code and the operation `"request_unpublish"`; nothing is
+retried. After an accepted request the SERVICE refuses `add_track`,
+`write`, `end_track` and `remove_track` with WRONG_STATE. The namespace and
+the endpoint stay up; `close()` remains destructive.
+
 ## The publishing example
 
 `examples/publish_loop.py` is a caller-driven finite submission loop over the

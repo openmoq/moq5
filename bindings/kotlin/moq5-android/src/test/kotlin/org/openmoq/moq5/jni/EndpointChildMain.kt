@@ -3064,6 +3064,7 @@ internal object EndpointChildMain {
         check(NativeBridge.nativeSenderRemoveTrack(root, tx, w) == EndpointAbi.WRONG_STATE, "a second remove is WRONG_STATE")
         check(NativeBridge.nativeSenderWrite(root, tx, w, byteArrayOf(9), null, objectScalars(sync = true, startsGroup = true, pt = 1L)) == EndpointAbi.WRONG_STATE, "a write to a removed track is WRONG_STATE")
         check(NativeBridge.nativeSenderComplete(root, tx) == EndpointAbi.WRONG_STATE, "complete pre-ready is WRONG_STATE")
+        check(NativeBridge.nativeSenderUnpublish(root, tx) == EndpointAbi.WRONG_STATE, "unpublish pre-ready is WRONG_STATE")
         val x = addTrack(root, tx, "x")
         check(NativeBridge.nativeSenderConvertToVod(root, tx, longArrayOf(x), longArrayOf(90_000L)) == EndpointAbi.WRONG_STATE, "convert_to_vod pre-ready is WRONG_STATE")
         check(NativeBridge.nativeSenderClose(root, tx) == EndpointAbi.OK && NativeBridge.nativeEndpointStop(root) == EndpointAbi.OK && NativeBridge.nativeEndpointDestroy(root) == EndpointAbi.OK, "cleanup")
@@ -3157,6 +3158,7 @@ internal object EndpointChildMain {
         untouched("write: short scalars", EndpointAbi.INVAL, null) { NativeBridge.nativeSenderWrite(root, tx, v, byteArrayOf(1), null, LongArray(SendObjectScalars.COUNT - 1)) }
         untouched("demand: short out", EndpointAbi.INVAL, null) { NativeBridge.nativeSenderTrackDemand(root, tx, v, LongArray(0)) }
         untouched("write: wrong root", EndpointAbi.REG_OWNER, null) { NativeBridge.nativeSenderWrite(other, tx, v, byteArrayOf(1), null, objectScalars(true, true, 1L)) }
+        untouched("unpublish: wrong root", EndpointAbi.REG_OWNER, null) { NativeBridge.nativeSenderUnpublish(other, tx) }
         untouched("vod: unequal arrays", EndpointAbi.INVAL, null) { NativeBridge.nativeSenderConvertToVod(root, tx, longArrayOf(v), LongArray(0)) }
         // A track of ANOTHER sender: the registry's OWNER refusal, before any C call.
         val otherOut = longArrayOf(EndpointAbi.SENTINEL)
@@ -3169,6 +3171,7 @@ internal object EndpointChildMain {
         check(s[SenderStatsScalars.OBJECTS_WRITTEN] == 0L, "no malformed call transferred anything")
         check(NativeBridge.nativeSenderClose(root, tx) == EndpointAbi.OK, "close")
         untouched("stats after close", EndpointAbi.REG_STALE, null) { NativeBridge.nativeSenderStats(root, tx, LongArray(SenderStatsScalars.COUNT)) }
+        untouched("unpublish after close", EndpointAbi.REG_STALE, null) { NativeBridge.nativeSenderUnpublish(root, tx) }
         untouched("write after close: the track token is stale too", EndpointAbi.REG_STALE, null) { NativeBridge.nativeSenderWrite(root, tx, v, byteArrayOf(1), null, objectScalars(true, true, 1L)) }
         check(NativeBridge.nativeSenderClose(other, otherOut[0]) == EndpointAbi.OK, "close the other")
         check(NativeBridge.nativeEndpointStop(root) == EndpointAbi.OK && NativeBridge.nativeEndpointDestroy(root) == EndpointAbi.OK && NativeBridge.nativeEndpointStop(other) == EndpointAbi.OK && NativeBridge.nativeEndpointDestroy(other) == EndpointAbi.OK, "cleanup")

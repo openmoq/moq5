@@ -477,6 +477,9 @@ internal interface EndpointBackend {
     /** `moq_media_sender_complete`. */
     fun senderComplete(token: Long): BackendCommandResult
 
+    /** `moq_media_sender_unpublish`. */
+    fun senderUnpublish(token: Long): BackendCommandResult
+
     /** ONE probe: is_ready, is_closed, is_fatal, fatal_code, has_media_subscriber, under one pin, decoded. */
     fun senderProbe(token: Long): BackendSenderProbeResult
 

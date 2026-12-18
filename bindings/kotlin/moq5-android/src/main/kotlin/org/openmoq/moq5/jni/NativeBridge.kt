@@ -29,7 +29,7 @@ internal object NativeBridge {
      * LibMoQ version describes the library release, not the layout of this
      * method table, and the two move independently.
      */
-    const val ABI_EPOCH: Int = 21
+    const val ABI_EPOCH: Int = 22
 
     /** Mirrors `MOQ5_FEATURE_BRIDGE_HANDSHAKE`. */
     const val FEATURE_BRIDGE_HANDSHAKE: Long = 0x1L
@@ -312,6 +312,9 @@ internal object NativeBridge {
 
     /** `moq_media_sender_complete`. */
     external fun nativeSenderComplete(root: Long, child: Long): Int
+
+    /** `moq_media_sender_unpublish`. */
+    external fun nativeSenderUnpublish(root: Long, child: Long): Int
 
     /** The five state queries under one pin into the `SenderProbeScalars` block. */
     external fun nativeSenderProbe(root: Long, child: Long, scalars: LongArray?): Int

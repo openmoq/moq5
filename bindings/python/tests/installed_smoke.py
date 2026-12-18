@@ -326,7 +326,8 @@ def check_sender_values() -> None:
                         (Sender, "end_track"), (Sender, "stats"),
                         (Sender, "subscriptions"), (Sender, "has_subscriber"),
                         (Sender, "has_media_subscriber"), (Sender, "wait"),
-                        (Sender, "request_complete")):
+                        (Sender, "request_complete"),
+                        (Sender, "request_unpublish")):
         require(callable(getattr(cls, method, None)), f"{method} is missing")
     # the sender's method contract, as far as it can be checked without an
     # endpoint: end_track takes one track and is not a completion barrier
@@ -338,6 +339,9 @@ def check_sender_values() -> None:
     signature = inspect.signature(Sender.request_complete)
     require(list(signature.parameters) == ["self"],
             f"unexpected request_complete signature: {signature}")
+    signature = inspect.signature(Sender.request_unpublish)
+    require(list(signature.parameters) == ["self"],
+            f"unexpected request_unpublish signature: {signature}")
     for absent in ("finish", "complete", "completed", "drain", "demand"):
         require(not hasattr(Sender, absent),
                 f"the sender grew an unreviewed {absent}")

@@ -2756,6 +2756,30 @@ static PyObject *sender_complete_py(PyObject *module, PyObject *capsule)
     Py_RETURN_NONE;
 }
 
+/* -- non-final stop -------------------------------------------------------- *
+ * One asynchronous REQUEST to stop publishing without ending the broadcast.
+ * The service marks nothing removed: the tracks stay registered, so nothing
+ * is recorded here. The finishes are sent later, on its own thread.
+ * Idempotence stays NATIVE, as for completion: every call reaches the
+ * service. */
+static PyObject *sender_unpublish_py(PyObject *module, PyObject *capsule)
+{
+    sender_handle_t *handle = sender_get(capsule, 1, 1);
+    if (!handle) return NULL;
+
+    moq_result_t rc;
+    Py_BEGIN_ALLOW_THREADS
+    rc = moq_media_sender_unpublish(handle->sender);
+    Py_END_ALLOW_THREADS
+
+    if (rc != MOQ_OK) {
+        if (PyErr_CheckSignals() < 0) return NULL;
+        return native_error(module, rc, "request_unpublish");
+    }
+    if (PyErr_CheckSignals() < 0) return NULL;
+    Py_RETURN_NONE;
+}
+
 /* -- per-track ending ------------------------------------------------------ *
  * One asynchronous termination REQUEST. The service queues a terminal marker
  * and emits END_OF_TRACK after this track's queued objects drain; returning
@@ -2868,6 +2892,7 @@ static PyMethodDef methods[] = {
     {"sender_write", sender_write_py, METH_VARARGS, "Submit one media object; transfer-on-success."},
     {"sender_end_track", sender_end_track_py, METH_VARARGS, "Request per-track termination; idempotence stays native."},
     {"sender_complete", sender_complete_py, METH_O, "Request broadcast completion; the service answers every call."},
+    {"sender_unpublish", sender_unpublish_py, METH_O, "Request a non-final stop; the service answers every call."},
     {"sender_stats", sender_stats_py, METH_O, "Copy one sender stats snapshot."},
     {"sender_wait", sender_wait_py, METH_VARARGS, "One bounded native wait for the write level."},
     {"sender_subscriptions", sender_subscriptions_py, METH_VARARGS, "Active subscriptions for one owned track."},
