@@ -16,3 +16,4 @@
 - [Simulation](simulation.md) — SimPair, seeds, traces, OOM sweep, deterministic testing
 - [API Boundaries](api-boundaries.md) — Header tiers, naming policy, examples policy
 - [Publisher Retained Catalog Groups](publisher-retained-groups.md) — Origin-local cache support for catalog Joining FETCH, and what it does not guarantee through relays
+- [Versioning and compatibility](versioning.md) — Compatibility lines before and from 1.0, SONAME/CMake/pkg-config behavior, dependency pinning, configuration of record, protocol drafts

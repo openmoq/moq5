@@ -93,6 +93,15 @@ See the [architecture](docs/architecture.md) and
 [transport guide](docs/transport-integration-guide.md) for backend
 capabilities and build requirements.
 
+## Versioning
+
+Before 1.0, each `0.Y` minor release is a compatibility line: patch releases
+(`0.Y.Z`) keep the C API, C ABI and every binding's public API unchanged, while
+a new `0.Y` minor may break compatibility deliberately. Pin the 0.2 line with
+`>= 0.2.0, < 0.3.0` in pkg-config or `find_package(libmoq5 0.2.0 CONFIG ...)`
+in CMake. See [Versioning and compatibility](docs/versioning.md) for SONAME,
+artifact and protocol-draft details.
+
 ## Status and contributions
 
 MOQ5 is pre-1.0, and its APIs are still evolving. See the
