@@ -4297,10 +4297,11 @@ typedef struct {
     bool                overflow, unexpected;
     int                 pass;
     /* Publish mode: each PUBLISH is accepted with `forward`, except a held
-     * catalog PUBLISH, which stays unanswered in `held` until released. */
-    bool                push, forward, hold_catalog;
+     * catalog PUBLISH, which stays unanswered in `held` until released, and
+     * a held video PUBLISH, likewise in `held_video`. */
+    bool                push, forward, hold_catalog, hold_video;
     moq_publication_t   pub[TLC_NSUB];
-    moq_publication_t   held;
+    moq_publication_t   held, held_video;
     unsigned            publish_requests;
 } tlc_t;
 
@@ -4410,6 +4411,8 @@ static void tlc_collect(tlc_t *x, uint64_t now)
                 x->unexpected = true;
             } else if (catalog && x->hold_catalog) {
                 x->held = p->pub;
+            } else if (video && x->hold_video) {
+                x->held_video = p->pub;
             } else {
                 moq_publication_t pub = p->pub;
                 moq_accept_publish_cfg_t ac;
@@ -6555,6 +6558,504 @@ out:
 }
 
 
+/* ===================================================================== *
+ *  unpublish(): a non-final stop.
+ *
+ *  The sender stops publishing and ends nothing: no END_OF_TRACK and no
+ *  catalog generation. Each track's subscription or publication ends with
+ *  Track Ended (0x2), a media track's after its sendable media, the
+ *  catalog's last. Media nobody receives (no subscriber, or a subscription
+ *  or publication paused at Forward 0) is discarded and counted instead of
+ *  retained for a joiner. Afterwards nothing is owed, and a pass that leaves
+ *  output owed has asked for another pass or handed the transport something
+ *  (the endpoint here only records wakes, as in the completion rows above).
+ * ===================================================================== */
+typedef enum { UP_PULL, UP_PULL_PAUSED, UP_PULL_UNSUBSCRIBED, UP_PUSH,
+               UP_PUSH_PAUSED } up_mode_t;
+
+static bool up_subscribe(tlc_t *x, int idx, const char *name, bool forward,
+                         uint64_t now)
+{
+    moq_subscribe_cfg_t sc; moq_subscribe_cfg_init(&sc);
+    sc.track_namespace = (moq_namespace_t){ g_ns, 2 };
+    sc.track_name = (moq_bytes_t){ (const uint8_t *)name, strlen(name) };
+    sc.filter = MOQ_SUBSCRIBE_FILTER_LARGEST_OBJECT;
+    sc.has_forward = true; sc.forward = forward;
+    if (moq_session_subscribe(moq_simpair_server(x->sp), &sc, now,
+                              &x->sub[idx]) != MOQ_OK)
+        return false;
+    int want = x->sub_ok + 1;
+    for (int i = 0; i < 16 && x->sub_ok < want; i++) tlc_drive(x, now);
+    return x->sub_ok == want;
+}
+
+/* Pump as a managed endpoint would: once per wake the sender asked for, and
+ * again after a pass that handed the transport something. A pass that
+ * leaves output owed must have done one or the other. */
+static void up_settle(tlc_t *x, const void *probe, uint64_t now)
+{
+    unsigned served = 0;
+    size_t carried = 0;
+    for (int pumps = 0;
+         (served < moq_endpoint_test_probe_wakes(probe) || carried) && pumps < 16;
+         pumps++) {
+        served = moq_endpoint_test_probe_wakes(probe);
+        carried = tlc_drive_carried(x, now);
+        if (moq_media_sender_test_has_pending_output(x->s) && !carried)
+            MOQ_TEST_CHECK(moq_endpoint_test_probe_wakes(probe) > served);
+    }
+    MOQ_TEST_CHECK_EQ_U64(served, moq_endpoint_test_probe_wakes(probe));
+    MOQ_TEST_CHECK_EQ_U64(carried, 0);
+}
+
+static void up_free(tlc_t *x, moq_endpoint_t *ep, void *probe)
+{
+    if (x->s) {
+        moq_media_sender_test_set_ep(x->s, NULL);   /* the bare endpoint is the test's */
+        moq_media_sender_test_free(x->s);
+    }
+    moq_endpoint_test_free_bare(ep);
+    free(probe);
+    if (x->sp) {
+        moq_event_t ev;
+        while (moq_session_poll_events(moq_simpair_client(x->sp), &ev, 1) == 1)
+            moq_event_cleanup(&ev);
+        while (moq_session_poll_events(moq_simpair_server(x->sp), &ev, 1) == 1)
+            moq_event_cleanup(&ev);
+        moq_simpair_destroy(x->sp);
+    }
+}
+
+/* A sender with track "v" (and "a" when asked), driven to ready. */
+static bool up_open(tlc_t *x, moq_alloc_t *alloc, uint32_t ring,
+                    moq_version_t version, bool push, bool forward,
+                    uint64_t refresh_us, bool with_a)
+{
+    x->sp = tlc_pair_config(alloc, ring, version, NULL, NULL);
+    if (!x->sp) return false;
+    x->push = push;
+    x->forward = forward;
+    g_ns[0] = MOQ_BYTES_LITERAL("svc");
+    g_ns[1] = MOQ_BYTES_LITERAL("unpublish");
+    moq_media_sender_cfg_t cfg;
+    moq_media_sender_cfg_init_live_sized(&cfg, sizeof(cfg));
+    cfg.namespace_ = (moq_namespace_t){ g_ns, 2 };
+    cfg.publish_tracks = push;
+    cfg.catalog_refresh_interval_us = refresh_us;
+    x->s = moq_media_sender_test_new_cfg(&cfg);
+    if (!x->s) return false;
+    x->v = add_track(x->s, "v", MOQ_MEDIA_TYPE_VIDEO);
+    if (!x->v) return false;
+    if (with_a && !(x->a = add_track(x->s, "a", MOQ_MEDIA_TYPE_AUDIO))) return false;
+    for (int i = 0; i < 32 && !moq_media_sender_is_ready(x->s); i++) tlc_drive(x, 1000);
+    return moq_media_sender_is_ready(x->s);
+}
+
+static bool up_bare(tlc_t *x, moq_endpoint_t **ep, void **probe)
+{
+    size_t probe_size = moq_endpoint_test_probe_size();
+    *ep = moq_endpoint_test_make_bare();
+    *probe = calloc(1, probe_size);
+    if (!*ep || !*probe ||
+        moq_endpoint_test_install_probe(*ep, *probe, probe_size, 0) != MOQ_OK)
+        return false;
+    moq_media_sender_test_set_ep(x->s, *ep);
+    return true;
+}
+
+static void test_unpublish_owes(up_mode_t mode, moq_version_t version,
+                                const char *label)
+{
+    int before = failures;
+    test_alloc_state_t as = {0};
+    moq_alloc_t alloc = test_allocator(&as);
+    tlc_t x;
+    memset(&x, 0, sizeof(x));
+    uint64_t now = 1000;
+    moq_endpoint_t *ep = NULL;
+    void *probe = NULL;
+    bool push = mode == UP_PUSH || mode == UP_PUSH_PAUSED;
+    bool demand = mode == UP_PULL || mode == UP_PUSH;
+    if (!up_open(&x, &alloc, 0, version, push, mode == UP_PUSH, UINT64_MAX, false)) {
+        failures++;
+        goto out;
+    }
+    if (!push) {
+        MOQ_TEST_CHECK(up_subscribe(&x, TLC_CAT, MOQ_MSF_CATALOG_TRACK_NAME, true, now));
+        if (mode != UP_PULL_UNSUBSCRIBED)
+            MOQ_TEST_CHECK(up_subscribe(&x, TLC_V, "v", mode == UP_PULL, now));
+    }
+    for (int i = 0; i < 4; i++) tlc_drive(&x, now);
+    int cat_before = tlc_count(&x, TLC_OBJ, TLC_CAT);
+
+    /* Two Objects queued, not yet pumped, when unpublish() is called. */
+    MOQ_TEST_CHECK(tlc_write_to(&x, x.v, 0x51, true, false, MOQ_SAP_NONE, 0) == MOQ_OK);
+    MOQ_TEST_CHECK(tlc_write_to(&x, x.v, 0x52, false, false, MOQ_SAP_NONE, 33000) == MOQ_OK);
+    if (!up_bare(&x, &ep, &probe)) { failures++; goto out; }
+    MOQ_TEST_CHECK(moq_media_sender_unpublish(x.s) == MOQ_OK);
+    MOQ_TEST_CHECK(moq_endpoint_test_probe_wakes(probe) > 0);
+    /* Every input is refused from here: a write and a VOD conversion. */
+    MOQ_TEST_CHECK(tlc_write_to(&x, x.v, 0x53, true, false, MOQ_SAP_NONE, 66000) ==
+                   MOQ_ERR_WRONG_STATE);
+    {
+        moq_media_vod_track_t vt = { x.v, 1000 };
+        MOQ_TEST_CHECK(moq_media_sender_convert_to_vod(x.s, &vt, 1) == MOQ_ERR_WRONG_STATE);
+    }
+    up_settle(&x, probe, now);
+
+    MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(x.s));
+    moq_media_sender_stats_t st;
+    MOQ_TEST_CHECK(moq_media_sender_get_stats(x.s, &st, sizeof(st)) == MOQ_OK);
+    MOQ_TEST_CHECK_EQ_U64(st.objects_queued, 0);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_V), demand ? 2 : 0);
+    /* A paused subscription is still a subscriber: its Objects are handed
+     * to the publisher, which forwards nothing. A paused publication and a
+     * track with no subscriber have no demand: their Objects are dropped. */
+    MOQ_TEST_CHECK_EQ_U64(st.objects_sent + st.objects_dropped, 2);
+    MOQ_TEST_CHECK_EQ_U64(st.objects_dropped,
+                          mode == UP_PUSH_PAUSED || mode == UP_PULL_UNSUBSCRIBED ? 2 : 0);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_STATUS, TLC_V), 0);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_STATUS, TLC_CAT), 0);
+    int vdone = tlc_find(&x, TLC_DONE, TLC_V, false);
+    int cdone = tlc_find(&x, TLC_DONE, TLC_CAT, false);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_V),
+                          mode == UP_PULL_UNSUBSCRIBED ? 0 : 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 1);
+    if (vdone >= 0)
+        MOQ_TEST_CHECK_EQ_INT(x.log[vdone].status, (int)MOQ_PUB_DONE_TRACK_ENDED);
+    if (cdone >= 0)
+        MOQ_TEST_CHECK_EQ_INT(x.log[cdone].status, (int)MOQ_PUB_DONE_TRACK_ENDED);
+    MOQ_TEST_CHECK(cdone >= 0 && cdone > vdone);
+    if (demand) {
+        int last = tlc_find(&x, TLC_OBJ, TLC_V, true);
+        MOQ_TEST_CHECK(last >= 0 && last < vdone);
+    }
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_CAT), cat_before);
+    MOQ_TEST_CHECK_EQ_INT(tlc_first_complete_catalog(&x), -1);
+    {
+        unsigned w = moq_endpoint_test_probe_wakes(probe);
+        MOQ_TEST_CHECK_EQ_U64(tlc_drive_carried(&x, now + 1000000), 0);
+        MOQ_TEST_CHECK_EQ_U64(moq_endpoint_test_probe_wakes(probe), w);
+    }
+    MOQ_TEST_CHECK(!x.overflow && !x.unexpected);
+out:
+    up_free(&x, ep, probe);
+    MOQ_TEST_CHECK(as.balance == 0);
+    int nf = failures - before;
+    if (nf == 0) printf("PASS: %s\n", label);
+    else         printf("FAIL: %s (%d diagnostics)\n", label, nf);
+}
+
+/* An end_track() marker queued for a track unpublish() never publishes --
+ * added after readiness, not yet registered -- has nothing to end, and
+ * leaves nothing owed. */
+static void test_unpublish_unregistered_end(moq_version_t version,
+                                            const char *label)
+{
+    int before = failures;
+    test_alloc_state_t as = {0};
+    moq_alloc_t alloc = test_allocator(&as);
+    tlc_t x;
+    memset(&x, 0, sizeof(x));
+    uint64_t now = 1000;
+    moq_endpoint_t *ep = NULL;
+    void *probe = NULL;
+    if (!up_open(&x, &alloc, 0, version, false, false, UINT64_MAX, false)) {
+        failures++;
+        goto out;
+    }
+    MOQ_TEST_CHECK(up_subscribe(&x, TLC_CAT, MOQ_MSF_CATALOG_TRACK_NAME, true, now));
+    x.a = add_track(x.s, "a", MOQ_MEDIA_TYPE_AUDIO);
+    MOQ_TEST_CHECK(x.a != NULL);
+    if (!x.a) goto out;
+    MOQ_TEST_CHECK(tlc_write_to(&x, x.a, 0x61, true, false, MOQ_SAP_NONE, 0) == MOQ_OK);
+    MOQ_TEST_CHECK(moq_media_sender_end_track(x.s, x.a) == MOQ_OK);
+    if (!up_bare(&x, &ep, &probe)) { failures++; goto out; }
+    MOQ_TEST_CHECK(moq_media_sender_unpublish(x.s) == MOQ_OK);
+    up_settle(&x, probe, now);
+    for (int i = 0; i < 8; i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(x.s));
+    moq_media_sender_stats_t st;
+    MOQ_TEST_CHECK(moq_media_sender_get_stats(x.s, &st, sizeof(st)) == MOQ_OK);
+    MOQ_TEST_CHECK_EQ_U64(st.objects_queued, 0);
+    MOQ_TEST_CHECK_EQ_U64(st.objects_dropped, 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_first_complete_catalog(&x), -1);
+    MOQ_TEST_CHECK(!x.overflow && !x.unexpected);
+out:
+    up_free(&x, ep, probe);
+    MOQ_TEST_CHECK(as.balance == 0);
+    int nf = failures - before;
+    if (nf == 0) printf("PASS: %s\n", label);
+    else         printf("FAIL: %s (%d diagnostics)\n", label, nf);
+}
+
+/* A catalog generation accepted before unpublish() -- here remove_track()'s
+ * -- reaches the catalog's subscriber before its Track Ended, also when the
+ * generation's write meets no room (a bounded action ring, or a write
+ * refused before admission). */
+static void test_unpublish_generation_first(uint32_t ring, bool refuse_write,
+                                            const char *label)
+{
+    int before = failures;
+    test_alloc_state_t as = {0};
+    moq_alloc_t alloc = test_allocator(&as);
+    tlc_t x;
+    memset(&x, 0, sizeof(x));
+    uint64_t now = 1000;
+    if (!up_open(&x, &alloc, ring, MOQ_VERSION_DRAFT_18, false, false,
+                 UINT64_MAX, true)) {
+        failures++;
+        goto out;
+    }
+    MOQ_TEST_CHECK(up_subscribe(&x, TLC_CAT, MOQ_MSF_CATALOG_TRACK_NAME, true, now));
+    MOQ_TEST_CHECK(up_subscribe(&x, TLC_V, "v", true, now));
+    for (int i = 0; i < 4; i++) tlc_drive(&x, now);
+    int cat_before = tlc_count(&x, TLC_OBJ, TLC_CAT);
+    for (int i = 0; i < 6; i++)
+        MOQ_TEST_CHECK(tlc_write_to(&x, x.v, (uint8_t)(0x70 + i), i % 3 == 0, false,
+                                    MOQ_SAP_NONE, (uint64_t)i * 33000) == MOQ_OK);
+    MOQ_TEST_CHECK(moq_media_sender_remove_track(x.s, x.a) == MOQ_OK);
+    if (refuse_write) moq_media_sender_test_block_republish_before(x.s, 0);
+    MOQ_TEST_CHECK(moq_media_sender_unpublish(x.s) == MOQ_OK);
+    for (int i = 0; i < 32 && moq_media_sender_test_has_pending_output(x.s); i++)
+        tlc_drive(&x, now);
+    /* Nothing owed means every finish has been handed over. */
+    MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_V), 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 1);
+    for (int i = 0; i < 4; i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(x.s));
+    /* Every Object, then the track's Track Ended, then the catalog's. */
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_V), 6);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_STATUS, TLC_V), 0);
+    int vdone = tlc_find(&x, TLC_DONE, TLC_V, false);
+    int vlast = tlc_find(&x, TLC_OBJ, TLC_V, true);
+    MOQ_TEST_CHECK(vdone >= 0 && vlast >= 0 && vlast < vdone);
+    int cdone = tlc_find(&x, TLC_DONE, TLC_CAT, false);
+    MOQ_TEST_CHECK(cdone > vdone);
+    int gen = -1;
+    for (int i = 0, seen = 0; i < x.n && gen < 0; i++)
+        if (x.log[i].kind == TLC_OBJ && x.log[i].track == TLC_CAT && ++seen > cat_before)
+            gen = i;
+    MOQ_TEST_CHECK(gen >= 0);
+    MOQ_TEST_CHECK(cdone >= 0 && cdone > gen);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_first_complete_catalog(&x), -1);
+    MOQ_TEST_CHECK(!x.overflow && !x.unexpected);
+out:
+    up_free(&x, NULL, NULL);
+    MOQ_TEST_CHECK(as.balance == 0);
+    int nf = failures - before;
+    if (nf == 0) printf("PASS: %s\n", label);
+    else         printf("FAIL: %s (%d diagnostics)\n", label, nf);
+}
+
+/* A timed catalog refresh is a new catalog group: none follows unpublish(),
+ * not even for a catalog subscriber that arrives afterwards. The control
+ * runs the same rig without unpublish() and sees the refreshes. */
+static void test_unpublish_no_refresh(bool unpublish, const char *label)
+{
+    int before = failures;
+    test_alloc_state_t as = {0};
+    moq_alloc_t alloc = test_allocator(&as);
+    tlc_t x;
+    memset(&x, 0, sizeof(x));
+    uint64_t now = 1000;
+    if (!up_open(&x, &alloc, 0, MOQ_VERSION_DRAFT_18, false, false,
+                 1000000, false)) {
+        failures++;
+        goto out;
+    }
+    MOQ_TEST_CHECK(up_subscribe(&x, TLC_CAT, MOQ_MSF_CATALOG_TRACK_NAME, true, now));
+    for (int i = 0; i < 4; i++) tlc_drive(&x, now);
+    if (unpublish) {
+        MOQ_TEST_CHECK(moq_media_sender_unpublish(x.s) == MOQ_OK);
+        for (int i = 0; i < 8; i++) tlc_drive(&x, now);
+        MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+        MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 1);
+        /* The finished subscription's track stays registered: a new
+         * subscriber is accepted. */
+        MOQ_TEST_CHECK(up_subscribe(&x, TLC_J, MOQ_MSF_CATALOG_TRACK_NAME, true, now));
+    }
+    int cat_objs = tlc_count(&x, TLC_OBJ, TLC_CAT);
+    uint64_t group = moq_media_sender_test_catalog_group(x.s);
+    for (int round = 0; round < 3; round++) {
+        now += 3000000;
+        for (int i = 0; i < 4; i++) tlc_drive(&x, now);
+    }
+    if (unpublish) {
+        MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_J), 0);
+        MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_CAT), cat_objs);
+        MOQ_TEST_CHECK_EQ_U64(moq_media_sender_test_catalog_group(x.s), group);
+        MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+    } else {
+        MOQ_TEST_CHECK(tlc_count(&x, TLC_OBJ, TLC_CAT) >= cat_objs + 3);
+        MOQ_TEST_CHECK(moq_media_sender_test_catalog_group(x.s) >= group + 3);
+    }
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(x.s));
+    MOQ_TEST_CHECK(!x.overflow && !x.unexpected);
+out:
+    up_free(&x, NULL, NULL);
+    MOQ_TEST_CHECK(as.balance == 0);
+    int nf = failures - before;
+    if (nf == 0) printf("PASS: %s\n", label);
+    else         printf("FAIL: %s (%d diagnostics)\n", label, nf);
+}
+
+/* A PUBLISH still awaiting the peer's answer is the one thing unpublish()
+ * waits for: here the catalog's, held unanswered while the namespace made
+ * the sender ready. The media track finishes; the catalog's finish stays
+ * owed until the answer, then follows it. */
+static void test_unpublish_awaits_answer(moq_version_t version, const char *label)
+{
+    int before = failures;
+    test_alloc_state_t as = {0};
+    moq_alloc_t alloc = test_allocator(&as);
+    tlc_t x;
+    memset(&x, 0, sizeof(x));
+    uint64_t now = 1000;
+    x.sp = tlc_pair_config(&alloc, 0, version, NULL, NULL);
+    if (!x.sp) { failures++; goto out; }
+    x.push = true;
+    x.forward = true;
+    x.hold_catalog = true;
+    g_ns[0] = MOQ_BYTES_LITERAL("svc");
+    g_ns[1] = MOQ_BYTES_LITERAL("unpublish-held");
+    moq_media_sender_cfg_t cfg;
+    moq_media_sender_cfg_init_live_sized(&cfg, sizeof(cfg));
+    cfg.namespace_ = (moq_namespace_t){ g_ns, 2 };
+    cfg.publish_tracks = true;
+    cfg.catalog_refresh_interval_us = UINT64_MAX;
+    x.s = moq_media_sender_test_new_cfg(&cfg);
+    if (!x.s) { failures++; goto out; }
+    x.v = add_track(x.s, "v", MOQ_MEDIA_TYPE_VIDEO);
+    if (!x.v) { failures++; goto out; }
+    for (int i = 0; i < 16 && !moq_media_sender_is_ready(x.s); i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK(moq_media_sender_is_ready(x.s));
+    MOQ_TEST_CHECK(x.held._opaque != 0);
+    MOQ_TEST_CHECK(tlc_write(&x, 0x60, true, MOQ_SAP_TYPE_1, 0) == MOQ_OK);
+    MOQ_TEST_CHECK(moq_media_sender_unpublish(x.s) == MOQ_OK);
+    for (int i = 0; i < 8; i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_V), 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_V), 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 0);
+    MOQ_TEST_CHECK(moq_media_sender_test_has_pending_output(x.s));
+    if (x.held._opaque) {
+        moq_accept_publish_cfg_t ac;
+        moq_accept_publish_cfg_init(&ac);
+        ac.has_forward = true;
+        ac.forward = true;
+        x.pub[TLC_CAT] = x.held;
+        MOQ_TEST_CHECK(moq_session_accept_publish(moq_simpair_server(x.sp),
+                                                  x.held, &ac, now) == MOQ_OK);
+    }
+    for (int i = 0; i < 8 && moq_media_sender_test_has_pending_output(x.s); i++)
+        tlc_drive(&x, now);
+    for (int i = 0; i < 2; i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 1);
+    int cdone = tlc_find(&x, TLC_DONE, TLC_CAT, false);
+    if (cdone >= 0)
+        MOQ_TEST_CHECK_EQ_INT(x.log[cdone].status, (int)MOQ_PUB_DONE_TRACK_ENDED);
+    MOQ_TEST_CHECK_EQ_INT(tlc_first_complete_catalog(&x), -1);
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(x.s));
+    MOQ_TEST_CHECK(!x.overflow && !x.unexpected);
+out:
+    up_free(&x, NULL, NULL);
+    MOQ_TEST_CHECK(as.balance == 0);
+    int nf = failures - before;
+    if (nf == 0) printf("PASS: %s\n", label);
+    else         printf("FAIL: %s (%d diagnostics)\n", label, nf);
+}
+
+/* Media queued behind a PUBLISH the peer has yet to answer is not dropped:
+ * the answer may still bring Forward 1, and with it a subscriber. Once the
+ * PUBLISH is accepted, the Objects go out before the track's Track Ended,
+ * and the catalog's finish follows. */
+static void test_unpublish_awaits_media_answer(moq_version_t version,
+                                               const char *label)
+{
+    int before = failures;
+    test_alloc_state_t as = {0};
+    moq_alloc_t alloc = test_allocator(&as);
+    tlc_t x;
+    memset(&x, 0, sizeof(x));
+    uint64_t now = 1000;
+    x.sp = tlc_pair_config(&alloc, 0, version, NULL, NULL);
+    if (!x.sp) { failures++; goto out; }
+    x.push = true;
+    x.forward = true;
+    x.hold_video = true;
+    g_ns[0] = MOQ_BYTES_LITERAL("svc");
+    g_ns[1] = MOQ_BYTES_LITERAL("unpublish-held-media");
+    moq_media_sender_cfg_t cfg;
+    moq_media_sender_cfg_init_live_sized(&cfg, sizeof(cfg));
+    cfg.namespace_ = (moq_namespace_t){ g_ns, 2 };
+    cfg.publish_tracks = true;
+    cfg.catalog_refresh_interval_us = UINT64_MAX;
+    x.s = moq_media_sender_test_new_cfg(&cfg);
+    if (!x.s) { failures++; goto out; }
+    x.v = add_track(x.s, "v", MOQ_MEDIA_TYPE_VIDEO);
+    if (!x.v) { failures++; goto out; }
+    for (int i = 0; i < 16 && !moq_media_sender_is_ready(x.s); i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK(moq_media_sender_is_ready(x.s));
+    for (int i = 0; i < 4; i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK(x.held_video._opaque != 0);
+    MOQ_TEST_CHECK(tlc_write_to(&x, x.v, 0x61, true, false, MOQ_SAP_NONE, 0) == MOQ_OK);
+    MOQ_TEST_CHECK(tlc_write_to(&x, x.v, 0x62, false, false, MOQ_SAP_NONE, 33000) == MOQ_OK);
+    MOQ_TEST_CHECK(moq_media_sender_unpublish(x.s) == MOQ_OK);
+    for (int i = 0; i < 8; i++) tlc_drive(&x, now);
+    moq_media_sender_stats_t st;
+    MOQ_TEST_CHECK(moq_media_sender_get_stats(x.s, &st, sizeof(st)) == MOQ_OK);
+    MOQ_TEST_CHECK_EQ_U64(st.objects_dropped, 0);
+    MOQ_TEST_CHECK_EQ_U64(st.objects_queued, 2);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_V), 0);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_V), 0);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 0);
+    MOQ_TEST_CHECK(moq_media_sender_test_has_pending_output(x.s));
+    if (x.held_video._opaque) {
+        moq_accept_publish_cfg_t ac;
+        moq_accept_publish_cfg_init(&ac);
+        ac.has_forward = true;
+        ac.forward = true;
+        x.pub[TLC_V] = x.held_video;
+        MOQ_TEST_CHECK(moq_session_accept_publish(moq_simpair_server(x.sp),
+                                                  x.held_video, &ac, now) == MOQ_OK);
+    }
+    for (int i = 0; i < 16 && moq_media_sender_test_has_pending_output(x.s); i++)
+        tlc_drive(&x, now);
+    for (int i = 0; i < 2; i++) tlc_drive(&x, now);
+    MOQ_TEST_CHECK(!moq_media_sender_test_has_pending_output(x.s));
+    MOQ_TEST_CHECK(moq_media_sender_get_stats(x.s, &st, sizeof(st)) == MOQ_OK);
+    MOQ_TEST_CHECK_EQ_U64(st.objects_dropped, 0);
+    MOQ_TEST_CHECK_EQ_U64(st.objects_sent, 2);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_OBJ, TLC_V), 2);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_STATUS, TLC_V), 0);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_V), 1);
+    MOQ_TEST_CHECK_EQ_INT(tlc_count(&x, TLC_DONE, TLC_CAT), 1);
+    int vdone = tlc_find(&x, TLC_DONE, TLC_V, false);
+    int cdone = tlc_find(&x, TLC_DONE, TLC_CAT, false);
+    int vlast = tlc_find(&x, TLC_OBJ, TLC_V, true);
+    if (vdone >= 0)
+        MOQ_TEST_CHECK_EQ_INT(x.log[vdone].status, (int)MOQ_PUB_DONE_TRACK_ENDED);
+    MOQ_TEST_CHECK(vlast >= 0 && vlast < vdone);
+    MOQ_TEST_CHECK(cdone >= 0 && cdone > vdone);
+    MOQ_TEST_CHECK_EQ_INT(tlc_first_complete_catalog(&x), -1);
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(x.s));
+    MOQ_TEST_CHECK(!x.overflow && !x.unexpected);
+out:
+    up_free(&x, NULL, NULL);
+    MOQ_TEST_CHECK(as.balance == 0);
+    int nf = failures - before;
+    if (nf == 0) printf("PASS: %s\n", label);
+    else         printf("FAIL: %s (%d diagnostics)\n", label, nf);
+}
+
+
 int main(void)
 {
     test_one_at_a_time();
@@ -6617,6 +7118,38 @@ int main(void)
                                   "pacing_complete_after_end_wakes_push_d22");
     test_complete_after_end_wakes(MOQ_VERSION_DRAFT_18, false,
                                   "pacing_complete_after_end_wakes_pull_d18");
+    test_unpublish_owes(UP_PULL, MOQ_VERSION_DRAFT_16, "pacing_unpublish_pull_d16");
+    test_unpublish_owes(UP_PULL, MOQ_VERSION_DRAFT_18, "pacing_unpublish_pull_d18");
+    test_unpublish_owes(UP_PULL, MOQ_VERSION_DRAFT_22, "pacing_unpublish_pull_d22");
+    test_unpublish_owes(UP_PULL_PAUSED, MOQ_VERSION_DRAFT_18,
+                        "pacing_unpublish_pull_paused_d18");
+    test_unpublish_owes(UP_PULL_UNSUBSCRIBED, MOQ_VERSION_DRAFT_18,
+                        "pacing_unpublish_pull_unsubscribed_d18");
+    test_unpublish_owes(UP_PUSH, MOQ_VERSION_DRAFT_18, "pacing_unpublish_push_d18");
+    test_unpublish_owes(UP_PUSH, MOQ_VERSION_DRAFT_22, "pacing_unpublish_push_d22");
+    test_unpublish_owes(UP_PUSH_PAUSED, MOQ_VERSION_DRAFT_18,
+                        "pacing_unpublish_push_paused_d18");
+    test_unpublish_owes(UP_PUSH_PAUSED, MOQ_VERSION_DRAFT_22,
+                        "pacing_unpublish_push_paused_d22");
+    test_unpublish_unregistered_end(MOQ_VERSION_DRAFT_18,
+                                    "pacing_unpublish_unregistered_end_d18");
+    {
+        static const uint32_t up_rings[] = { 0, 2, 3, 4, 5, 6, 7, 8, 10, 12 };
+        char up_label[64];
+        for (size_t r = 0; r < sizeof(up_rings) / sizeof(up_rings[0]); r++) {
+            snprintf(up_label, sizeof(up_label),
+                     "pacing_unpublish_generation_first_ring%u", (unsigned)up_rings[r]);
+            test_unpublish_generation_first(up_rings[r], false, up_label);
+        }
+        test_unpublish_generation_first(0, true,
+                                        "pacing_unpublish_generation_first_refused");
+    }
+    test_unpublish_no_refresh(false, "pacing_unpublish_refresh_control");
+    test_unpublish_no_refresh(true, "pacing_unpublish_no_refresh");
+    test_unpublish_awaits_answer(MOQ_VERSION_DRAFT_18, "pacing_unpublish_awaits_answer_d18");
+    test_unpublish_awaits_answer(MOQ_VERSION_DRAFT_22, "pacing_unpublish_awaits_answer_d22");
+    test_unpublish_awaits_media_answer(MOQ_VERSION_DRAFT_18, "pacing_unpublish_awaits_media_answer_d18");
+    test_unpublish_awaits_media_answer(MOQ_VERSION_DRAFT_22, "pacing_unpublish_awaits_media_answer_d22");
     static const cf_case_t finish_cases[] = {
         { .label = "pacing_catalog_finish_pull_d18", .version = MOQ_VERSION_DRAFT_18,
           .catalog_sub = true, .late_join = true },

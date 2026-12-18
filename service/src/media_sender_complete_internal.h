@@ -26,6 +26,9 @@ bool sender_finish_conversions(moq_media_sender_t *s, uint64_t now_us);
 bool sender_unpublish_drops(const moq_media_sender_t *s,
                             const moq_media_track_t *t);
 
+bool sender_unpublish_never_published(const moq_media_sender_t *s,
+                                      const moq_media_track_t *t);
+
 void sender_drain_unpublish(moq_media_sender_t *s, uint64_t now_us);
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC visibility pop

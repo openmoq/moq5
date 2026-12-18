@@ -1170,8 +1170,9 @@ MOQ_API moq_result_t moq_media_sender_complete(moq_media_sender_t *s);
 /* Stop publishing WITHOUT ending the broadcast: the non-final counterpart of
  * moq_media_sender_complete(), for a publisher that goes away and may come
  * back -- the same process later, or a restarted one under the same
- * namespace. No END_OF_TRACK, no new catalog generation and no isComplete are
- * sent, so nothing a relay caches says the tracks ended.
+ * namespace. No END_OF_TRACK, no new catalog generation (a timed refresh,
+ * catalog_refresh_interval_us, included) and no isComplete are sent, so
+ * nothing a relay caches says the tracks ended.
  *
  * Asynchronous, as complete() is: unpublish() freezes new input and returns,
  * and the network thread then sends the media already queued for a track
@@ -1181,9 +1182,11 @@ MOQ_API moq_result_t moq_media_sender_complete(moq_media_sender_t *s);
  * closed cleanly first. A generated timeline follows its media track; the
  * catalog track goes last, after any catalog generation already accepted
  * has been published. A track the app ended with end_track() keeps its
- * END_OF_TRACK, sent before its finish. Track handles and the publisher
- * tracks stay registered, so retained groups remain fetchable until
- * destroy().
+ * END_OF_TRACK, sent before its finish, unless unpublish() never publishes
+ * it (added after readiness and not yet registered, or its PUBLISH not yet
+ * sent): nothing about it reached the peer, so nothing is ended. Track
+ * handles and the publisher tracks stay registered, so retained groups
+ * remain fetchable until destroy().
  *
  * Unlike complete(), unpublish() is not held by media nobody receives: once
  * it is called, queued media of a track without demand (no subscriber, or a

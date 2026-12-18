@@ -576,6 +576,12 @@ void sender_drain(moq_media_sender_t *s, uint64_t now_us)
          * A registered pull track, or a resolved push publication whose peer
          * left, can drain its terminal here without overtaking held media. */
         if (e->is_end) {
+            if (sender_unpublish_never_published(s, t)) {
+                t->unpublish_end_first = false;   /* nothing to end */
+                preq_entry_release(s, e);
+                rd++;
+                continue;
+            }
             if (!sender_terminal_admitted(s, t)) {
                 t->drain_hold = true;  /* track-local wait, not shared capacity */
                 if (wr != rd) s->preq[wr % s->ring_cap] = *e;

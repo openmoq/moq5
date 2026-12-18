@@ -236,6 +236,19 @@ bool sender_unpublish_drops(const moq_media_sender_t *s,
 }
 
 
+/* Whether `t` stays unpublished for good: once unpublish() is called nothing
+ * new is published, so a track added after readiness and not yet registered,
+ * or one whose PUBLISH was never sent, is never announced to the peer. It
+ * has nothing to end: an end_track() marker of it is released, not held for
+ * an admission that cannot come. s->mu held. */
+bool sender_unpublish_never_published(const moq_media_sender_t *s,
+                                      const moq_media_track_t *t)
+{
+    return s->unpublishing &&
+           (!t->pub_track || (s->publish_tracks && !t->publish_submitted));
+}
+
+
 /* Finish one track without terminating it: its publication ends with
  * PUBLISH_DONE Track Ended, then every subscriber's subscription with the
  * same status, each open subgroup closed cleanly first; no END_OF_TRACK, and
@@ -327,7 +340,9 @@ void sender_drain_unpublish(moq_media_sender_t *s, uint64_t now_us)
     if (!all_done) return;
     moq_media_track_t *c = s->catalog_track;
     if (c && c->unpublish_owed) {
-        if (s->catalog_dirty) return;   /* its generation goes out first */
+        /* A generation goes out first: one owed (catalog_dirty), or one
+         * staged and still being written or retained. */
+        if (s->catalog_dirty || s->pending_obj_count > 0) return;
         int r = unpublish_one(s, c, now_us);
         if (r <= 0) return;
     }
