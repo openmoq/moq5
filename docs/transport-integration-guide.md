@@ -563,6 +563,19 @@ Implications:
     own `CMAKE_INSTALL_INCLUDEDIR` is something else. A picoquic installed
     elsewhere, or with a different include directory, is not described by
     these files.
+- **Windows `pkg-config` files:** on Windows, installed `.pc` files are usable
+  as written without rewriting them.
+  - Static builds (`BUILD_SHARED_LIBS=OFF`) write `-DMOQ_STATIC` into `Cflags:`
+    for every installed `.pc` that links a LibMoQ library directly
+    (`libmoq5.pc`, the tier files, `libmoq5-pico-wt.pc` and
+    `libmoq5-wtquic*.pc`), inherited via `Requires:` by `libmoq5-service.pc`
+    and `libmoq5-pico-wt-managed.pc`.
+  - `Libs:` in `libmoq5.pc` and `libmoq5-pico-wt.pc` derives OpenSSL's link
+    names from the found library files (`-llibssl -llibcrypto` for MSVC
+    `libssl.lib`/`libcrypto.lib`; `-lssl -lcrypto` for MinGW `.dll.a`/`.a`),
+    omits `-lpthread` (Win32 threads are used on Windows), and lists the
+    Windows system libraries (`ws2_32`, `bcrypt`, `crypt32`, plus OpenSSL's
+    `gdi32`, `advapi32`, `user32` on MSVC and `gdi32` on MinGW).
 - **CMake consumers:** use `find_package(libmoq5 COMPONENTS ...)` with the
   component names above. mvfst additionally needs a C++ compiler (the
   config errors out otherwise) and a discoverable `mvfst` package.

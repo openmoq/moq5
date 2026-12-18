@@ -621,7 +621,12 @@ endif()
 string(APPEND LIBMOQ_PC_LIBS " -lmoq5-core")
 set(LIBMOQ_PC_CFLAGS "")
 if(MOQ_BUILD_ADAPTER_PICOQUIC)
-    moq_picoquic_pkgconfig_libs(_libmoq_picoquic_pc_libs)
+    set(_libmoq_pc_adapters moq-adapter-picoquic)
+    if(MOQ_BUILD_PQ_THREADED)
+        list(PREPEND _libmoq_pc_adapters moq-adapter-picoquic-threaded)
+    endif()
+    moq_picoquic_pkgconfig_libs(_libmoq_picoquic_pc_libs
+        TARGETS ${_libmoq_pc_adapters})
     string(APPEND LIBMOQ_PC_LIBS " ${_libmoq_picoquic_pc_libs}")
     # <moq/picoquic.h> includes PicoQUIC's own headers.
     moq_picoquic_pkgconfig_cflags(_libmoq_picoquic_pc_cflags)
@@ -629,6 +634,8 @@ if(MOQ_BUILD_ADAPTER_PICOQUIC)
         set(LIBMOQ_PC_CFLAGS " ${_libmoq_picoquic_pc_cflags}")
     endif()
 endif()
+moq_pkgconfig_static_cflags(_libmoq_pc_static_cflags)
+string(APPEND LIBMOQ_PC_CFLAGS "${_libmoq_pc_static_cflags}")
 string(STRIP "${LIBMOQ_PC_LIBS}" LIBMOQ_PC_LIBS)
 
 # Relocatable prefix: the .pc lands at <prefix>/<libdir>/pkgconfig, so the

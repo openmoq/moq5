@@ -26,4 +26,4 @@ Name: libmoq5-pico-wt
 Description: libmoq picoquic WebTransport adapter, attach mode (<moq/pico_wt.h>)
 Version: @PROJECT_VERSION@
 Libs: -L${libdir} -lmoq5-adapter-pico-wt -lmoq5-core -lpicohttp-core @LIBMOQ_PICOWT_DEP_LIBS@
-Cflags: -I${includedir}@LIBMOQ_PICOWT_DEP_CFLAGS@
+Cflags: -I${includedir}@LIBMOQ_PICOWT_DEP_CFLAGS@@LIBMOQ_PICOWT_PC_DEFINES@

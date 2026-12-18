@@ -56,6 +56,9 @@ set(LIBMOQ_WTQUIC_PC_UP "..")
 foreach(_wtquic_i RANGE 2 ${_wtquic_pc_ascents})
     string(APPEND LIBMOQ_WTQUIC_PC_UP "/..")
 endforeach()
+# Each of these files links moq5-core directly rather than through
+# libmoq5-core.pc, so it carries the static build's definitions itself.
+moq_pkgconfig_static_cflags(LIBMOQ_WTQUIC_PC_DEFINES)
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libmoq5-wtquic.pc.in
     ${CMAKE_CURRENT_BINARY_DIR}/libmoq5-wtquic.pc

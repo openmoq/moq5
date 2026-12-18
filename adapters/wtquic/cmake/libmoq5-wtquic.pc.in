@@ -20,4 +20,4 @@ Description: libmoq wtquic WebTransport adapter (<moq/wtquic.h>)
 Version: @PROJECT_VERSION@
 Requires: wtquic
 Libs: -L${libdir} -lmoq5-adapter-wtquic -lmoq5-core
-Cflags: -I${includedir}
+Cflags: -I${includedir}@LIBMOQ_WTQUIC_PC_DEFINES@

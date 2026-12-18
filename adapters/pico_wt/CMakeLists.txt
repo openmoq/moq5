@@ -73,13 +73,20 @@ install(DIRECTORY include/moq
 # Optional component .pc files (the core libmoq5.pc is generated in the
 # root CMakeLists. PicoQUIC ships no .pc, so its selected provider closure is
 # embedded here using the same helper as libmoq5.pc.
-# picohttp-core uses picoquic-log (picoquic_set_qlog).
-moq_picoquic_pkgconfig_libs(LIBMOQ_PICOWT_DEP_LIBS WITH_LOG)
+# picohttp-core uses picoquic-log (picoquic_set_qlog). The managed client's
+# file lists moq5-adapter-picoquic and takes this closure through Requires.
+set(_picowt_pc_targets moq-adapter-pico-wt)
+if(MOQ_BUILD_PICO_WT_MANAGED)
+    list(APPEND _picowt_pc_targets moq-adapter-picoquic)
+endif()
+moq_picoquic_pkgconfig_libs(LIBMOQ_PICOWT_DEP_LIBS WITH_LOG
+    TARGETS ${_picowt_pc_targets})
 moq_picoquic_pkgconfig_cflags(_picowt_dep_cflags)
 set(LIBMOQ_PICOWT_DEP_CFLAGS "")
 if(_picowt_dep_cflags)
     set(LIBMOQ_PICOWT_DEP_CFLAGS " ${_picowt_dep_cflags}")
 endif()
+moq_pkgconfig_static_cflags(LIBMOQ_PICOWT_PC_DEFINES)
 # Relocatable prefix: the .pc lands at <prefix>/<libdir>/pkgconfig, so the
 # up-path from ${pcfiledir} back to <prefix> is (libdir depth + 1) levels.
 # Computing it from CMAKE_INSTALL_LIBDIR handles lib, lib64, and multiarch

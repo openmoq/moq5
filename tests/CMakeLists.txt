@@ -11,6 +11,11 @@ add_test(NAME cmake_picoquic_pkgconfig_provenance
     COMMAND ${CMAKE_COMMAND} "-DSRC=${PROJECT_SOURCE_DIR}"
         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/picoquic-pkgconfig-provenance"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PicoquicPkgConfigProvenanceTest.cmake")
+# The Windows builds are modeled on the host; they are not native qualification.
+add_test(NAME cmake_pkgconfig_platforms
+    COMMAND ${CMAKE_COMMAND} "-DSRC=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/pkgconfig-platforms"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PkgConfigPlatformsTest.cmake")
 add_test(NAME cmake_consumer_preload_argv
     COMMAND ${CMAKE_COMMAND} "-DCTEST=${CMAKE_CTEST_COMMAND}"
         "-DTEST_BUILD=${PROJECT_BINARY_DIR}"

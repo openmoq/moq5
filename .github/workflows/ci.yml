@@ -50,6 +50,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/msvc --parallel 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check the installed pkg-config files
+        shell: pwsh
+        run: |
+          $prefix = "$env:RUNNER_TEMP/moq5" -replace '\\', '/'
+          cmake --install build/msvc --prefix $prefix
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PKG_CONFIG_PATH = "$prefix/lib/pkgconfig"
+          foreach ($pc in Get-ChildItem "$prefix/lib/pkgconfig/*.pc") {
+            $name = $pc.BaseName
+            $flags = & $env:PKG_CONFIG --cflags --libs $name
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "${name}: $flags"
+            $words = " $flags "
+            if (-not $words.Contains(' -DMOQ_STATIC ')) {
+              Write-Host "::error::$name.pc: no -DMOQ_STATIC for a static build"
+              exit 1
+            }
+            foreach ($lib in ' -lpthread ', ' -lssl ', ' -lcrypto ') {
+              if ($words.Contains($lib)) {
+                Write-Host "::error::$name.pc: names $($lib.Trim()), which MSVC does not have"
+                exit 1
+              }
+            }
+          }
 
   relay-setup:
     name: Relay command from setup scripts (Linux)

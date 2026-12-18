@@ -73,6 +73,19 @@ function(moq_tier_pc_paths libdir includedir
     set(${out_needs_prefix} "${needs_prefix}" PARENT_SCOPE)
 endfunction()
 
+# The definitions a consumer of this build's static libraries compiles with,
+# as pkg-config Cflags text with a leading space; "" when it needs none. On
+# Windows <moq/export.h> declares every MOQ_API function dllimport unless
+# MOQ_STATIC is defined, as CMake's own consumers get it from moq-core's
+# interface.
+function(moq_pkgconfig_static_cflags out_var)
+    set(_defines "")
+    if(NOT BUILD_SHARED_LIBS AND WIN32)
+        set(_defines " -DMOQ_STATIC")
+    endif()
+    set(${out_var} "${_defines}" PARENT_SCOPE)
+endfunction()
+
 # Write one tier file to `output` for the layout in CMAKE_INSTALL_LIBDIR and
 # CMAKE_INSTALL_INCLUDEDIR. out_needs_prefix says whether the file still
 # holds MOQ_TIER_PC_PREFIX_TOKEN for moq_tier_pc_resolve_prefix().
@@ -85,10 +98,7 @@ function(moq_configure_tier_pc name description requires libs output
     set(MOQ_TIER_PC_DESCRIPTION "${description}")
     set(MOQ_TIER_PC_REQUIRES "${requires}")
     set(MOQ_TIER_PC_LIBS "${libs}")
-    set(MOQ_TIER_PC_DEFINES "")
-    if(NOT BUILD_SHARED_LIBS AND WIN32)
-        set(MOQ_TIER_PC_DEFINES " -DMOQ_STATIC")
-    endif()
+    moq_pkgconfig_static_cflags(MOQ_TIER_PC_DEFINES)
     configure_file("${MOQ_TIER_PC_TEMPLATE}" "${output}" @ONLY)
     set(${out_needs_prefix} "${needs_prefix}" PARENT_SCOPE)
 endfunction()

@@ -96,14 +96,171 @@ function(_moq_picoquic_libdir_flag out_var)
     endif()
 endfunction()
 
+# The library a FindOpenSSL-style result names: <value> itself, or for a
+# per-configuration pair ("optimized;<release>;debug;<debug>") its release
+# library. "" when it names none.
+function(_moq_pc_release_library value out_var)
+    set(_skip FALSE)
+    foreach(_item IN LISTS value)
+        if(_skip)
+            set(_skip FALSE)
+        elseif(_item STREQUAL "debug")
+            set(_skip TRUE)
+        elseif(NOT _item MATCHES "^(optimized|general)$")
+            set(${out_var} "${_item}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    set(${out_var} "" PARENT_SCOPE)
+endfunction()
+
+# The name a -l flag gives the library file <path> on this platform: its file
+# name without the platform's import, static or shared library prefix and
+# suffix. libssl.lib is -llibssl for MSVC, where -l<name> means <name>.lib;
+# libssl.dll.a and libssl.a (MinGW), libssl.so and libssl.dylib are -lssl.
+# <fallback> when <path> is empty or its name has none of those forms (a
+# versioned libssl.so.3).
+function(_moq_pc_link_name path fallback out_var)
+    set(${out_var} "${fallback}" PARENT_SCOPE)
+    _moq_pc_release_library("${path}" _path)
+    if(_path STREQUAL "")
+        return()
+    endif()
+    get_filename_component(_file "${_path}" NAME)
+    string(LENGTH "${_file}" _n)
+    # The import suffix first: MinGW's .dll.a also ends in its static .a.
+    set(_forms
+        "${CMAKE_IMPORT_LIBRARY_PREFIX}|${CMAKE_IMPORT_LIBRARY_SUFFIX}"
+        "${CMAKE_STATIC_LIBRARY_PREFIX}|${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "${CMAKE_SHARED_LIBRARY_PREFIX}|${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    foreach(_suffix IN LISTS CMAKE_EXTRA_SHARED_LIBRARY_SUFFIXES)
+        list(APPEND _forms "${CMAKE_SHARED_LIBRARY_PREFIX}|${_suffix}")
+    endforeach()
+    foreach(_form IN LISTS _forms)
+        string(REPLACE "|" ";" _form "${_form}")
+        list(GET _form 0 _pre)
+        list(LENGTH _form _parts)
+        set(_suf "")
+        if(_parts GREATER 1)
+            list(GET _form 1 _suf)
+        endif()
+        string(LENGTH "${_pre}" _np)
+        string(LENGTH "${_suf}" _ns)
+        math(EXPR _stem "${_n} - ${_np} - ${_ns}")
+        if(_ns EQUAL 0 OR _stem LESS 1)
+            continue()
+        endif()
+        string(SUBSTRING "${_file}" 0 ${_np} _head)
+        math(EXPR _at "${_n} - ${_ns}")
+        string(SUBSTRING "${_file}" ${_at} -1 _tail)
+        if(_head STREQUAL _pre AND _tail STREQUAL _suf)
+            string(SUBSTRING "${_file}" ${_np} ${_stem} _name)
+            set(${out_var} "${_name}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+endfunction()
+
+# The system libraries named on the link interfaces of <targets> and of every
+# target they link, in first-seen order: bare names such as ws2_32, as
+# target_link_libraries() declares a Windows system library. Paths, flags,
+# other targets' names and generator expressions are not system libraries;
+# a $<LINK_ONLY:...> entry (a static library's private dependency) is read
+# through.
+function(_moq_pc_system_libs out_var)
+    set(_names "")
+    set(_seen "")
+    set(_todo ${ARGN})
+    while(NOT "${_todo}" STREQUAL "")
+        list(POP_FRONT _todo _target)
+        if(NOT TARGET "${_target}")
+            continue()
+        endif()
+        get_target_property(_real "${_target}" ALIASED_TARGET)
+        if(NOT _real)
+            set(_real "${_target}")
+        endif()
+        if(_real IN_LIST _seen)
+            continue()
+        endif()
+        list(APPEND _seen "${_real}")
+        get_target_property(_links "${_real}" INTERFACE_LINK_LIBRARIES)
+        if(NOT _links)
+            continue()
+        endif()
+        foreach(_item IN LISTS _links)
+            if(_item MATCHES "^\\$<LINK_ONLY:([^$<>]+)>$")
+                set(_item "${CMAKE_MATCH_1}")
+            endif()
+            if(TARGET "${_item}")
+                list(APPEND _todo "${_item}")
+            elseif(_item MATCHES "^([A-Za-z0-9_]+)(\\.lib)?$")
+                list(APPEND _names "${CMAKE_MATCH_1}")
+            endif()
+        endforeach()
+    endwhile()
+    list(REMOVE_DUPLICATES _names)
+    set(${out_var} "${_names}" PARENT_SCOPE)
+endfunction()
+
+# The libraries that end a picoquic link closure, after the archives: the
+# OpenSSL pair when OpenSSL is linked, then the platform's own.
+#   - OpenSSL: -L the directory of <crypto>, then each of <ssl> and <crypto>
+#     by the name _moq_pc_link_name gives it (ssl and crypto when not found).
+#   - Elsewhere than Windows: pthread.
+#   - Windows: no pthread (LibMoQ's threading and picoquic's, which is built
+#     with _WINDOWS, are Win32's), but the system libraries <system_libs>
+#     names and, with OpenSSL, those a static OpenSSL needs. FindOpenSSL
+#     declares only ws2_32 and crypt32 for it, because CMake links every
+#     Windows program with the toolchain's default libraries too
+#     (CMAKE_C_STANDARD_LIBRARIES), which a pkg-config consumer does not get;
+#     so this lists what OpenSSL's own Windows configurations do
+#     (Configurations/10-main.conf ex_libs). MinGW's compiler driver already
+#     links advapi32 and user32. They are listed whether this OpenSSL is
+#     static or not: a .lib does not say whether it is an archive or an
+#     import library, and they cost a DLL-linked OpenSSL nothing.
+function(_moq_pc_closure_tail out_var has_openssl ssl crypto system_libs)
+    set(_libs "")
+    if(has_openssl)
+        _moq_pc_release_library("${crypto}" _crypto_lib)
+        if(_crypto_lib)
+            get_filename_component(_openssl_dir "${_crypto_lib}" DIRECTORY)
+            string(APPEND _libs " -L${_openssl_dir}")
+        endif()
+        _moq_pc_link_name("${ssl}" ssl _ssl_name)
+        _moq_pc_link_name("${crypto}" crypto _crypto_name)
+        string(APPEND _libs " -l${_ssl_name} -l${_crypto_name}")
+    endif()
+    if(NOT WIN32)
+        string(APPEND _libs " -lpthread")
+    else()
+        set(_system ${system_libs})
+        if(has_openssl)
+            if(MINGW)
+                list(APPEND _system ws2_32 gdi32 crypt32)
+            else()
+                list(APPEND _system ws2_32 gdi32 advapi32 crypt32 user32)
+            endif()
+        endif()
+        list(REMOVE_DUPLICATES _system)
+        foreach(_name IN LISTS _system)
+            string(APPEND _libs " -l${_name}")
+        endforeach()
+    endif()
+    string(STRIP "${_libs}" _libs)
+    set(${out_var} "${_libs}" PARENT_SCOPE)
+endfunction()
+
 # Build the pkg-config link closure for the configured PicoQUIC provider.
 # PicoQUIC does not ship pkg-config metadata, so consumers need its archives,
 # picotls, and the selected TLS provider spelled out here, each before what it
 # depends on. picoquic-core needs nothing from picoquic-log; pass WITH_LOG when
 # the caller's own archives do (picohttp-core does), so picoquic-log is listed
-# ahead of the picoquic-core it depends on.
+# ahead of the picoquic-core it depends on. TARGETS names the caller's own
+# targets whose archives its .pc lists: on Windows the system libraries they
+# link go with the closure's.
 function(moq_picoquic_pkgconfig_libs out_var)
-    cmake_parse_arguments(_pc "WITH_LOG" "" "" ${ARGN})
+    cmake_parse_arguments(_pc "WITH_LOG" "" "TARGETS" ${ARGN})
     set(_libs "")
 
     # An installed picoquic package's archives are where it put them:
@@ -148,16 +305,26 @@ function(moq_picoquic_pkgconfig_libs out_var)
         string(APPEND _libs " -lmbedtls -lmbedx509 -lmbedcrypto")
     endif()
 
+    set(_ssl "")
+    set(_crypto "")
     if(_has_openssl)
         find_package(OpenSSL QUIET)
         if(OPENSSL_FOUND AND OPENSSL_CRYPTO_LIBRARY)
-            get_filename_component(_openssl_dir "${OPENSSL_CRYPTO_LIBRARY}" DIRECTORY)
-            string(APPEND _libs " -L${_openssl_dir}")
+            set(_ssl "${OPENSSL_SSL_LIBRARY}")
+            set(_crypto "${OPENSSL_CRYPTO_LIBRARY}")
         endif()
-        string(APPEND _libs " -lssl -lcrypto")
     endif()
-
-    string(APPEND _libs " -lpthread")
+    set(_system "")
+    if(WIN32)
+        set(_closure picoquic::picoquic-core)
+        if(_pc_WITH_LOG)
+            list(APPEND _closure picoquic::picoquic-log)
+        endif()
+        _moq_pc_system_libs(_system ${_closure} ${_pc_TARGETS})
+    endif()
+    _moq_pc_closure_tail(_tail "${_has_openssl}" "${_ssl}" "${_crypto}"
+        "${_system}")
+    string(APPEND _libs " ${_tail}")
     string(STRIP "${_libs}" _libs)
     set(${out_var} "${_libs}" PARENT_SCOPE)
 endfunction()

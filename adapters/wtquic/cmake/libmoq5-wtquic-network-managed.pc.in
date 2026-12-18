@@ -21,4 +21,4 @@ Description: Managed MoQ client over wtquic Network.framework
 Version: @PROJECT_VERSION@
 Requires: wtquic-network
 Libs: -L${libdir} -lmoq5-adapter-wtquic-network-managed -lmoq5-adapter-wtquic -lmoq5-core
-Cflags: -I${includedir}
+Cflags: -I${includedir}@LIBMOQ_WTQUIC_PC_DEFINES@
