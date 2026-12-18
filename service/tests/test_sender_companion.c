@@ -108,25 +108,32 @@ PIN(offsetof(moq_media_sender_cfg_t, catalog_revision) == GROUP_CFG_EXTENT,
       ALIGNOF(old_sender_cfg_t)) * ALIGNOF(old_sender_cfg_t))
 PIN(offsetof(moq_media_sender_cfg_t, publish_paused) == REVISION_CFG_EXTENT,
     "publish_paused starts at the old sizeof");
+/* The sizeof through publish_paused: what every caller built before
+ * publish_before_ok passes as struct_size. */
+#define PAUSED_CFG_EXTENT \
+    (((offsetof(moq_media_sender_cfg_t, _reserved_publish_paused) + 7u + ALIGNOF(old_sender_cfg_t) - 1) / \
+      ALIGNOF(old_sender_cfg_t)) * ALIGNOF(old_sender_cfg_t))
+PIN(offsetof(moq_media_sender_cfg_t, publish_before_ok) == PAUSED_CFG_EXTENT,
+    "publish_before_ok starts at the old sizeof");
 PIN(sizeof(moq_media_sender_cfg_t) ==
-    ((offsetof(moq_media_sender_cfg_t, _reserved_publish_paused) + 7u + ALIGNOF(old_sender_cfg_t) - 1) /
+    ((offsetof(moq_media_sender_cfg_t, _reserved_publish_before_ok) + 7u + ALIGNOF(old_sender_cfg_t) - 1) /
      ALIGNOF(old_sender_cfg_t)) * ALIGNOF(old_sender_cfg_t), "full cfg extent");
 #if UINTPTR_MAX == UINT64_MAX
 PIN(sizeof(old_sender_cfg_t) == 176 && sizeof(old_companion_sender_cfg_t) == 184 &&
     GROUP_CFG_EXTENT == 208 && REVISION_CFG_EXTENT == 216 &&
-    sizeof(moq_media_sender_cfg_t) == 224, "LP64 cfg pin");
+    PAUSED_CFG_EXTENT == 224 && sizeof(moq_media_sender_cfg_t) == 232, "LP64 cfg pin");
 PIN(sizeof(old_send_object_t) == 72 && sizeof(old_metadata_send_object_t) == 80 &&
     sizeof(moq_media_send_object_t) == 88, "LP64 object pin");
 #elif defined(__arm__)
 PIN(sizeof(old_sender_cfg_t) == 112 && sizeof(old_companion_sender_cfg_t) == 120 &&
     GROUP_CFG_EXTENT == 144 && REVISION_CFG_EXTENT == 152 &&
-    sizeof(moq_media_sender_cfg_t) == 160, "ARM cfg pin");
+    PAUSED_CFG_EXTENT == 160 && sizeof(moq_media_sender_cfg_t) == 168, "ARM cfg pin");
 PIN(sizeof(old_send_object_t) == 56 && sizeof(old_metadata_send_object_t) == 64 &&
     sizeof(moq_media_send_object_t) == 72, "ARM object pin");
 #elif defined(__i386__)
 PIN(sizeof(old_sender_cfg_t) == 104 && sizeof(old_companion_sender_cfg_t) == 108 &&
     GROUP_CFG_EXTENT == 132 && REVISION_CFG_EXTENT == 140 &&
-    sizeof(moq_media_sender_cfg_t) == 148, "i686 cfg pin");
+    PAUSED_CFG_EXTENT == 148 && sizeof(moq_media_sender_cfg_t) == 156, "i686 cfg pin");
 PIN(sizeof(old_send_object_t) == (sizeof(moq_sap_type_t) == 1 ? 48 : 52), "i686 old object pin");
 PIN(sizeof(old_metadata_send_object_t) == (sizeof(moq_sap_type_t) == 1 ? 52 : 56), "i686 object-through-metadata pin");
 PIN(sizeof(moq_media_send_object_t) == (sizeof(moq_sap_type_t) == 1 ? 56 : 60), "i686 full object pin");

@@ -2392,7 +2392,7 @@ moq_result_t moq_session_send_pub_object_datagram(
 
     int slot = pub_resolve_handle(s, pub);
     if (slot < 0) return MOQ_ERR_STALE_HANDLE;
-    if (s->publishes[slot].state != MOQ_PUB_ESTABLISHED)
+    if (!pub_carries_objects(&s->publishes[slot]))
         return MOQ_ERR_WRONG_STATE;
     if (s->publishes[slot].role != MOQ_PUB_ROLE_PUBLISHER)
         return MOQ_ERR_WRONG_STATE;
@@ -2436,7 +2436,7 @@ moq_result_t moq_session_send_pub_status_datagram(
 
     int slot = pub_resolve_handle(s, pub);
     if (slot < 0) return MOQ_ERR_STALE_HANDLE;
-    if (s->publishes[slot].state != MOQ_PUB_ESTABLISHED)
+    if (!pub_carries_objects(&s->publishes[slot]))
         return MOQ_ERR_WRONG_STATE;
     if (s->publishes[slot].role != MOQ_PUB_ROLE_PUBLISHER)
         return MOQ_ERR_WRONG_STATE;

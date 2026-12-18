@@ -216,6 +216,8 @@ static moq_result_t sender_publish_track(moq_media_sender_t *s,
         if (s->publish_paused) {
             cfg.has_forward = true;
             cfg.forward = false;
+        } else if (s->publish_before_ok) {
+            cfg.send_before_publish_ok = true;
         }
         rc = moq_pub_publish_track(s->pub, t->pub_track, &cfg, now_us);
 #ifdef MOQ_MEDIA_SENDER_TESTING
@@ -900,11 +902,13 @@ void sender_hook(moq_endpoint_t *ep, moq_session_t *session,
     }
 
     /* Ready: catalog published AND accepted by the peer - via the namespace
-     * advertisement (pull) or the catalog's PUBLISH (publish). */
+     * advertisement (pull) or the catalog's PUBLISH (publish) - or, with
+     * publish_before_ok, the catalog's PUBLISH sent and already forwarding. */
     if (!s->ready && s->catalog_published &&
         (moq_pub_namespace_accepted(s->pub, s->catalog_track->pub_track) ||
          (s->publish_tracks &&
-          moq_pub_track_is_published(s->pub, s->catalog_track->pub_track)))) {
+          (moq_pub_track_is_published(s->pub, s->catalog_track->pub_track) ||
+           moq_pub_track_forward(s->pub, s->catalog_track->pub_track))))) {
         pthread_mutex_lock(&s->mu);
         s->ready = true;
         pthread_cond_broadcast(&s->space_cv);  /* bound widened to queue_cap */
