@@ -16,13 +16,20 @@
 # not taken from the build: MAJOR.MINOR.PATCH, and the compatibility line
 # MAJOR.MINOR while MAJOR is 0, MAJOR from 1.0.
 #
+# The relay libraries (libmoq5-relay-core, libmoq5-relay) sit outside the
+# line's promise: their API and layouts may change in any release, so their
+# SOVERSION is VERSION itself. Their SONAME or install name is then the file,
+# with compatibility version VERSION, the only link is lib<name>.so or
+# lib<name>.dylib, and no installed file carries the line.
+#
 # Inputs: MOQ_BUILD (build tree), MOQ_PREFIX (scratch prefix, recreated),
 # MOQ_LIBDIR (CMAKE_INSTALL_LIBDIR), optional MOQ_CONFIG (multi-config),
 # MOQ_PLATFORM (Linux or Darwin), MOQ_VERSION_HEADER (version.h), optional
 # READELF, optional
 # MOQ_LISTED (|-separated library names, lib<name> without a suffix: every
 # installed shared library must be one of them, so none ships without a
-# committed symbol list).
+# committed symbol list), optional MOQ_EXPECTED (|-separated library names
+# that must be among the installed shared libraries).
 cmake_minimum_required(VERSION 3.20)
 
 foreach(var MOQ_BUILD MOQ_PREFIX MOQ_LIBDIR MOQ_PLATFORM MOQ_VERSION_HEADER)
@@ -54,6 +61,8 @@ else()
 endif()
 
 set(library_prefix "libmoq5-")
+# The libraries whose SONAME or install name carries the release.
+set(release_libraries libmoq5-relay-core libmoq5-relay)
 # Upstream PicoQUIC libraries staged beside ours under their own names.
 set(staged_re "^lib(picoquic-core|picohttp-core|picoquic-log)[.]")
 
@@ -100,6 +109,7 @@ set(libdir "${MOQ_PREFIX}/${MOQ_LIBDIR}")
 file(GLOB entries LIST_DIRECTORIES false "${libdir}/lib*")
 set(failures "")
 set(checked "")
+set(checked_bases "")
 foreach(path IN LISTS entries)
     get_filename_component(name "${path}" NAME)
     if(name MATCHES "${staged_re}")
@@ -125,8 +135,14 @@ foreach(path IN LISTS entries)
     if(NOT version STREQUAL MOQ_VERSION)
         list(APPEND failures "${name}: file version ${version}, expected ${MOQ_VERSION}")
     endif()
+    if(base IN_LIST release_libraries)
+        set(soversion "${MOQ_VERSION}")
+    else()
+        set(soversion "${MOQ_SOVERSION}")
+    endif()
     if(MOQ_PLATFORM STREQUAL "Linux")
-        set(soname_file "${base}.so.${MOQ_SOVERSION}")
+        set(soname_file "${base}.so.${soversion}")
+        set(line_file "${base}.so.${MOQ_SOVERSION}")
         set(dev_file "${base}.so")
         execute_process(COMMAND "${READELF}" -d "${path}"
             RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
@@ -139,7 +155,8 @@ foreach(path IN LISTS entries)
             list(APPEND failures "${name}: SONAME ${identity}, expected ${soname_file}")
         endif()
     else()
-        set(soname_file "${base}.${MOQ_SOVERSION}.dylib")
+        set(soname_file "${base}.${soversion}.dylib")
+        set(line_file "${base}.${MOQ_SOVERSION}.dylib")
         set(dev_file "${base}.dylib")
         execute_process(COMMAND "${OTOOL}" -l "${path}"
             RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
@@ -152,7 +169,7 @@ foreach(path IN LISTS entries)
         set(current "${CMAKE_MATCH_2}")
         set(compatibility "${CMAKE_MATCH_3}")
         three_parts("${MOQ_VERSION}" want_current)
-        three_parts("${MOQ_SOVERSION}" want_compatibility)
+        three_parts("${soversion}" want_compatibility)
         if(NOT identity STREQUAL "@rpath/${soname_file}")
             list(APPEND failures "${name}: install name ${identity}, expected @rpath/${soname_file}")
         endif()
@@ -163,7 +180,16 @@ foreach(path IN LISTS entries)
             list(APPEND failures "${name}: compatibility version ${compatibility}, expected ${want_compatibility}")
         endif()
     endif()
-    foreach(link IN ITEMS "${soname_file}" "${dev_file}")
+    set(links "${dev_file}")
+    if(soname_file STREQUAL name)
+        # The release is the SONAME: no file may also carry the line.
+        if(EXISTS "${libdir}/${line_file}" OR IS_SYMLINK "${libdir}/${line_file}")
+            list(APPEND failures "${name}: ${line_file} is installed, but its SONAME carries the release")
+        endif()
+    else()
+        list(APPEND links "${soname_file}")
+    endif()
+    foreach(link IN LISTS links)
         if(NOT IS_SYMLINK "${libdir}/${link}")
             list(APPEND failures "${name}: ${link} is not installed as a link")
             continue()
@@ -181,7 +207,17 @@ foreach(path IN LISTS entries)
         endif()
     endif()
     list(APPEND checked "${name} (${identity})")
+    list(APPEND checked_bases "${base}")
 endforeach()
+
+if(DEFINED MOQ_EXPECTED AND NOT MOQ_EXPECTED STREQUAL "")
+    string(REPLACE "|" ";" expected "${MOQ_EXPECTED}")
+    foreach(base IN LISTS expected)
+        if(NOT base IN_LIST checked_bases)
+            list(APPEND failures "${base}: expected, but no such shared library is installed")
+        endif()
+    endforeach()
+endif()
 
 if(failures)
     list(JOIN failures "\n  " failure_text)
@@ -192,4 +228,7 @@ if(count EQUAL 0)
     message(FATAL_ERROR "no ${library_prefix}* shared library under ${libdir}; the scan matched nothing")
 endif()
 list(JOIN checked "\n  " checked_text)
-message(STATUS "installed library versions: ${count} libraries carry ${MOQ_VERSION} on line ${MOQ_SOVERSION}:\n  ${checked_text}")
+list(JOIN release_libraries " and " release_text)
+message(STATUS "installed library versions: ${count} libraries carry ${MOQ_VERSION}; "
+    "each SONAME carries the line ${MOQ_SOVERSION}, except ${release_text}'s, "
+    "which carry the release:\n  ${checked_text}")

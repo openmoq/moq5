@@ -29,7 +29,9 @@ git release tag (`vMAJOR.MINOR.PATCH`). The single source of truth is
 | Artifact | Before 1.0 (`0.Y.Z`) | From 1.0 (`X.Y.Z`) |
 | --- | --- | --- |
 | Linux shared library SONAME | `lib<name>.so.0.Y` (file `.so.0.Y.Z`) | `lib<name>.so.X` (file `.so.X.Y.Z`) |
+| Linux relay SONAME (`libmoq5-relay{,-core}`) | `lib<name>.so.0.Y.Z` (file itself, no line link) | `lib<name>.so.X.Y.Z` (file itself) |
 | macOS install name / Mach-O versions | `lib<name>.0.Y.dylib`, compat `0.Y`, current `0.Y.Z` | `lib<name>.X.dylib`, compat `X`, current `X.Y.Z` |
+| macOS relay install name (`libmoq5-relay{,-core}`) | `lib<name>.0.Y.Z.dylib`, compat/current `0.Y.Z` | `lib<name>.X.Y.Z.dylib`, compat/current `X.Y.Z` |
 | CMake package (`libmoq5ConfigVersion.cmake`) | `SameMinorVersion` against `0.Y.Z` | `SameMajorVersion` against `X.Y.Z` |
 | pkg-config `Version:` | Numeric `0.Y.Z` (even during `-dev` / `-rc`) | Numeric `X.Y.Z` |
 | pkg-config `moq_version_string` variable | Full string, e.g. `0.2.0` or `0.2.0-dev` | Full string |
@@ -70,6 +72,12 @@ release and rejects `0.3.0` and newer.
 **Language bindings:** Cargo's default `^0.2` requirement already pins to the
 `0.2` line; Python packages should pin `>=0.2.0,<0.3.0`.
 
+**Relay libraries:** `find_package(libmoq5 0.2.0 ... COMPONENTS relay)` still
+uses the package-wide `SameMinorVersion` check, with the exact-release binding
+enforced at load time by the per-release SONAME / install name. Embedders that
+want configure-time pinning can pass `EXACT` to `find_package` or require
+`"libmoq5-relay = 0.2.0"` with `pkg-config`.
+
 ## When 1.0 arrives
 
 1.0 is earned, not scheduled; there is no target date. It comes once the core
@@ -89,9 +97,14 @@ change and each shipped binding has users outside the project.
   compatibility between two releases holds for the drafts both support (listed
   in each release's changelog).
 - **Relay libraries (`libmoq5-relay-core`, `libmoq5-relay`):** the relay
-  libraries have no released ABI yet; their public value types follow the
-  headers of the build they ship with, and embedders should rebuild against the
-  installed headers (see [Relay Embedding Contract](../relay/docs/api.md)).
+  libraries sit outside the compatibility line until their shape settles. Their
+  public API and layouts may change in any release, patch releases included.
+  Their SONAME and install name therefore carry the full release
+  (`.so.0.Y.Z` / `.0.Y.Z.dylib`), so a binary linked against one release will
+  not load another and fails to start instead; embedders rebuild against the
+  installed headers of each release. Their exported symbol lists are still
+  compared exactly and every change is listed in the changelog (see
+  [Relay Embedding Contract](../relay/docs/api.md)).
 - **Uninstalled and test-only seams:** internal test hooks are never exported
   or installed and carry no stability guarantee.
 - **Non-default build configurations:** each release's committed symbol lists

@@ -3,16 +3,22 @@
 ## Interface And Layout
 
 The installed headers and the function lists in `relay/abi/` define the public
-interface. The two libraries have independent export/import macros and follow
-the project's `BUILD_SHARED_LIBS` and release policy. No independent ABI version
-or distro release is assigned by this extraction.
+interface. The two libraries have independent export/import macros and carry
+the project's version and `BUILD_SHARED_LIBS` setting; no independent version
+number is assigned. Unlike the rest of the library, their shared-library SONAME
+and macOS install name carry the full release (`libmoq5-relay.so.X.Y.Z`,
+`@rpath/libmoq5-relay.X.Y.Z.dylib`, and the matching `libmoq5-relay-core`
+names), with no compatibility-line symlink.
 
-The relay libraries have no released ABI yet. Public value types (stats,
-handles, intents, record/delivery views, limits, capacity descriptions,
-callback tables, configuration and configuration templates) follow the
-headers of the build they ship with, and may change layout between versions:
-rebuild embedders against the installed headers. A size field alone is not an
-extension contract.
+The relay libraries sit outside the project's compatibility line until their
+shape settles. Public APIs and value types (stats, handles, intents,
+record/delivery views, limits, capacity descriptions, callback tables,
+configuration and configuration templates) follow the headers of the release
+they ship with and may change in any release, patch releases included. Because
+the SONAME and install name encode the full release, a binary built against
+one release will not load another and fails to start instead; rebuild embedders
+against the installed headers of each release. A size field alone is not an
+extension contract. (Windows DLLs carry no version in their file names.)
 
 Configuration and input entry points ending in `_init_sized` accept caller byte
 sizes, and each has a matching `_init` macro that passes the caller's `sizeof`

@@ -16,6 +16,37 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def release(source):
+    """MAJOR.MINOR.PATCH from the core's version header."""
+    text = (source.parent / "core/include/moq/version.h").read_text()
+    parts = [re.search(r"^#define MOQ_VERSION_%s ([0-9]+)$" % part, text, re.M)
+             for part in ("MAJOR", "MINOR", "PATCH")]
+    require(all(parts), "version.h: no numeric MOQ_VERSION_MAJOR/MINOR/PATCH")
+    return ".".join(m.group(1) for m in parts)
+
+
+def relay_names(binary, identity):
+    """The relay libraries a binary names: its own SONAME or install name
+    (identity), or the ones it loads, as the dynamic loader will look them up."""
+    if sys.platform == "darwin":
+        out = subprocess.run(["otool", "-D" if identity else "-L", str(binary)],
+                             capture_output=True, text=True, check=True).stdout
+        names = [line.split()[0] for line in out.splitlines()[1:] if line.strip()]
+    else:
+        out = subprocess.run(["readelf", "-d", str(binary)],
+                             capture_output=True, text=True, check=True).stdout
+        tag = "SONAME" if identity else "NEEDED"
+        names = re.findall(r"\(%s\)[^\[\n]*\[([^\]\n]+)\]" % tag, out)
+    return [n for n in names if "libmoq5-relay" in n]
+
+
+def release_name(component, version):
+    """A relay library's SONAME or install name carries the full release."""
+    if sys.platform == "darwin":
+        return f"@rpath/libmoq5-{component}.{version}.dylib"
+    return f"libmoq5-{component}.so.{version}"
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--build", type=Path, required=True)
@@ -151,6 +182,21 @@ def main():
                         f"extra shared exports: {symbols - (expected | internal)}")
             require(not any("_debug" in s or "_test_" in s for s in symbols),
                     f"test symbols in production {binary}")
+            if args.shared == "1":
+                # A binary built against this release loads no other: the
+                # library's identity, and what each consumer records, is the
+                # release-named library.
+                version = release(args.source)
+                want = release_name(component, version)
+                identity = relay_names(binary, True)
+                require(identity == [want],
+                        f"{binary.name}: SONAME/install name {identity}, expected {want}")
+                for lang in ("c", "cxx"):
+                    recorded = relay_names(build / ("consumer_" + lang), False)
+                    require(want in recorded and all(
+                                n in (release_name(c, version) for c in components)
+                                for n in recorded),
+                            f"consumer_{lang} records {recorded}, expected {want}")
 
         # The test removes only its own installed metadata to prove refusal.
         exports = list(pkg.glob("libmoq5RelayTargets*.cmake"))
@@ -236,6 +282,11 @@ int main(void)
                      consumer / "main.c", "-o", exe, *flags,
                      *direct["LINK"], "-Wl,-rpath," + str(lib)])
                 run([exe])
+                if args.shared == "1":
+                    want = release_name(component, release(args.source))
+                    recorded = relay_names(exe, False)
+                    require(want in recorded,
+                            f"{exe.name} records {recorded}, expected {want}")
                 if not static:
                     for cc, source, standard, key in (
                         (args.cc, boundary, "c11", "C"),

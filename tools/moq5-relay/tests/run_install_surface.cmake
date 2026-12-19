@@ -12,8 +12,12 @@ if(NOT rc EQUAL 0)
     message(FATAL_ERROR "cmake --install failed: ${rc}")
 endif()
 
-if("${LIBRARY_VERSION}" STREQUAL "" OR "${LIBRARY_SOVERSION}" STREQUAL "")
-    message(FATAL_ERROR "LIBRARY_VERSION and LIBRARY_SOVERSION are required")
+if("${LIBRARY_VERSION}" STREQUAL "" OR "${LIBRARY_SOVERSION}" STREQUAL "" OR
+   "${LINE_SOVERSION}" STREQUAL "")
+    message(FATAL_ERROR "LIBRARY_VERSION, LIBRARY_SOVERSION and LINE_SOVERSION are required")
+endif()
+if(LINE_SOVERSION STREQUAL LIBRARY_SOVERSION)
+    message(FATAL_ERROR "the relay libraries' SOVERSION ${LIBRARY_SOVERSION} is the line's")
 endif()
 set(guard_args "${stage}" "${SRCROOT}" "${DEPLIB}"
     "${LIBRARY_VERSION}" "${LIBRARY_SOVERSION}")
@@ -67,3 +71,7 @@ endforeach()
 surface_control("this version's names" admit ${current})
 surface_control("another version, Mach-O" refuse "libmoq5-relay.${other}.dylib")
 surface_control("another version, ELF" refuse "libmoq5-relay-core.so.${other}")
+# The relay libraries' SONAME carries the release: a file named for the
+# compatibility line is refused like any other version's.
+surface_control("the line's name, Mach-O" refuse "libmoq5-relay-core.${LINE_SOVERSION}.dylib")
+surface_control("the line's name, ELF" refuse "libmoq5-relay.so.${LINE_SOVERSION}")

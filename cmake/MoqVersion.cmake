@@ -12,7 +12,8 @@
 #   MOQ_LIBRARY_VERSION
 #       MAJOR.MINOR.PATCH: a shared library's VERSION (its file name, and its
 #       Mach-O current version), the CMake package version and pkg-config's
-#       Version:, so version range checks hold during -rc and -dev;
+#       Version:, so version range checks hold during -rc and -dev; also the
+#       SOVERSION of a library outside the line's promise (RELEASE_SONAME);
 #   MOQ_LIBRARY_SOVERSION
 #       the compatibility line, which a shared library's SONAME or install name
 #       carries: MAJOR.MINOR while MAJOR is 0, MAJOR from 1.0.
@@ -86,13 +87,25 @@ function(moq_read_version header)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${header}")
 endfunction()
 
+# moq_set_library_version(<target> [RELEASE_SONAME])
+#
 # VERSION and SOVERSION on a shared library: on Linux the SONAME
 # lib<name>.so.<SOVERSION>, on Apple platforms the install name
 # lib<name>.<SOVERSION>.dylib with compatibility version SOVERSION and current
 # version VERSION. A static, interface or object library is left alone, and so
 # is a platform without versioned names (Windows DLLs; Android, which ignores
 # SOVERSION).
+#
+# SOVERSION is the compatibility line. RELEASE_SONAME, for a library outside
+# the line's API and ABI promise, makes it the release (MOQ_LIBRARY_VERSION):
+# its SONAME or install name is then the file itself, so a binary linked
+# against one release never loads another.
 function(moq_set_library_version target)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "RELEASE_SONAME" "" "")
+    if(DEFINED arg_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR
+            "moq_set_library_version: unexpected arguments: ${arg_UNPARSED_ARGUMENTS}")
+    endif()
     if(NOT TARGET "${target}")
         message(FATAL_ERROR "moq_set_library_version: no target ${target}")
     endif()
@@ -103,9 +116,13 @@ function(moq_set_library_version target)
     if("${MOQ_LIBRARY_VERSION}" STREQUAL "" OR "${MOQ_LIBRARY_SOVERSION}" STREQUAL "")
         message(FATAL_ERROR "moq_set_library_version: the version has not been read")
     endif()
+    set(soversion "${MOQ_LIBRARY_SOVERSION}")
+    if(arg_RELEASE_SONAME)
+        set(soversion "${MOQ_LIBRARY_VERSION}")
+    endif()
     set_target_properties("${target}" PROPERTIES
         VERSION "${MOQ_LIBRARY_VERSION}"
-        SOVERSION "${MOQ_LIBRARY_SOVERSION}")
+        SOVERSION "${soversion}")
 endfunction()
 
 get_filename_component(_moq_version_header

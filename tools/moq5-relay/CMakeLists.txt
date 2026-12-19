@@ -598,7 +598,8 @@ if(TARGET moq::adapter-msquic-managed)
         set_tests_properties(relay_cli_surface PROPERTIES TIMEOUT 60)
 
         # A staged install, checked as an exact set: the command and its
-        # documentation, and nothing private.
+        # documentation, and nothing private. The relay libraries' SONAME
+        # carries the release, never the compatibility line.
         # The external prebuilt libraries the command loads but does not
         # install. MsQuic is always one; the WebTransport backend is another
         # wherever that facade is linked.
@@ -618,7 +619,8 @@ if(TARGET moq::adapter-msquic-managed)
             -DBASH=${MOQR_WIRE_BASH}
             -DDEPLIB=${MOQR_INSTALL_SURFACE_DEPLIBS}
             -DLIBRARY_VERSION=${MOQ_LIBRARY_VERSION}
-            -DLIBRARY_SOVERSION=${MOQ_LIBRARY_SOVERSION}
+            -DLIBRARY_SOVERSION=${MOQ_LIBRARY_VERSION}
+            -DLINE_SOVERSION=${MOQ_LIBRARY_SOVERSION}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_install_surface.cmake)
         set_tests_properties(relay_install_surface PROPERTIES TIMEOUT 300)
     endif()

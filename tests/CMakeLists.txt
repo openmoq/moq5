@@ -64,9 +64,9 @@ set_tests_properties(cmake_install_module_siblings PROPERTIES TIMEOUT 300)
 endif()
 
 # Every installed shared library carries the version and, in its SONAME or
-# install name, the compatibility line. The libraries are found in the
-# installed prefix. Windows DLL names carry no version, and Android ignores
-# SOVERSION.
+# install name, the compatibility line; the relay libraries' carries the
+# release. The libraries are found in the installed prefix. Windows DLL names
+# carry no version, and Android ignores SOVERSION.
 if(BUILD_SHARED_LIBS AND NOT CMAKE_CROSSCOMPILING AND
    (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     if(APPLE)
@@ -74,6 +74,16 @@ if(BUILD_SHARED_LIBS AND NOT CMAKE_CROSSCOMPILING AND
     else()
         set(_library_versions_platform Linux)
     endif()
+    # The relay libraries' SONAME carries the release instead; when they are
+    # built, they must be found and checked.
+    set(_library_versions_expected "")
+    foreach(_target IN ITEMS moq-relay-core moq-relay)
+        if(TARGET ${_target})
+            get_target_property(_output ${_target} OUTPUT_NAME)
+            list(APPEND _library_versions_expected "lib${_output}")
+        endif()
+    endforeach()
+    list(JOIN _library_versions_expected "|" _library_versions_expected)
     add_test(NAME cmake_installed_library_versions
         COMMAND ${CMAKE_COMMAND}
             "-DMOQ_BUILD=${PROJECT_BINARY_DIR}"
@@ -83,6 +93,7 @@ if(BUILD_SHARED_LIBS AND NOT CMAKE_CROSSCOMPILING AND
             "-DMOQ_PLATFORM=${_library_versions_platform}"
             "-DMOQ_VERSION_HEADER=${PROJECT_SOURCE_DIR}/core/include/moq/version.h"
             "-DREADELF=${CMAKE_READELF}"
+            "-DMOQ_EXPECTED=${_library_versions_expected}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckInstalledLibraryVersions.cmake")
     set_tests_properties(cmake_installed_library_versions PROPERTIES TIMEOUT 300)
 endif()
