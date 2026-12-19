@@ -425,10 +425,12 @@ static void close_groups(pair_t *p, track_t *t)
 /* -- cases ------------------------------------------------------------ */
 
 enum { RETIRE, RETRY, INLINE, REFUSED, ACTIVE, CONTROL, HELD, FIN_FIRST, EXPIRY, TEARDOWN,
-       COUNT_SUB, COUNT_PUB, FILL_RETIRE, FETCH_CANCEL, STOPPED_LATE, CASE_COUNT };
+       COUNT_SUB, COUNT_PUB, FILL_RETIRE, FETCH_CANCEL, FETCH_TEARDOWN, FETCH_CYCLES, STOPPED_LATE,
+       CASE_COUNT };
 static const char *const case_names[] = { "retire", "retry-order", "inline", "refused",
     "active", "control", "held", "fin-first", "expiry", "teardown", "count-subscription",
-    "count-publication", "fill-retire", "fetch-cancel", "stopped-late" };
+    "count-publication", "fill-retire", "fetch-cancel", "fetch-teardown",
+    "fetch-cycles", "stopped-late" };
 
 /* A subscriber cancels one fill of a live subscription: its stream is
  * STOPped (accepted), the publisher's answer is never reported, and the
@@ -665,8 +667,10 @@ static void run_count(pair_t *p, bool publication)
  * the STOP for that stream itself, so it must also put the stream's receive
  * entry in the stopped state: the STOP is accepted, the publisher's answer
  * is never reported, and the transport then finishes the stream. One service
- * pass releases the mapping and the session's entry. */
-static void run_fetch_cancel(pair_t *p)
+ * pass releases the mapping and the session's entry. The same holds when
+ * the publisher tears the FETCH down by resetting its request stream
+ * (teardown): the fetcher's session then stops the response stream. */
+static void run_fetch_cancel(pair_t *p, bool teardown)
 {
     moq_bytes_t nsp[1] = { MOQ_BYTES_LITERAL("live") };
     moq_fetch_cfg_t fc;
@@ -722,7 +726,20 @@ static void run_fetch_cancel(pair_t *p)
     if (!e) return;
     uint64_t sid = e->transport_id;
 
-    CHECK(moq_session_fetch_cancel(p->c, fh, ++p->now) == MOQ_OK);
+    if (teardown) {
+        /* The FETCH's request stream: the client's only non-control bidi. */
+        uint64_t req = UINT64_MAX;
+        for (uint32_t i = 0; i < p->cb->max_streams; i++)
+            if (p->cb->streams[i].active && is_bidi_id(p->cb->streams[i].transport_id) &&
+                p->cb->streams[i].transport_id != p->client_control_sid)
+                req = p->cb->streams[i].transport_id;
+        CHECK(req != UINT64_MAX);
+        if (req == UINT64_MAX) return;
+        CHECK(moq_transport_bridge_on_peer_stream_reset(p->cb, req, 0x1, ++p->now) == MOQ_OK);
+        CHECK(moq_session_fetch_cancel(p->c, fh, ++p->now) == MOQ_ERR_STALE_HANDLE);
+    } else {
+        CHECK(moq_session_fetch_cancel(p->c, fh, ++p->now) == MOQ_OK);
+    }
     CHECK(session_owner(p->c, ref) == 2);              /* stopped with the cancel */
     pump(p, 2);                                        /* the STOP is accepted */
     CHECK(swallowed(p, sid));
@@ -736,6 +753,31 @@ static void run_fetch_cancel(pair_t *p)
     while (moq_session_poll_events(p->c, &ev, 1) > 0) moq_event_cleanup(&ev);
     CHECK(moq_session_state(p->c) == MOQ_SESS_ESTABLISHED);
     CHECK(!moq_transport_bridge_is_fatal(p->cb));
+}
+
+/* Many FETCHes on one session, each cancelled after its first Object (after
+ * FETCH_HEADER, before FIN): every cycle must leave no receive entry and no
+ * bridge stream mapping behind (only the control streams stay mapped), so
+ * cancels cannot use up the session's receive slots. */
+static void run_fetch_cycles(pair_t *p)
+{
+    size_t control_mapped = moq_transport_bridge_stream_count(p->cb);
+    for (int cycle = 0; cycle < 64; cycle++) {
+        int before = failures;
+        /* The previous cycle's stream is final: forget it, since the pair
+         * records at most 16 stopped streams. */
+        p->n_swallowed = 0;
+        run_fetch_cancel(p, false);
+        size_t left = 0;
+        for (size_t i = 0; i < p->c->rx_cap; i++)
+            if (p->c->rx_streams[i].active) left++;
+        CHECK(left == 0);
+        CHECK(moq_transport_bridge_stream_count(p->cb) == control_mapped);
+        if (failures != before) {
+            fprintf(stderr, "  fetch-cycles: first failure in cycle %d\n", cycle);
+            return;
+        }
+    }
 }
 
 static void run(moq_version_t v, int which)
@@ -761,11 +803,12 @@ static void run(moq_version_t v, int which)
         run_count(p, which == COUNT_PUB);
         goto out;
     }
-    if (which == FETCH_CANCEL) {
+    if (which == FETCH_CANCEL || which == FETCH_TEARDOWN || which == FETCH_CYCLES) {
         /* Without request streams a cancel is a control message and stops
          * no stream. */
-        if (moq_session_uses_request_streams(p->c)) run_fetch_cancel(p);
-        else skipped = true;
+        if (!moq_session_uses_request_streams(p->c)) skipped = true;
+        else if (which == FETCH_CYCLES) run_fetch_cycles(p);
+        else run_fetch_cancel(p, which == FETCH_TEARDOWN);
         goto out;
     }
     track_t t;
