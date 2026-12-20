@@ -66,17 +66,25 @@ typedef uint32_t moq_msf_revision_t;
 #define MOQ_MSF_REVISION_02 UINT32_C(1)
 
 /*
- * Revisions this build parses and authors. moq_msf_revisions_supported()
- * writes them newest first and returns the full count even when cap is
- * smaller, so a caller can size its buffer; out may be NULL when cap is 0.
- * The encoder, moq_msf_catalog_apply_delta, moq_msf_catalog_check and the
- * media sender's catalog_revision accept exactly these values, so an
- * application can offer them, or pick the first as the newest, without
- * naming each MOQ_MSF_REVISION_* constant.
+ * Revisions this build parses and authors. The encoder,
+ * moq_msf_catalog_apply_delta_sized, moq_msf_catalog_check and the media
+ * sender's catalog_revision accept exactly these values, so an application
+ * can offer them, or pick the first as the newest, without naming each
+ * MOQ_MSF_REVISION_* constant.
+ *
+ * moq_msf_revisions_supported() lists them newest first. *out_count is
+ * always written when out_count is not NULL.
+ *   - MOQ_OK: all of them fit in cap; *out_count entries written to out.
+ *   - MOQ_ERR_BUFFER: cap is smaller than the list; *out_count is the
+ *     number needed and out is left as it was. out == NULL with cap == 0
+ *     is the probe.
+ *   - MOQ_ERR_INVAL: out_count is NULL, or out is NULL with cap > 0;
+ *     *out_count is 0 and out is left as it was.
  */
-MOQ_API bool   moq_msf_revision_supported(moq_msf_revision_t revision);
+MOQ_API bool         moq_msf_revision_supported(moq_msf_revision_t revision);
 
-MOQ_API size_t moq_msf_revisions_supported(moq_msf_revision_t *out, size_t cap);
+MOQ_API moq_result_t moq_msf_revisions_supported(moq_msf_revision_t *out,
+                                                 size_t cap, size_t *out_count);
 
 /* The revision's display name, "MSF-01" or "MSF-02" ("" for a revision this
  * build does not support). It names the specification, not the catalog's

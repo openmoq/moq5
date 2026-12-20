@@ -47,6 +47,7 @@ int main(void)
     moq_msf_track_supplement_t supp;
     moq_bytes_t fields[2];
     size_t nfields = 0;
+    size_t nrevisions = 0;
     uint64_t value = 0;
     moq_bytes_t none = { NULL, 0 };
     moq_namespace_t no_ns = { NULL, 0 };
@@ -68,7 +69,8 @@ int main(void)
     CHECK(moq_msf_switch_point_group(2, 0, 15, 30, &value) == MOQ_OK &&
           value == 1);
     CHECK(moq_msf_init_data_property_type(NULL, &value) == MOQ_ERR_INVAL);
-    CHECK(moq_msf_revisions_supported(NULL, 0) > 0);
+    CHECK(moq_msf_revisions_supported(NULL, 0, &nrevisions) == MOQ_ERR_BUFFER &&
+          nrevisions > 0);
     CHECK(moq_msf_revision_supported(MOQ_MSF_REVISION_01));
     CHECK(moq_msf_revision_name(MOQ_MSF_REVISION_01)[0] != '\0');
     return 0;

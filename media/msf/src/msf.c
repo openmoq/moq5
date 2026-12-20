@@ -129,11 +129,17 @@ bool moq_msf_revision_supported(moq_msf_revision_t revision)
     return moq_msf_revision_name(revision)[0] != '\0';
 }
 
-size_t moq_msf_revisions_supported(moq_msf_revision_t *out, size_t cap)
+moq_result_t moq_msf_revisions_supported(moq_msf_revision_t *out, size_t cap,
+                                         size_t *out_count)
 {
-    for (size_t i = 0; out && i < SUPPORTED_REVISION_COUNT && i < cap; i++)
+    if (!out_count) return MOQ_ERR_INVAL;
+    *out_count = 0;
+    if (!out && cap > 0) return MOQ_ERR_INVAL;
+    *out_count = SUPPORTED_REVISION_COUNT;
+    if (cap < SUPPORTED_REVISION_COUNT) return MOQ_ERR_BUFFER;
+    for (size_t i = 0; i < SUPPORTED_REVISION_COUNT; i++)
         out[i] = supported_revisions[i].revision;
-    return SUPPORTED_REVISION_COUNT;
+    return MOQ_OK;
 }
 
 size_t moq_msf_publish_tracks_of(const moq_msf_catalog_t *cat,

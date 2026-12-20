@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: 02f3f74b9105 (native headers modified in the worktree)
+// libmoq commit: 0bd82a25b884 (native headers modified in the worktree)
 // SDK: libmoq5-service.pc Requires: libmoq5; libmoq5-locmaf.pc Requires: libmoq5-core; libmoq5-sim.pc Requires: libmoq5-core
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -1038,11 +1038,16 @@ pub type moq_msf_version_form_t = u32;
 #[doc = " The MSF revision a catalog follows. Fixed-width for ABI stability. Values\n are never renumbered; a reader must tolerate values it does not know.\n   REVISION_01 (0) draft-ietf-moq-msf-01. Zero, so an absent or zeroed\n                   field selects it.\n   REVISION_02 (1) draft-ietf-moq-msf-02.\n An independent catalog's revision is its root \"version\" (5.1.1): \"1\", the\n MSF-00 numeric 1 and \"draft-01\" are REVISION_01; \"draft-02\" is\n REVISION_02. A delta carries no version (MSF-02 5.3) and follows the\n catalog it is applied to."]
 pub type moq_msf_revision_t = u32;
 unsafe extern "C" {
-    #[doc = " Revisions this build parses and authors. moq_msf_revisions_supported()\n writes them newest first and returns the full count even when cap is\n smaller, so a caller can size its buffer; out may be NULL when cap is 0.\n The encoder, moq_msf_catalog_apply_delta, moq_msf_catalog_check and the\n media sender's catalog_revision accept exactly these values, so an\n application can offer them, or pick the first as the newest, without\n naming each MOQ_MSF_REVISION_* constant."]
+    #[doc = " Revisions this build parses and authors. The encoder,\n moq_msf_catalog_apply_delta_sized, moq_msf_catalog_check and the media\n sender's catalog_revision accept exactly these values, so an application\n can offer them, or pick the first as the newest, without naming each\n MOQ_MSF_REVISION_* constant.\n\n moq_msf_revisions_supported() lists them newest first. *out_count is\n always written when out_count is not NULL.\n   - MOQ_OK: all of them fit in cap; *out_count entries written to out.\n   - MOQ_ERR_BUFFER: cap is smaller than the list; *out_count is the\n     number needed and out is left as it was. out == NULL with cap == 0\n     is the probe.\n   - MOQ_ERR_INVAL: out_count is NULL, or out is NULL with cap > 0;\n     *out_count is 0 and out is left as it was."]
     pub fn moq_msf_revision_supported(revision: moq_msf_revision_t) -> bool;
 }
 unsafe extern "C" {
-    pub fn moq_msf_revisions_supported(out: *mut moq_msf_revision_t, cap: usize) -> usize;
+    #[must_use]
+    pub fn moq_msf_revisions_supported(
+        out: *mut moq_msf_revision_t,
+        cap: usize,
+        out_count: *mut usize,
+    ) -> moq_result_t;
 }
 unsafe extern "C" {
     #[doc = " The revision's display name, \"MSF-01\" or \"MSF-02\" (\"\" for a revision this\n build does not support). It names the specification, not the catalog's\n \"version\" value."]

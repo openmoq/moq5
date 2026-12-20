@@ -274,16 +274,40 @@ static void test_revision_parse(void)
 
 static void test_revisions_supported(void)
 {
-    CHECK(moq_msf_revisions_supported(NULL, 0) == 2);
+    /* The probe: no array and no capacity asks for the count. */
+    size_t n = 99;
+    CHECK_RC(moq_msf_revisions_supported(NULL, 0, &n), MOQ_ERR_BUFFER);
+    CHECK(n == 2);
 
+    /* A short array gets the count and is left as it was. */
     moq_msf_revision_t out[4] = { 99, 99, 99, 99 };
-    CHECK(moq_msf_revisions_supported(out, 0) == 2);
-    CHECK(out[0] == 99);
-    CHECK(moq_msf_revisions_supported(out, 1) == 2);
-    CHECK(out[0] == MOQ_MSF_REVISION_02 && out[1] == 99);
-    CHECK(moq_msf_revisions_supported(out, 4) == 2);
+    n = 99;
+    CHECK_RC(moq_msf_revisions_supported(out, 0, &n), MOQ_ERR_BUFFER);
+    CHECK(n == 2 && out[0] == 99);
+    n = 99;
+    CHECK_RC(moq_msf_revisions_supported(out, 1, &n), MOQ_ERR_BUFFER);
+    CHECK(n == 2 && out[0] == 99 && out[1] == 99);
+
+    /* One that fits gets the whole list, newest first, and nothing past it. */
+    n = 99;
+    CHECK_RC(moq_msf_revisions_supported(out, 2, &n), MOQ_OK);
+    CHECK(n == 2);
+    CHECK(out[0] == MOQ_MSF_REVISION_02 && out[1] == MOQ_MSF_REVISION_01);
+    out[0] = out[1] = 99;
+    n = 99;
+    CHECK_RC(moq_msf_revisions_supported(out, 4, &n), MOQ_OK);
+    CHECK(n == 2);
     CHECK(out[0] == MOQ_MSF_REVISION_02 && out[1] == MOQ_MSF_REVISION_01);
     CHECK(out[2] == 99 && out[3] == 99);
+
+    /* Caller errors write nothing to the array, and a count of 0. */
+    moq_msf_revision_t spare[2] = { 99, 99 };
+    CHECK_RC(moq_msf_revisions_supported(spare, 2, NULL), MOQ_ERR_INVAL);
+    CHECK(spare[0] == 99 && spare[1] == 99);
+    CHECK_RC(moq_msf_revisions_supported(NULL, 0, NULL), MOQ_ERR_INVAL);
+    n = 99;
+    CHECK_RC(moq_msf_revisions_supported(NULL, 2, &n), MOQ_ERR_INVAL);
+    CHECK(n == 0);
 
     CHECK(moq_msf_revision_supported(MOQ_MSF_REVISION_01));
     CHECK(moq_msf_revision_supported(MOQ_MSF_REVISION_02));
@@ -296,12 +320,14 @@ static void test_revisions_supported(void)
     CHECK(strcmp(moq_msf_revision_name(UINT32_MAX), "") == 0);
 
     /* The encoder accepts exactly the listed revisions. */
+    CHECK_RC(moq_msf_revisions_supported(out, 4, &n), MOQ_OK);
+    CHECK(n == 2);
     moq_msf_catalog_t cat;
     memset(&cat, 0, sizeof(cat));
     cat.struct_size = sizeof(cat);
     cat.version = MOQ_MSF_VERSION;
     moq_rcbuf_t *enc = NULL;
-    for (size_t i = 0; i < 2; i++) {
+    for (size_t i = 0; i < n; i++) {
         cat.revision = out[i];
         CHECK_RC(moq_msf_catalog_encode(&g_alloc, &cat, &enc), MOQ_OK);
         moq_rcbuf_decref(enc);
@@ -829,6 +855,16 @@ static void test_apply_error_code(void)
     cd.struct_size = sizeof(cd);
     cd.delta_update = &op; cd.delta_update_count = 1;
     CHECK_RC(moq_msf_catalog_apply_delta(&g_alloc, &base, &cd, &out), MOQ_ERR_INVAL);
+    /* The sized apply takes exactly the listed revisions: not a base whose
+     * revision this build does not support. */
+    CHECK_RC(parse_full("{\"deltaUpdate\":[{\"op\":\"remove\",\"tracks\":["
+                        "{\"name\":\"v\"}]}]}", &d), MOQ_OK);
+    base.revision = MOQ_MSF_REVISION_02 + 1;
+    CHECK_RC(moq_msf_catalog_apply_delta_sized(&g_alloc, &base, &d, NULL, &out,
+                                               sizeof(out)), MOQ_ERR_INVAL);
+    CHECK(out.struct_size == sizeof(out) && out.track_count == 0 && !out._dom);
+    base.revision = MOQ_MSF_REVISION_01;
+    moq_msf_catalog_cleanup(&g_alloc, &d);
     moq_msf_catalog_cleanup(&g_alloc, &base);
     check_balance("apply_error_code");
 }
