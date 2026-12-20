@@ -4720,25 +4720,32 @@ MOQ_API moq_result_t moq_session_fetch_cancel(moq_session_t *s,
  * Bound what of a fetch's response this side takes in (fetcher side).
  * Advancing call. Until it is called the response surfaces as it arrives.
  * Once it is, MOQ_EVENT_FETCH_OBJECT and MOQ_EVENT_FETCH_GAP events surface
- * only within the window: at most `items` more of them, and objects whose
- * payload plus properties fit the `bytes` left. Each one surfaced uses up its
- * part of the window. The first item after a call surfaces whatever its size,
- * so a response always progresses; a caller that sizes the window from its
- * own room accounts for that one object. An item outside the window is held,
- * with the rest of the response stream, as on a full event queue: the session
- * keeps what it has received (within its receive buffer budget) and the
- * transport holds the rest, so the publisher is flow-controlled. Each call
- * replaces the window; one that widens it, or renews a window an item has
- * used, surfaces what it now admits at once. The fetch's completion and
- * terminal events are not held. MOQ_ERR_STALE_HANDLE for an unknown fetch,
- * MOQ_ERR_WRONG_STATE for a fetch this side answers, MOQ_ERR_CLOSED once the
- * session is closed.
+ * only within two limits, each a total since the fetch began: `items` of
+ * those events in all, and `bytes` of object payload plus properties in all,
+ * an object surfacing only whole within it. They are totals, not increments
+ * and not what remains: an event already surfaced counts against them
+ * whether or not it has been polled, so a caller sets them from what it has
+ * consumed plus the room it has, at any time, and a call that repeats them
+ * changes nothing. The first item after a call that raises a limit surfaces
+ * whatever its size, so a response always progresses; a caller that sets the
+ * byte limit from its own room accounts for that one object. An item past a
+ * limit is held, with the rest of the response stream, as on a full event
+ * queue: the session keeps what it has received (within its receive buffer
+ * budget) and the transport holds the rest, so the publisher is
+ * flow-controlled. A call that raises a limit surfaces what it now admits at
+ * once; if that fails the limits stay set and the failure is returned
+ * (MOQ_ERR_NOMEM, or MOQ_ERR_CLOSED when the response closed the session).
+ * A call that lowers a limit to what has surfaced, or below it, holds the
+ * next item. UINT64_MAX for both lifts the bound. The fetch's completion and
+ * terminal events are never held. MOQ_ERR_INVAL for a NULL session,
+ * MOQ_ERR_STALE_HANDLE for an unknown fetch, MOQ_ERR_WRONG_STATE for a fetch
+ * this side answers, MOQ_ERR_CLOSED once the session is closed.
  */
-MOQ_API moq_result_t moq_session_set_fetch_receive_window(moq_session_t *s,
-                                                         moq_fetch_t fetch,
-                                                         uint32_t items,
-                                                         uint64_t bytes,
-                                                         uint64_t now_us);
+MOQ_API moq_result_t moq_session_set_fetch_receive_limit(moq_session_t *s,
+                                                        moq_fetch_t fetch,
+                                                        uint64_t items,
+                                                        uint64_t bytes,
+                                                        uint64_t now_us);
 
 /*
  * Update a fetch this side requested (draft-22 §9.5: the sender of a request

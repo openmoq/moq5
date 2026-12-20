@@ -1367,10 +1367,10 @@ cleanup:
  * 200 groups of one 20 kB object, 4 MB against a 1 MiB collector pool and 64
  * collector slots, for a track the relay never held, while the subscriber
  * stops reading for longer than the request's wait budget. The relay serves the response as it arrives
- * and takes it in only as fast as its subscriber does (its receive window
- * on the upstream FETCH), so the collector never outgrows its pool, and
- * every object reaches the subscriber, in order, and then FIN -- never an
- * overflow and a reset. */
+ * and takes it in only as fast as its subscriber does (the receive limits
+ * it sets on the upstream FETCH), so the collector never outgrows its pool,
+ * and every object reaches the subscriber, in order, and then FIN -- never
+ * an overflow and a reset. */
 static int
 rfs_long_run(const char *row)
 {

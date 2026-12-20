@@ -36,11 +36,12 @@ moqr_result_t
 retrieve_copy_object(moqr_bind_t *b, b_fwd_t *t, b_fwd_item_t *it,
                      const moq_fetch_object_event_t *o);
 
-/* Receive-window flow control of a private retrieval collector: set (or
- * renew) the window its upstream FETCH may still deliver, from the room it
- * has; account an item that arrived within it; and reuse the slots of items
- * already consumed. Only between pumps' event drains (the window and the
- * session's view of it agree then) and only for FW_CONSUMER_FILL. */
+/* Receive flow control of a private retrieval collector: set its upstream
+ * FETCH's receive limits to what it has taken in plus the room it has (its
+ * window); account an item that arrived within it; and reuse the slots of
+ * items already consumed. Only between pumps' event drains (what it has taken
+ * in then counts every item the session surfaced) and only for
+ * FW_CONSUMER_FILL. */
 void
 retrieve_fwd_window(moqr_bind_t *b, b_fwd_t *t, b_conn_t *ucn, uint64_t now_us);
 

@@ -3522,11 +3522,11 @@ moq_result_t moq_session_request_goaway_fetch(
 }
 
 
-moq_result_t moq_session_set_fetch_receive_window(moq_session_t *s,
-                                                  moq_fetch_t fetch,
-                                                  uint32_t items,
-                                                  uint64_t bytes,
-                                                  uint64_t now_us)
+moq_result_t moq_session_set_fetch_receive_limit(moq_session_t *s,
+                                                 moq_fetch_t fetch,
+                                                 uint64_t items,
+                                                 uint64_t bytes,
+                                                 uint64_t now_us)
 {
     if (!s) return MOQ_ERR_INVAL;
     session_begin_advance(s, now_us);
@@ -3535,14 +3535,13 @@ moq_result_t moq_session_set_fetch_receive_window(moq_session_t *s,
     if (slot < 0) return MOQ_ERR_STALE_HANDLE;
     moq_fetch_entry_t *e = &s->fetches[slot];
     if (e->role != MOQ_FETCH_ROLE_FETCHER) return MOQ_ERR_WRONG_STATE;
-    bool wider = !e->rx_window || items > e->rx_window_items ||
-                 bytes > e->rx_window_bytes ||
-                 (items > 0 && !e->rx_window_fresh);
-    e->rx_window = true;
-    e->rx_window_fresh = true;
-    e->rx_window_items = items;
-    e->rx_window_bytes = bytes;
-    if (!wider) return MOQ_OK;
+    bool raised = !e->rx_limited || items > e->rx_limit_items ||
+                  bytes > e->rx_limit_bytes;
+    e->rx_limited = true;
+    e->rx_limit_items = items;
+    e->rx_limit_bytes = bytes;
+    if (!raised) return MOQ_OK;
+    e->rx_limit_fresh = true;
     moq_result_t rc = session_redrive_fetch_stream(s, fetch);
     if (rc < 0 && !session_is_active(s)) return MOQ_ERR_CLOSED;
     return rc < 0 ? rc : MOQ_OK;

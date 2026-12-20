@@ -301,6 +301,8 @@ retrieve_fwd_received(b_fwd_t *t, const moq_rcbuf_t *payload,
                    (properties != NULL ? moq_rcbuf_len(properties) : 0);
     if (t->grant_items > 0) t->grant_items--;
     t->grant_bytes = raw < t->grant_bytes ? t->grant_bytes - raw : 0;
+    t->taken_items++;
+    t->taken_bytes += raw;
 }
 
 
@@ -320,9 +322,9 @@ retrieve_fwd_window(moqr_bind_t *b, b_fwd_t *t, b_conn_t *ucn, uint64_t now_us)
     if (BF_FWD_MAX_GAPS - t->n_gaps < items) items = BF_FWD_MAX_GAPS - t->n_gaps;
     /* Room in the pool: this collector holds and reserves at most half of
      * what the others leave, so other collectors and cached copies always
-     * find some. A larger Object still surfaces as the first of a window
-     * (moq_session_set_fetch_receive_window) and is charged from the free
-     * pool when it arrives. */
+     * find some. A larger Object still surfaces as the first item after the
+     * collector raises its limits (moq_session_set_fetch_receive_limit) and
+     * is charged from the free pool when it arrives. */
     uint64_t others = (b->fwd_bytes_used - t->charged) +
                       (b->fwd_bytes_granted - t->grant_reserve);
     uint64_t share = (b->fwd_bytes_cap - others) / 2u;
@@ -337,8 +339,8 @@ retrieve_fwd_window(moqr_bind_t *b, b_fwd_t *t, b_conn_t *ucn, uint64_t now_us)
     }
     if (items == t->grant_items && bytes == t->grant_bytes &&
         reserve == t->grant_reserve) return;
-    moq_result_t rc = moq_session_set_fetch_receive_window(ucn->session, t->ufetch,
-                                                           items, bytes, now_us);
+    moq_result_t rc = moq_session_set_fetch_receive_limit(
+        ucn->session, t->ufetch, t->taken_items + items, t->taken_bytes + bytes, now_us);
     if (rc != MOQ_OK) return;   /* the FETCH's own terminal follows */
     b->fwd_bytes_granted = b->fwd_bytes_granted - t->grant_reserve + reserve;
     t->grant_reserve = reserve;

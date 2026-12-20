@@ -457,12 +457,13 @@ typedef struct b_fwd {
      * cursor (BF_FETCH_NEEDS_ORIGIN): current while its connection is. */
     bool           probe;
     /* A private retrieval collector takes in only what it has room for: the
-     * receive window it set on its upstream FETCH
-     * (moq_session_set_fetch_receive_window), in items and raw bytes, and the
-     * pool bytes reserved for it. The publisher is held at the window's
-     * end, never overflowed. */
+     * room it last granted its upstream FETCH, in items and raw bytes (the
+     * receive limits it set, moq_session_set_fetch_receive_limit, are what
+     * it has taken in plus that room), and the pool bytes reserved for it.
+     * The publisher is held at the limits, never overflowed. */
     uint32_t       grant_items;
     uint64_t       grant_bytes, grant_reserve;
+    uint64_t       taken_items, taken_bytes;
     /* Since when (0: not) the relay itself holds this collector's upstream
      * FETCH: it holds items its subscriber has not taken, or its receive
      * window is closed. The wait budget (retrieval.deadline_us) bounds the
