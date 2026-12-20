@@ -1145,6 +1145,32 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
             COMMAND test_pico_wt_managed_early_streams)
         set_tests_properties(pico_wt_managed_early_streams PROPERTIES
             TIMEOUT 30 LABELS "pico_wt;managed")
+
+        # The server's version for a WebTransport CONNECT, with and without a
+        # WT-Available-Protocols offer, against each supported-list shape.
+        # White-box: the facade's server path callback in the deterministic
+        # simulation; no network.
+        add_executable(test_pico_wt_managed_server_offer
+            tests/test_pico_wt_managed_server_offer.c
+            tests/pico_wt_harness.c)
+        target_compile_definitions(test_pico_wt_managed_server_offer PRIVATE
+            MOQ_PICO_WT_TESTING
+            PICOQUIC_SOURCE_DIR="${MOQ_PICOQUIC_SOURCE_DIR}")
+        target_include_directories(test_pico_wt_managed_server_offer PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests
+            "${MOQ_PICOQUIC_SOURCE_DIR}/picoquic")
+        target_link_libraries(test_pico_wt_managed_server_offer PRIVATE
+            moq::adapter-pico-wt-managed picoquic-test)
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+            target_compile_options(test_pico_wt_managed_server_offer PRIVATE
+                -Wall -Wextra -Wpedantic
+                $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+        endif()
+        add_test(NAME pico_wt_managed_server_offer
+            COMMAND test_pico_wt_managed_server_offer)
+        set_tests_properties(pico_wt_managed_server_offer PROPERTIES
+            TIMEOUT 30 LABELS "pico_wt;managed")
     endif()
 
     # Managed client test: drives the facade against the example
@@ -1470,6 +1496,24 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
                 --cert "${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem"
                 --key  "${MOQ_PICOQUIC_SOURCE_DIR}/certs/key.pem")
         set_tests_properties(pico_wt_managed_nego_legacy_18 PROPERTIES
+            TIMEOUT 30
+            LABELS "network;pico_wt;managed")
+
+        # A client that sends no WT-Available-Protocols offer: a server whose
+        # list names moqt-16 serves it at draft-16; one whose list does not
+        # refuses the CONNECT.
+        add_test(NAME pico_wt_managed_no_offer
+            COMMAND test_pico_wt_managed_loopback --mode no_offer
+                --cert "${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem"
+                --key  "${MOQ_PICOQUIC_SOURCE_DIR}/certs/key.pem")
+        set_tests_properties(pico_wt_managed_no_offer PROPERTIES
+            TIMEOUT 30
+            LABELS "network;pico_wt;managed")
+        add_test(NAME pico_wt_managed_no_offer_refused
+            COMMAND test_pico_wt_managed_loopback --mode no_offer_refused
+                --cert "${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem"
+                --key  "${MOQ_PICOQUIC_SOURCE_DIR}/certs/key.pem")
+        set_tests_properties(pico_wt_managed_no_offer_refused PROPERTIES
             TIMEOUT 30
             LABELS "network;pico_wt;managed")
 

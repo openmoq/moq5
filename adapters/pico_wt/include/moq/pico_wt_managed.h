@@ -176,12 +176,16 @@ typedef struct moq_pico_wt_managed_cfg {
      *
      * CLIENT: the WT-Available-Protocols offer, in PREFERENCE ORDER (the
      * server matches the client's order). The selected WT-Protocol token
-     * decides moq_session_cfg_t.version before the session is created; a
-     * missing, unknown, or un-offered selection is a terminal fatal --
-     * never a silent draft-16 default.
+     * decides moq_session_cfg_t.version before the session is created; an
+     * unknown or un-offered selection is a terminal fatal. A 2xx with no
+     * WT-Protocol means draft-16: accepted when the offer names moqt-16,
+     * a terminal fatal when it does not -- never a silent downgrade.
      * SERVER: the supported list. A client offer is matched in the
      * client's order; no overlap refuses the CONNECT (explicit non-2xx).
-     * A client that sends no offer gets legacy draft-16.
+     * A client that sends no offer (or one that names no member) gets
+     * draft-16, with no WT-Protocol in the response, when the list names
+     * moqt-16; when it does not, that CONNECT is refused the same way and
+     * no session is created.
      * NULL: no negotiation either way (legacy draft-16 behavior). */
     const char        *wt_protocols;
 

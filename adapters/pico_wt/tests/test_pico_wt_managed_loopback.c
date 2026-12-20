@@ -1525,6 +1525,84 @@ static run_status_t run_nego_legacy(const char *cert, const char *key,
     return got ? RUN_OK : RUN_HARD;
 }
 
+/* A client that sends no offer (its wt_protocols is NULL), against a server
+ * whose supported list names moqt-16: the server accepts at draft-16, media
+ * flows, and both report version 16. */
+static run_status_t run_no_offer(const char *cert, const char *key,
+                                 int port, int timeout_sec)
+{
+    server_app_t sapp; memset(&sapp, 0, sizeof(sapp));
+    moq_pico_wt_managed_t *srv =
+        make_server_ex(cert, key, port, &sapp, "moqt-18, moqt-16");
+    if (!srv) return RUN_RETRY;
+    settle(srv, 300);
+
+    client_app_t capp; memset(&capp, 0, sizeof(capp));
+    atomic_init(&capp.got_object, 0);
+    moq_pico_wt_managed_t *cli = make_client_ex2(
+        moq_pico_wt_managed_local_port(srv), &capp, 0, NULL);
+    if (!cli) {
+        moq_pico_wt_managed_stop(srv);
+        moq_pico_wt_managed_destroy(srv);
+        return RUN_RETRY;
+    }
+
+    wait_for_object(cli, &capp, timeout_sec);
+    int got = atomic_load(&capp.got_object);
+    CHECK(got);
+    CHECK(!moq_pico_wt_managed_is_fatal(cli));
+    CHECK(!moq_pico_wt_managed_is_fatal(srv));
+    CHECK(moq_pico_wt_managed_negotiated_version(cli) == MOQ_VERSION_DRAFT_16);
+    CHECK(moq_pico_wt_managed_negotiated_version(srv) == MOQ_VERSION_DRAFT_16);
+
+    moq_pico_wt_managed_stop(cli);
+    moq_pico_wt_managed_destroy(cli);
+    moq_pico_wt_managed_stop(srv);
+    moq_pico_wt_managed_destroy(srv);
+    return got ? RUN_OK : RUN_HARD;
+}
+
+/* A client that sends no offer, against a server whose supported list does
+ * not name moqt-16: the server refuses the CONNECT (explicit non-2xx) and
+ * creates no session; the client reaches a terminal fatal with no session and
+ * no version. The server is not failed by the refusal. */
+static run_status_t run_no_offer_refused(const char *cert, const char *key,
+                                         int port, int timeout_sec)
+{
+    server_app_t sapp; memset(&sapp, 0, sizeof(sapp));
+    moq_pico_wt_managed_t *srv =
+        make_server_ex(cert, key, port, &sapp, "moqt-18");
+    if (!srv) return RUN_RETRY;
+    settle(srv, 300);
+
+    client_app_t capp; memset(&capp, 0, sizeof(capp));
+    atomic_init(&capp.got_object, 0);
+    moq_pico_wt_managed_t *cli = make_client_ex2(
+        moq_pico_wt_managed_local_port(srv), &capp, 0, NULL);
+    if (!cli) {
+        moq_pico_wt_managed_stop(srv);
+        moq_pico_wt_managed_destroy(srv);
+        return RUN_RETRY;
+    }
+
+    mono_deadline_t d = deadline_after_ms((uint64_t)timeout_sec * 1000);
+    (void)wait_until(cli, &d, 200000, fatal_pred, cli);
+    int fatal = moq_pico_wt_managed_is_fatal(cli);
+    CHECK(fatal);
+    CHECK(!atomic_load(&capp.got_object));
+    CHECK(moq_pico_wt_managed_session(cli) == NULL);
+    CHECK(moq_pico_wt_managed_negotiated_version(cli) == 0);
+    CHECK(moq_pico_wt_managed_session(srv) == NULL);
+    CHECK(moq_pico_wt_managed_negotiated_version(srv) == 0);
+    CHECK(!moq_pico_wt_managed_is_fatal(srv));
+
+    moq_pico_wt_managed_stop(cli);
+    moq_pico_wt_managed_destroy(cli);
+    moq_pico_wt_managed_stop(srv);
+    moq_pico_wt_managed_destroy(srv);
+    return fatal ? RUN_OK : RUN_HARD;
+}
+
 /* Legacy fallback guard: the server echoes no WT-Protocol, but the client
  * offered ONLY draft-18 (EXACT 18). With no transport-selected token AND no
  * draft-16 in the offer, the client must NOT silently downgrade to draft-16
@@ -1959,6 +2037,8 @@ int main(int argc, char **argv)
     int nego_refuse = !strcmp(mode, "nego_refuse");
     int nego_legacy = !strcmp(mode, "nego_legacy");
     int nego_legacy_18 = !strcmp(mode, "nego_legacy_18");
+    int no_offer = !strcmp(mode, "no_offer");
+    int no_offer_refused = !strcmp(mode, "no_offer_refused");
     int no_rsa = !strcmp(mode, "no_reset_stream_at");
     int bigobj = !strcmp(mode, "bigobj");
     int bigobj_smallwin = !strcmp(mode, "bigobj_smallwin");
@@ -1978,7 +2058,8 @@ int main(int argc, char **argv)
     int done_wait_floor = !strcmp(mode, "done_wait_floor");
     int done_wait_old = !strcmp(mode, "done_wait_old_layout");
     if (!refuse && !close_mode && !stop_close && !pump_exit_close && !nego &&
-        !nego_refuse && !nego_legacy && !nego_legacy_18 && !no_rsa &&
+        !nego_refuse && !nego_legacy && !nego_legacy_18 && !no_offer &&
+        !no_offer_refused && !no_rsa &&
         !bigobj && !bigobj_smallwin && !bigobj_drain && !announce &&
         !announce_18 && !announce_done_18 && !announce_done_no_rsa &&
         !loopback_18 && !alpn_close_18 && !datagram && !datagram_18 &&
@@ -1987,7 +2068,7 @@ int main(int argc, char **argv)
         strcmp(mode, "loopback") != 0) {
         fprintf(stderr, "unknown --mode '%s' (expected loopback|refuse|close|"
                 "stop_close|pump_exit_close|nego|nego_refuse|nego_legacy|"
-                "nego_legacy_18|"
+                "nego_legacy_18|no_offer|no_offer_refused|"
                 "no_reset_stream_at|bigobj|bigobj_smallwin|bigobj_drain|"
                 "announce|announce_18|announce_done_18|announce_done_no_rsa|"
                 "loopback_18|alpn_close_18|datagram|datagram_18|loopback_22|"
@@ -2017,6 +2098,8 @@ int main(int argc, char **argv)
            : nego_refuse    ? run_nego_refuse(cert, key, ports[i], 6)
            : nego_legacy    ? run_nego_legacy(cert, key, ports[i], 6)
            : nego_legacy_18 ? run_nego_legacy_18(cert, key, ports[i], 6)
+           : no_offer       ? run_no_offer(cert, key, ports[i], 6)
+           : no_offer_refused ? run_no_offer_refused(cert, key, ports[i], 6)
            : no_rsa         ? run_no_reset_stream_at(cert, key, ports[i], 6)
            : bigobj         ? run_bigobj(cert, key, ports[i], 10, 0)
            : bigobj_smallwin ? run_bigobj(cert, key, ports[i], 10, 1)

@@ -297,6 +297,17 @@ static bool wt_offer_contains(const char *list, const char *tok)
     return false;
 }
 
+/* True when an offer names at least one member. A WT-Available-Protocols
+ * field with no member is an empty List, which is the same as no field (RFC
+ * 8941 Section 3.1: an empty List is not serialized at all). */
+static bool wt_offer_has_member(const char *list)
+{
+    for (const char *p = list; *p; p++)
+        if (*p != ' ' && *p != '\t' && *p != ',')
+            return true;
+    return false;
+}
+
 static char *dup_str(const moq_alloc_t *a, const char *s)
 {
     if (!s) return NULL;
@@ -1042,10 +1053,17 @@ static int managed_server_wt_cb(picoquic_cnx_t *cnx, uint8_t *bytes,
      * offer is matched in THE CLIENT'S order (picowt_select_wt_protocol
      * writes the pick into the response's WT-Protocol header) and the
      * session version follows the pick; no overlap refuses the CONNECT
-     * (explicit non-2xx). A client that sent no offer gets the legacy
-     * draft-16 behavior whether or not a list is configured. */
-    if (m->wt_protocols &&
-        stream_ctx->ps.stream_state.header.wt_available_protocols != NULL) {
+     * (explicit non-2xx). A client that sent no offer can learn no selection
+     * (WT-Protocol answers an offer), so it gets the version both sides mean
+     * without one: draft-16, the session default and the version a client
+     * takes when a response carries no WT-Protocol. That holds only when the
+     * list names draft-16; otherwise the CONNECT is refused the same way,
+     * never answered with a version the list does not name. With no list
+     * there is no negotiation: every client gets draft-16. An offer that
+     * names no member is no offer. */
+    const char *offer =
+        (const char *)stream_ctx->ps.stream_state.header.wt_available_protocols;
+    if (m->wt_protocols && offer != NULL && wt_offer_has_member(offer)) {
         moq_version_t v = (moq_version_t)0;
         if (picowt_select_wt_protocol(stream_ctx, m->wt_protocols) != 0)
             return -1;
@@ -1053,6 +1071,10 @@ static int managed_server_wt_cb(picoquic_cnx_t *cnx, uint8_t *bytes,
         if (!sel || !moq_alpn_to_version(sel, strlen(sel), &v))
             return -1;
         scfg.version = v;
+    } else if (m->wt_protocols) {
+        const char *d16 = moq_alpn_for_version(MOQ_VERSION_DRAFT_16);
+        if (!d16 || !wt_offer_contains(m->wt_protocols, d16))
+            return -1;
     }
     moq_session_t *session = NULL;
     if (moq_session_create(&scfg, now, &session) != MOQ_OK)
