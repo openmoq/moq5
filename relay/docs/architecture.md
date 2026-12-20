@@ -509,18 +509,25 @@ sessions of different drafts. What is specific to draft-22 sessions:
   follows the track (an active upstream subscription or publication), knows
   where the track ends, or the range ends within what it holds. Otherwise --
   it no longer follows the track, so its Largest Object may be stale, or it
-  never held the track -- it withholds FETCH_OK (draft-16 and draft-18 §8.4),
+  never held the track -- it withholds FETCH_OK (draft-16 §8.4, draft-18 §9.4,
+  draft-22 §7.4),
   sends one upstream FETCH for the part of the range past its Largest Object
   (the whole range for a track it never held) to the track's origin, and
   takes the End Location and End Of Track from that FETCH_OK (draft-16
   §9.17). That FETCH then serves the run it covers; the relay asks nothing
   twice. If the origin has nothing past the relay's Largest Object
   (INVALID_RANGE), or does not answer within the wait budget, the response is
-  bounded by what the relay holds; any other refusal is the response's
-  REQUEST_ERROR. A track the relay never held gets a core entry with nothing
+  bounded by what the relay holds (for a track the relay never held, a
+  timeout or origin disconnect before FETCH_OK fails with REQUEST_ERROR
+  INTERNAL_ERROR); any other refusal is the response's REQUEST_ERROR. If the
+  origin disconnects after FETCH_OK, the response is reset with
+  UNKNOWN_OBJECT_STATUS after the Objects already received; if it stalls, the
+  remaining range ends with End of Timed-Out Range (draft-22) or End of
+  Unknown Range (draft-16, draft-18) at the deadline, then FIN. A track the relay never held gets a core entry with nothing
   cached, freed like any other once unused. The origin is the track's
   upstream connection, else the publisher of its namespace -- where a
-  SUBSCRIBE would go (§8.4) -- and only a range with an absolute start and
+  SUBSCRIBE would go (draft-16 §8.5, draft-18 §9.5, draft-22 §7.6) -- and only
+  a range with an absolute start and
   end is asked of it this way. Its range is then covered in the requested group order -- descending
   orders groups, each group's Objects stay in Object order (§3.2.1) -- from
   the cache, and each run the cache does not hold is retrieved with one
@@ -545,9 +552,9 @@ sessions of different drafts. What is specific to draft-22 sessions:
   one larger than the free pool overflows the collector and resets the FETCH. The wait budget bounds waiting for the
   origin, so it is paused while the relay itself holds an upstream FETCH --
   items its subscriber has not taken yet, or a closed receive window -- and
-  the deadline moves on by that time: a subscriber that reads slowly gets
-  every Object, never a Timed-Out or Unknown range for Objects the origin
-  was ready to send. FILL_TIMEOUT is one total budget for all
+  the deadline moves on by that time (without an upper bound): a subscriber
+  that reads slowly gets every Object, never a Timed-Out or Unknown range for
+  Objects the origin was ready to send. FILL_TIMEOUT is one total budget for all
   of a request's upstream FETCHes (§9.20.5), enforced locally rather than
   forwarded as an upstream parameter. A run still unavailable at the deadline
   is marked End of Timed-Out Range while the response continues; a FILL_TIMEOUT

@@ -1256,11 +1256,11 @@ typedef enum rfs_origin_row {
 /* FETCH past what the relay holds, from a pull origin (a published namespace)
  * that keeps publishing. A relay that does not follow the track asks the
  * origin for the part it does not hold and takes the End from that FETCH_OK
- * (draft-16 9.17), withholding its own until then (draft-16 and draft-18
- * 8.4); one that follows it but lacks older groups retrieves them, and goes
- * on doing so when the subscription it retrieved through ends. A FETCH of
- * groups 0..5, one object each, gets every group and FIN, or the origin's
- * refusal. */
+ * (draft-16 9.17), withholding its own until then (draft-16 8.4, draft-18
+ * 9.4, draft-22 7.4); one that follows it but lacks older groups retrieves
+ * them, and goes on doing so when the subscription it retrieved through
+ * ends. A FETCH of groups 0..5, one object each, gets every group and FIN,
+ * or the origin's refusal. */
 static int
 rfs_origin(const char *row, rfs_origin_row_t kind)
 {

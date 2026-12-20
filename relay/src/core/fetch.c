@@ -306,9 +306,10 @@ ns_remote_cookie(const moqr_core_t *c, moqr_ns_t ns)
 
 
 /* The connection this relay retrieves a track from: its upstream, or else the
- * publisher of its namespace (draft-16 8.4, draft-18 8.4: an upstream FETCH
- * goes where a SUBSCRIBE would). `t` may be NULL for a track this core has
- * never held. False when there is none, or when that is another shard. */
+ * publisher of its namespace (draft-16 8.5, draft-18 9.5, draft-22 7.6: an
+ * upstream FETCH goes where a SUBSCRIBE would). `t` may be NULL for a track
+ * this core has never held. False when there is none, or when that is
+ * another shard. */
 static bool
 track_origin(const moqr_core_t *c, const r_track_t *t, moqr_ns_t ns,
              uint32_t *bslot, uint32_t *bgen)
@@ -515,9 +516,9 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
      * track, or knows its end. Once it stopped following it -- its own
      * upstream subscription lingered out, the cache still sound -- a range
      * reaching past what it holds is completed by the origin, whose FETCH_OK
-     * states its End (draft-16 9.17; draft-16 and draft-18 8.4: FETCH_OK is
-     * withheld until the End is known). A source that failed or ended is not
-     * asked again here. */
+     * states its End (draft-16 9.17; draft-16 8.4, draft-18 9.4, draft-22
+     * 7.4: FETCH_OK is withheld until the End is known). A source that
+     * failed or ended is not asked again here. */
     if (oe == NULL && can_ask && t->state == R_TRACK_WARM &&
         t->idle_release_gen == t->track_gen && !ls.end_of_track) {
         const bool past = !t->has_largest ||

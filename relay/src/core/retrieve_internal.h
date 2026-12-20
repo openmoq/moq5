@@ -56,7 +56,7 @@ typedef struct moqr_core_retrieve_plan {
      * end_object of UINT64_MAX is the whole end group), is to be fetched
      * from origin_cookie's connection, and the request admitted with
      * moqr_core_internal_retrieve_open_origin once that FETCH_OK states the
-     * End (draft-16 9.17; draft-16 and draft-18 8.4). */
+     * End (draft-16 9.17; draft-16 8.4, draft-18 9.4, draft-22 7.4). */
     bool         needs_origin;
     uint64_t     tail_start_group, tail_start_object;
     uint64_t     tail_end_group, tail_end_object;

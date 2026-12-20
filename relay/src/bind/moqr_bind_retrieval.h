@@ -38,7 +38,9 @@ typedef struct moqr_retrieve_request {
     moqr_retrieve_location_t start, end; /* both inclusive, full uint64_t */
     moqr_group_order_t group_order;
     uint8_t subscriber_priority;
-    uint64_t deadline_us; /* original absolute deadline; never renewed */
+    /* Absolute deadline. A collector's copy, and the cursor's after it, move
+     * on by the time the relay itself held the request; never earlier. */
+    uint64_t deadline_us;
     /* A standalone FETCH: the connection cookie of the track's origin (its
      * upstream, else the publisher of its namespace), 0 if none. A run with
      * no upstream subscription or publication to retrieve it through is

@@ -1245,9 +1245,10 @@ moqr_bind_retrieve_next_deadline(const moqr_retrieve_cursor_t *c)
  * FETCH_OK at once when its End Location is known at admission. When this
  * relay cannot state it -- it does not follow the track, or never held it,
  * and the range reaches past what it holds -- FETCH_OK waits for the origin's
- * (BF_FETCH_NEEDS_ORIGIN; draft-16 9.17, draft-16 and draft-18 8.4), and the
- * upstream FETCH sent for it serves the run it covers. Its range is then
- * covered in the requested group order through the shared retrieval cursor:
+ * (BF_FETCH_NEEDS_ORIGIN; draft-16 9.17; draft-16 8.4, draft-18 9.4,
+ * draft-22 7.4), and the upstream FETCH sent for it serves the run it
+ * covers. Its range is then covered in the requested group order through
+ * the shared retrieval cursor:
  * Objects this relay holds are served from its cache, and every run it does
  * not hold is retrieved with an upstream FETCH for exactly that run (draft-22
  * 3.2.3), all against the request's one total wait budget (9.20.5). A run
@@ -1468,7 +1469,7 @@ bind_standalone_request(moqr_bind_t *b, b_conn_t *cn,
     if (plan.wire.admit != MOQR_FETCH_ACCEPT && plan.needs_origin) {
         /* This relay cannot state the End itself: ask the origin for the
          * part it does not hold, and answer once that FETCH_OK states the
-         * End (draft-16 9.17; draft-16 and draft-18 8.4). */
+         * End (draft-16 9.17; draft-16 8.4, draft-18 9.4, draft-22 7.4). */
         memset(bf, 0, sizeof(*bf));
         bf->standalone = true;
         bf->sfetch = fq->fetch;
