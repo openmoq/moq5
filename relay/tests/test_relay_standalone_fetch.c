@@ -2,7 +2,9 @@
  * what the cache does not hold, descending group order, the one total wait
  * budget, request-local cancellation and abort, and the finite outcome of
  * each failure, observed through the public session API at the origin and
- * the subscriber. Each row is its own test; the binding rig is
+ * the subscriber. The origin rows (rfs_origin) FETCH past what the relay
+ * holds from a pull origin: a track it no longer follows, one it never held,
+ * and older groups retrieved through a subscription that ends meanwhile. Each row is its own test; the binding rig is
  * relay_session_binding_harness's, and the legacy row reuses the FETCH
  * suite's retained flows. */
 #include "relay_session_binding_harness.c"
@@ -10,6 +12,10 @@
 #include "test_relay_session_binding_fetch.c"
 #undef main
 #include "standalone_fetch_observation.h"
+
+/* rfs_long_run: groups of one object of this many bytes. */
+#define RFS_LONG_GROUPS 200u
+#define RFS_LONG_BYTES 20000u
 
 typedef struct rfs_bind {
     ca_t alloc;
@@ -19,8 +25,13 @@ typedef struct rfs_bind {
     moq_subscription_t upstream, prime_sub, sibling;
     moq_announcement_t ann;
     rfs_observation_t origin_obs, downstream;
-    unsigned setups, admitted, subscribed, prime_acks, sibling_acks, live;
+    unsigned setups, admitted, subscribed, prime_acks, sibling_acks, live, unsubscribed;
     bool pull;
+    /* tally: the subscriber's FETCH objects are counted and checked here
+     * instead of recorded (rfs_long_run's are too many and too large). */
+    bool tally, tally_bad;
+    unsigned tally_objects, tally_complete, tally_terminal;
+    uint64_t tally_next;
 } rfs_bind_t;
 
 static void
@@ -30,6 +41,27 @@ rfs_drain(rfs_bind_t *t, conn_t *cn)
     moq_event_t ev;
     while (moq_session_poll_events(cn->peer, &ev, 1) == 1) {
         rfs_observation_t *obs = cn == t->origin ? &t->origin_obs : &t->downstream;
+        if (t->tally && cn == t->consumer &&
+            (ev.kind == MOQ_EVENT_FETCH_OBJECT || ev.kind == MOQ_EVENT_FETCH_COMPLETE ||
+             ev.kind == MOQ_EVENT_FETCH_RESET || ev.kind == MOQ_EVENT_FETCH_ERROR ||
+             ev.kind == MOQ_EVENT_FETCH_GAP)) {
+            if (ev.kind == MOQ_EVENT_FETCH_OBJECT) {
+                const moq_fetch_object_event_t *o = &ev.u.fetch_object;
+                const uint8_t *d = o->payload != NULL ? moq_rcbuf_data(o->payload) : NULL;
+                size_t len = o->payload != NULL ? moq_rcbuf_len(o->payload) : 0;
+                t->tally_bad |= o->group_id != t->tally_next || o->object_id != 0 ||
+                    len != RFS_LONG_BYTES || d == NULL ||
+                    d[0] != (uint8_t)o->group_id || d[len - 1] != (uint8_t)~o->group_id;
+                t->tally_next = o->group_id + 1;
+                t->tally_objects++;
+            } else if (ev.kind == MOQ_EVENT_FETCH_COMPLETE) {
+                t->tally_complete++;
+            } else {
+                t->tally_terminal++;
+            }
+            moq_event_cleanup(&ev);
+            continue;
+        }
         if (!rfs_observe(obs, &ev, t->rig.now)) {
             switch (ev.kind) {
             case MOQ_EVENT_SETUP_COMPLETE: t->setups++; break;
@@ -69,6 +101,10 @@ rfs_drain(rfs_bind_t *t, conn_t *cn)
                 break;
             case MOQ_EVENT_SUBSCRIBE_DONE:
                 R_CHECK(&t->rig, cn == t->prime);
+                break;
+            case MOQ_EVENT_UNSUBSCRIBED:
+                R_CHECK(&t->rig, t->pull && cn == t->origin);
+                t->unsubscribed++;
                 break;
             default:
                 printf("FIXTURE: standalone_bind unexpected event=%d\n", (int)ev.kind);
@@ -128,6 +164,10 @@ rfs_unavailable_kind(void)
 }
 /* Track Properties the origin's PUBLISH carries (empty: none). */
 static moq_bytes_t rfs_publish_properties;
+/* A pull origin's namespace only: no subscriber has asked for the track. */
+static bool rfs_no_prime;
+/* The warm-track linger, when a row needs it shorter than the FETCH wait. */
+static uint32_t rfs_linger_us;
 /* The origin states its Object Properties as draft-16 integers: Type 124 is
  * two bytes there (40 7c), one in vi64 (7c); the subscriber reads vi64. */
 static bool rfs_origin_d16_props;
@@ -138,7 +178,7 @@ rfs_create(rfs_bind_t *t, bool pull, bool streaming, unsigned consumer_actions)
     memset(t, 0, sizeof(*t));
     relay_bind_test_ca_init(&t->alloc);
     t->pull = pull;
-    relay_bind_test_linger_us = 1000000;
+    relay_bind_test_linger_us = rfs_linger_us != 0 ? rfs_linger_us : 1000000;
     if (rfs_consumer_version != MOQ_VERSION_DRAFT_22)
         relay_bind_test_fill_timeout_default_ms = 100;
     moqr_result_t rc = relay_bind_test_rig_create(&t->rig, &t->alloc);
@@ -161,6 +201,7 @@ rfs_create(rfs_bind_t *t, bool pull, bool streaming, unsigned consumer_actions)
         if (moq_session_publish_namespace(t->origin->peer, &cfg, t->rig.now, &t->ann) != MOQ_OK)
             return false;
         rfs_pump(t, 6);
+        if (rfs_no_prime) return t->rig.failures == 0 && t->admitted == 1 && t->setups == 2;
         t->prime = relay_bind_test_rig_connect(&t->rig, MOQ_VERSION_DRAFT_22);
         if (t->prime == NULL) return false;
         rfs_pump(t, 4);
@@ -1134,6 +1175,279 @@ cleanup:
     return rfs_finish(&t, row, missing);
 }
 
+/* The origin answers upstream FETCH `index` with object 0 of every group it
+ * asks for, in its group order, then FIN. */
+static bool
+rfs_reply_groups(rfs_bind_t *t, unsigned index)
+{
+    const rfs_request_t *r = &t->origin_obs.requests[index];
+    bool desc = r->order == MOQ_GROUP_ORDER_DESCENDING;
+    bool ok = true;
+    for (uint64_t i = 0; ok && i <= r->eg - r->sg; i++) {
+        uint64_t g = desc ? r->eg - i : r->sg + i;
+        if (g == r->sg && r->so != 0) continue;
+        uint8_t body[] = { 0x52, (uint8_t)g, 0, 0xa1, 0, 0xfe };
+        moq_rcbuf_t *payload = NULL;
+        ok = moq_rcbuf_create(&t->alloc.vt, body, sizeof(body), &payload) == MOQ_OK;
+        if (ok) {
+            moq_fetch_object_cfg_t cfg;
+            moq_fetch_object_cfg_init(&cfg);
+            cfg.group_id = g; cfg.object_id = 0;
+            cfg.publisher_priority = 73; cfg.payload = payload;
+            ok = moq_session_write_fetch_object(t->origin->peer, r->fetch, &cfg, t->rig.now) ==
+                MOQ_OK;
+        }
+        moq_rcbuf_decref(payload);
+    }
+    return ok && moq_session_end_fetch(t->origin->peer, r->fetch, t->rig.now) == MOQ_OK;
+}
+
+static void
+rfs_dump_downstream(const char *row, const rfs_bind_t *t, moq_fetch_t f)
+{
+    for (unsigned i = 0; i < t->downstream.n; i++) {
+        const rfs_event_t *e = &t->downstream.events[i];
+        if (e->fetch != f._opaque) continue;
+        printf("OBS: %s downstream kind=%d %llu:%llu code=0x%llx\n", row, (int)e->kind,
+               (unsigned long long)e->group, (unsigned long long)e->object,
+               (unsigned long long)e->code);
+    }
+}
+
+/* The subscriber leaves and the relay's upstream subscription lingers out. */
+static bool
+rfs_leave(rfs_bind_t *t)
+{
+    if (moq_session_unsubscribe(t->prime->peer, t->prime_sub, t->rig.now) != MOQ_OK)
+        return false;
+    rfs_pump(t, 4);
+    t->rig.now += 30000;   /* past the 20 ms linger, inside the 100 ms wait */
+    rfs_pump(t, 16);
+    return t->unsubscribed == 1;
+}
+
+typedef enum rfs_origin_row {
+    RFS_BEYOND_CACHE,     /* took 0..2, left; origin went on to 5          */
+    RFS_UNSUBSCRIBED,     /* nobody ever subscribed                         */
+    RFS_JOINED_LATE,      /* subscribed from group 3, still subscribed      */
+    RFS_LEFT_DURING,      /* as joined-late, leaves during the upstream FETCH */
+    RFS_BEYOND_DESC,      /* beyond-cache, descending                       */
+    RFS_ORIGIN_HAS_NONE,  /* beyond-cache; the origin has nothing past 2    */
+    RFS_ORIGIN_REFUSES,   /* unsubscribed; the origin does not have it      */
+    RFS_CANCEL_HELD,      /* unsubscribed; cancelled before FETCH_OK        */
+} rfs_origin_row_t;
+
+/* FETCH past what the relay holds, from a pull origin (a published namespace)
+ * that keeps publishing. A relay that does not follow the track asks the
+ * origin for the part it does not hold and takes the End from that FETCH_OK
+ * (draft-16 9.17), withholding its own until then (draft-16 and draft-18
+ * 8.4); one that follows it but lacks older groups retrieves them, and goes
+ * on doing so when the subscription it retrieved through ends. A FETCH of
+ * groups 0..5, one object each, gets every group and FIN, or the origin's
+ * refusal. */
+static int
+rfs_origin(const char *row, rfs_origin_row_t kind)
+{
+    const char *missing = NULL;
+    rfs_bind_t t = {0};
+    moq_fetch_t fetch = {0};
+    bool never = kind == RFS_UNSUBSCRIBED || kind == RFS_ORIGIN_REFUSES ||
+                 kind == RFS_CANCEL_HELD;
+    bool late = kind == RFS_JOINED_LATE || kind == RFS_LEFT_DURING;
+    bool desc = kind == RFS_BEYOND_DESC;
+    rfs_no_prime = never;
+    rfs_linger_us = 20000;   /* well inside the 100 ms FETCH wait */
+    bool created = rfs_create(&t, true, false, 0);
+    rfs_no_prime = false;
+    rfs_linger_us = 0;
+    RFS_FIX(created);
+    if (late) {
+        for (uint8_t g = 3; g < 6; g++) RFS_FIX(rfs_live_end(&t, g, 0, true));
+    } else if (!never) {
+        for (uint8_t g = 0; g < 3; g++) RFS_FIX(rfs_live_end(&t, g, 0, true));
+        RFS_FIX(rfs_leave(&t));
+    }
+    RFS_FIX(rfs_issue(&t, 0, 0, 5, 0, 100, desc, &fetch));
+    rfs_pump(&t, 16);
+    /* One upstream FETCH, for exactly the part the relay does not hold. */
+    /* Past the Largest Object 2:0, the next Location on: the origin's
+     * answer shows what exists there. */
+    uint64_t want_sg = late || never ? 0 : 2, want_so = late || never ? 0 : 1;
+    uint64_t want_eg = late ? 2 : 5;
+    const rfs_request_t *first = &t.origin_obs.requests[0];
+    RFS_NEED(t.origin_obs.nr == 1 && first->sg == want_sg && first->so == want_so &&
+        first->eg == want_eg && first->eo == 0 &&
+        first->order == (desc ? MOQ_GROUP_ORDER_DESCENDING : MOQ_GROUP_ORDER_ASCENDING),
+        "one-upstream-fetch-of-the-missing-part");
+    if (!late) {
+        RFS_NEED(rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_OK) == 0,
+            "fetch-ok-withheld-until-origin-end");
+    }
+    if (kind == RFS_CANCEL_HELD) {
+        RFS_FIX(moq_session_fetch_cancel(t.consumer->peer, fetch, t.rig.now) == MOQ_OK);
+        rfs_pump(&t, 16);
+        RFS_NEED(t.origin_obs.cancelled == 1 && rfs_alive(&t) &&
+            rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_OK) == 0,
+            "cancel-reaches-origin");
+        goto cleanup;
+    }
+    if (kind == RFS_ORIGIN_HAS_NONE || kind == RFS_ORIGIN_REFUSES) {
+        moq_reject_fetch_cfg_t cfg;
+        moq_reject_fetch_cfg_init(&cfg);
+        cfg.error_code = kind == RFS_ORIGIN_REFUSES ? MOQ_REQUEST_ERROR_DOES_NOT_EXIST
+                                                    : MOQ_REQUEST_ERROR_INVALID_RANGE;
+        RFS_FIX(moq_session_reject_fetch(t.origin->peer, first->fetch, &cfg,
+                                         t.rig.now) == MOQ_OK);
+        rfs_pump(&t, 16);
+        rfs_dump_downstream(row, &t, fetch);
+        if (kind == RFS_ORIGIN_REFUSES) {
+            const rfs_event_t *e = rfs_nth(&t.downstream, fetch, MOQ_EVENT_FETCH_ERROR, 0);
+            RFS_NEED(e != NULL && e->code == MOQ_REQUEST_ERROR_DOES_NOT_EXIST &&
+                rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_OK) == 0 && rfs_alive(&t),
+                "origin-refusal-is-the-response");
+            goto cleanup;
+        }
+        /* Nothing past the relay's Largest: the cached groups and FIN. */
+        const rfs_event_t *ok = rfs_nth(&t.downstream, fetch, MOQ_EVENT_FETCH_OK, 0);
+        RFS_NEED(ok != NULL && ok->group == 2 && ok->object == 1 &&
+            rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_OBJECT) == 3 &&
+            rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_COMPLETE) == 1 && rfs_alive(&t),
+            "bounded-by-cache");
+        goto cleanup;
+    }
+    if (kind == RFS_LEFT_DURING) RFS_FIX(rfs_leave(&t));
+    /* Answer every upstream FETCH as it comes; in descending order the
+     * relay's own runs are one group each. */
+    for (unsigned i = 0; i < t.origin_obs.nr && i < RFS_REQUESTS; i++) {
+        RFS_FIX(rfs_accept(&t, i) && rfs_reply_groups(&t, i));
+        rfs_pump(&t, 16);
+    }
+    rfs_pump(&t, 16);
+    rfs_dump(row, &t.origin_obs);
+    rfs_dump_downstream(row, &t, fetch);
+    RFS_NEED(t.origin_obs.nr == 1, "no-second-upstream-fetch");
+    RFS_NEED(rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_ERROR) == 0 &&
+        rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_RESET) == 0 &&
+        rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_COMPLETE) == 1 && rfs_alive(&t),
+        "one-complete");
+    /* The origin's End (5:0, all of group 5), or -- while the relay follows
+     * the track -- its own Largest Object plus one (draft-16 9.17). */
+    const rfs_event_t *ok = rfs_nth(&t.downstream, fetch, MOQ_EVENT_FETCH_OK, 0);
+    RFS_NEED(ok != NULL && ok->group == 5 && ok->object == (late ? 1u : 0u),
+        "fetch-ok-end");
+    RFS_NEED(rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_OBJECT) == 6 &&
+        rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_GAP) == 0, "every-group");
+    for (unsigned i = 0; i < 6; i++) {
+        const rfs_event_t *e = rfs_nth(&t.downstream, fetch, MOQ_EVENT_FETCH_OBJECT, i);
+        RFS_NEED(e != NULL && e->group == (desc ? 5 - i : i) && e->object == 0,
+            "groups-in-order");
+    }
+cleanup:
+    rfs_consumer_version = MOQ_VERSION_DRAFT_22;
+    return rfs_finish(&t, row, missing);
+}
+
+/* A FETCH the origin answers with far more than the relay can hold at once:
+ * 200 groups of one 20 kB object, 4 MB against a 1 MiB collector pool and 64
+ * collector slots, for a track the relay never held, while the subscriber
+ * stops reading for longer than the request's wait budget. The relay serves the response as it arrives
+ * and takes it in only as fast as its subscriber does (its receive window
+ * on the upstream FETCH), so the collector never outgrows its pool, and
+ * every object reaches the subscriber, in order, and then FIN -- never an
+ * overflow and a reset. */
+static int
+rfs_long_run(const char *row)
+{
+    const char *missing = NULL;
+    rfs_bind_t t = {0};
+    moq_fetch_t fetch = {0};
+    rfs_no_prime = true;
+    bool created = rfs_create(&t, true, false, 0);
+    rfs_no_prime = false;
+    RFS_FIX(created);
+    t.tally = true;
+    RFS_FIX(rfs_issue(&t, 0, 0, RFS_LONG_GROUPS - 1, 0, 100, false, &fetch));
+    rfs_pump(&t, 16);
+    RFS_FIX(t.origin_obs.nr == 1 && rfs_accept(&t, 0));
+    const moq_fetch_t up = t.origin_obs.requests[0].fetch;
+    uint64_t sent = 0, held = 0, high = 0;
+    unsigned stalled_objects = 0;
+    bool ended = false;
+    /* The subscriber stops reading for the first 300 ms, three times the
+     * 100 ms wait: the relay must hold the origin rather than overflow, and
+     * the wait budget, which bounds waiting for the origin, is paused while
+     * the relay itself holds it. */
+    t.consumer->frozen = true;
+    for (int round = 0; round < 20000 && (!ended || round <= 300); round++) {
+        if (round == 300) {
+            stalled_objects = t.tally_objects;
+            t.consumer->frozen = false;
+        }
+        while (sent < RFS_LONG_GROUPS) {
+            static uint8_t body[RFS_LONG_BYTES];
+            memset(body, 0x5a, sizeof(body));
+            body[0] = (uint8_t)sent;
+            body[sizeof(body) - 1] = (uint8_t)~sent;
+            moq_rcbuf_t *payload = NULL;
+            RFS_FIX(moq_rcbuf_create(&t.alloc.vt, body, sizeof(body), &payload) == MOQ_OK);
+            moq_fetch_object_cfg_t cfg;
+            moq_fetch_object_cfg_init(&cfg);
+            cfg.group_id = sent; cfg.object_id = 0;
+            cfg.publisher_priority = 73; cfg.payload = payload;
+            moq_result_t rc = moq_session_write_fetch_object(t.origin->peer, up, &cfg, t.rig.now);
+            moq_rcbuf_decref(payload);
+            if (rc == MOQ_ERR_WOULD_BLOCK) { held++; break; }
+            RFS_FIX(rc == MOQ_OK);
+            sent++;
+        }
+        if (sent == RFS_LONG_GROUPS && !ended) {
+            moq_result_t rc = moq_session_end_fetch(t.origin->peer, up, t.rig.now);
+            if (rc == MOQ_OK) ended = true;
+            else RFS_FIX(rc == MOQ_ERR_WOULD_BLOCK);
+        }
+        rfs_pump(&t, 1);
+        moqr_bind_fwd_debug_t st;
+        moqr_bind_debug_fwd_stats(t.rig.bind, &st);
+        if (st.bytes_used > high) high = st.bytes_used;
+    }
+    rfs_pump(&t, 64);
+    moqr_bind_fwd_debug_t st;
+    moqr_bind_debug_fwd_stats(t.rig.bind, &st);
+    printf("OBS: %s sent=%llu writes_held=%llu objects=%u complete=%u terminal=%u bad=%d "
+           "pool_high=%llu cap=%llu overflow=%llu\n", row, (unsigned long long)sent,
+           (unsigned long long)held, t.tally_objects, t.tally_complete, t.tally_terminal,
+           (int)t.tally_bad, (unsigned long long)high, (unsigned long long)st.bytes_cap,
+           (unsigned long long)st.overflow);
+    printf("OBS: %s objects-while-stalled=%u\n", row, stalled_objects);
+    rfs_dump_downstream(row, &t, fetch);
+    printf("OBS: %s fwd live=%llu completed=%llu lost=%llu cancelled_up=%llu used=%llu\n", row,
+           (unsigned long long)st.live, (unsigned long long)st.completed, (unsigned long long)st.lost,
+           (unsigned long long)st.cancelled_up, (unsigned long long)st.bytes_used);
+    RFS_NEED(stalled_objects < RFS_LONG_GROUPS, "subscriber-stalled");
+    RFS_NEED(st.overflow == 0 && high <= st.bytes_cap, "within-the-pool");
+    RFS_NEED(t.tally_objects == RFS_LONG_GROUPS && !t.tally_bad, "every-object-in-order");
+    RFS_NEED(t.tally_complete == 1 && t.tally_terminal == 0 && rfs_alive(&t), "fin");
+cleanup:
+    rfs_consumer_version = MOQ_VERSION_DRAFT_22;
+    return rfs_finish(&t, row, missing);
+}
+
+static const struct { const char *name; rfs_origin_row_t kind; } rfs_origin_rows[] = {
+    { "beyond-cache", RFS_BEYOND_CACHE }, { "unsubscribed", RFS_UNSUBSCRIBED },
+    { "joined-late", RFS_JOINED_LATE }, { "left-during", RFS_LEFT_DURING },
+    { "beyond-descending", RFS_BEYOND_DESC }, { "origin-has-none", RFS_ORIGIN_HAS_NONE },
+    { "origin-refuses", RFS_ORIGIN_REFUSES }, { "cancel-held", RFS_CANCEL_HELD },
+};
+
+static int
+rfs_origin_row(const char *arg, const char *row)
+{
+    if (strcmp(row, "long-run") == 0) return rfs_long_run(arg);
+    for (size_t i = 0; i < sizeof(rfs_origin_rows) / sizeof(rfs_origin_rows[0]); i++)
+        if (strcmp(row, rfs_origin_rows[i].name) == 0) return rfs_origin(arg, rfs_origin_rows[i].kind);
+    return -1;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1144,6 +1458,8 @@ main(int argc, char **argv)
     if (strncmp(row, "d18x:", 5) == 0) {
         rfs_origin_version = MOQ_VERSION_DRAFT_18;
         rfs_consumer_version = MOQ_VERSION_DRAFT_18;
+        int orc = rfs_origin_row(argv[1], row + 5);
+        if (orc >= 0) return orc;
         return rfs_case(row + 5);
     }
     /* d16:<row> / d18:<row>: the same row for a draft-16/18 FETCH subscriber. */
@@ -1152,6 +1468,8 @@ main(int argc, char **argv)
         row += 4;
         if (strcmp(row, "cancel-cached") == 0) return rfs_cached_cancel();
         if (strcmp(row, "abort-blocked") == 0) return rfs_abort_blocked();
+        int orc = rfs_origin_row(argv[1], row);
+        if (orc >= 0) return orc;
         return rfs_case(row);
     }
     if (strcmp(argv[1], "d18-descending-wire") == 0) return rfs_d18_descending_wire(false);
@@ -1168,6 +1486,8 @@ main(int argc, char **argv)
     if (strcmp(argv[1], "expired-budget") == 0) return rfs_expired(true);
     if (strcmp(argv[1], "coalesce-oom") == 0) return rfs_coalesce(true);
     if (strcmp(argv[1], "coalesce-control") == 0) return rfs_coalesce(false);
+    int orc = rfs_origin_row(argv[1], argv[1]);
+    if (orc >= 0) return orc;
     if (strcmp(argv[1], "legacy") == 0) {
         int failures = fetch_flow(MOQ_VERSION_DRAFT_16) + fetch_flow(MOQ_VERSION_DRAFT_18);
         failures += fetch_evicted_marked_unknown() + chunked_fetch_oom_terminates();

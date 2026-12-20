@@ -1541,7 +1541,8 @@ moqr_bind_next_deadline_us(const moqr_bind_t *b)
     for (uint32_t i = 0; i < b->n_fwd; i++) {
         const b_fwd_t *t = &b->fwd[i];
         if (t->used && t->consumer == FW_CONSUMER_FILL &&
-            t->end == FW_END_NONE && t->retrieval.deadline_us < next) {
+            t->end == FW_END_NONE && t->held_since_us == 0 &&
+            t->retrieval.deadline_us < next) {
             next = t->retrieval.deadline_us;
         }
     }

@@ -155,6 +155,7 @@ typedef enum b_fetch_state {
     BF_FILL_NEEDS_OPEN,    /* fill: open its stream with the FETCH_HEADER   */
     BF_FILL_NEEDS_ABORT,   /* fill: fail it on the wire (header then RESET) */
     BF_FETCH_NEEDS_PLAN,   /* standalone: the owning shard's admission owed */
+    BF_FETCH_NEEDS_ORIGIN, /* standalone: the origin's FETCH_OK owed (its End) */
     BF_FETCH_NEEDS_ABORT,  /* standalone: request-local RESET owed          */
 } b_fetch_state_t;
 
@@ -214,6 +215,18 @@ typedef struct b_fetch {
     moqr_retrieve_location_t response_start, response_end;
     moqr_retrieve_location_t response_next, response_ne_end;
     moqr_retrieve_cursor_t retrieval;
+    /* standalone, BF_FETCH_NEEDS_ORIGIN: the upstream FETCH of the part this
+     * relay does not hold (one-based collector slot and its generation), and
+     * the request as received. probe_cached: part of the range lies at or
+     * below this relay's Largest Object, which bounds the response if the
+     * origin has nothing past it. */
+    uint32_t        probe_slot;
+    uint64_t        probe_generation;
+    bool            probe_cached;
+    moqr_retrieve_location_t probe_start;
+    uint64_t        req_start_group, req_start_object;
+    uint64_t        req_end_group, req_end_object;
+    uint8_t         req_priority;
     /* fill: the reset code its abort sends; zero is this relay's
      * INTERNAL_ERROR (bind_fill_fail_code). */
     uint64_t        fill_abort_code;
@@ -440,6 +453,22 @@ typedef struct b_fwd {
     uint64_t       reset_code;
     moq_request_terminal_cause_t reset_cause;
     bool           reset_data_stream, reset_stop_sending;
+    /* A standalone FETCH's upstream FETCH sent before the request has a
+     * cursor (BF_FETCH_NEEDS_ORIGIN): current while its connection is. */
+    bool           probe;
+    /* A private retrieval collector takes in only what it has room for: the
+     * receive window it set on its upstream FETCH
+     * (moq_session_set_fetch_receive_window), in items and raw bytes, and the
+     * pool bytes reserved for it. The publisher is held at the window's
+     * end, never overflowed. */
+    uint32_t       grant_items;
+    uint64_t       grant_bytes, grant_reserve;
+    /* Since when (0: not) the relay itself holds this collector's upstream
+     * FETCH: it holds items its subscriber has not taken, or its receive
+     * window is closed. The wait budget (retrieval.deadline_us) bounds the
+     * wait for the origin, so it does not run meanwhile: the deadline moves
+     * on by the time held. */
+    uint64_t       held_since_us;
     /* The Track turned out malformed (draft-22 §12.1): the downstream FETCH
      * is refused with MALFORMED_TRACK before FETCH_OK, or reset with
      * malformed_wire after it, whatever was collected; never FINed. */
@@ -764,6 +793,9 @@ struct moqr_bind {
     uint32_t       n_fwd;
     uint64_t       fwd_bytes_cap;
     uint64_t       fwd_bytes_used;
+    /* Pool bytes reserved for the receive windows of private retrieval
+     * collectors (b_fwd_t.grant_reserve): not used yet, not free either. */
+    uint64_t       fwd_bytes_granted;
     uint64_t       fwd_generation; /* never wraps: refuse instead of aliasing */
     b_retrieve_hold_t *cached_holds; /* n_fwd slots; memory-only teardown */
     uint64_t       cached_generation;

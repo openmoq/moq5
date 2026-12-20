@@ -305,6 +305,69 @@ ns_remote_cookie(const moqr_core_t *c, moqr_ns_t ns)
 }
 
 
+/* The connection this relay retrieves a track from: its upstream, or else the
+ * publisher of its namespace (draft-16 8.4, draft-18 8.4: an upstream FETCH
+ * goes where a SUBSCRIBE would). `t` may be NULL for a track this core has
+ * never held. False when there is none, or when that is another shard. */
+static bool
+track_origin(const moqr_core_t *c, const r_track_t *t, moqr_ns_t ns,
+             uint32_t *bslot, uint32_t *bgen)
+{
+    const r_src_t *lead = t != NULL ? track_src_lead(c, t) : NULL;
+    if (lead != NULL && (c->bindings[lead->binding].gen & 1u) != 0 &&
+        c->bindings[lead->binding].gen == lead->binding_gen) {
+        if (binding_is_shard(c, lead->binding, lead->binding_gen)) return false;
+        *bslot = lead->binding;
+        *bgen = lead->binding_gen;
+        return true;
+    }
+    uint32_t n = trie_longest_announce(c, ns);
+    if (n == UINT32_MAX ||
+        (c->bindings[c->nodes[n].ann_binding].gen & 1u) == 0 ||
+        c->bindings[c->nodes[n].ann_binding].gen != c->nodes[n].ann_binding_gen ||
+        binding_is_shard(c, c->nodes[n].ann_binding, c->nodes[n].ann_binding_gen)) {
+        return false;
+    }
+    *bslot = c->nodes[n].ann_binding;
+    *bgen = c->nodes[n].ann_binding_gen;
+    return true;
+}
+
+
+/* A retrieval owner still reads the source it was admitted against: that
+ * source while it is live (or, admitted without one, the same generation),
+ * or -- while its origin connection is still there -- the track with no live
+ * source at all (its upstream lingered out) or with one on that connection.
+ * Another connection's source is never admitted, and an origin that went
+ * away is a lost source. */
+static bool
+retrieval_current(const moqr_core_t *c, const r_fetch_t *f, const r_track_t *t)
+{
+    if (f->retrieval_src ? track_src_find(c, t, f->retrieval_track_gen) != NULL
+                         : t->track_gen == f->retrieval_track_gen) return true;
+    if (!f->has_origin || t->track_gen < f->retrieval_track_gen ||
+        (c->bindings[f->origin_binding].gen & 1u) == 0 ||
+        c->bindings[f->origin_binding].gen != f->origin_binding_gen) return false;
+    bool any = false;
+    for (uint32_t i = t->src_head; i != R_SRC_NIL; i = c->srcs[i].next) {
+        const r_src_t *r = &c->srcs[i];
+        if (r->state == R_SRC_RELEASED) continue;
+        any = true;
+        if (r->binding == f->origin_binding && r->binding_gen == f->origin_binding_gen)
+            return true;
+    }
+    return !any;
+}
+
+
+/* Where a retrieval FETCH that may need its End from the origin stands: the
+ * End the origin stated in its FETCH_OK (raw wire), once known. */
+typedef struct r_origin_end {
+    uint64_t end_group, end_object;
+    bool end_of_track;
+} r_origin_end_t;
+
+
 /* Plan a standalone FETCH and, on ACCEPT, open its cursor slot. With
  * `retrieval` set this admits a retrieval owner instead (see
  * retrieve_internal.h): descending order is allowed, a range the log does not
@@ -313,7 +376,8 @@ ns_remote_cookie(const moqr_core_t *c, moqr_ns_t ns)
 static moqr_result_t
 core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
                  moqr_fetch_t *out, moqr_fetch_plan_t *out_plan,
-                 moqr_core_retrieve_plan_t *retrieval)
+                 moqr_core_retrieve_plan_t *retrieval, bool may_ask,
+                 const r_origin_end_t *oe)
 {
     /* Prefix-size (ABI) contract: report_gaps is a trailing field, so a caller
      * whose struct ends before it is valid and reports no gaps. */
@@ -381,6 +445,36 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
         }
     }
 
+    uint32_t origin_slot = 0, origin_gen = 0;
+    /* Only an absolute range can be asked of the origin before this relay
+     * knows the track's Largest Object. */
+    const bool can_ask = may_ask && retrieval != NULL && !c->cluster_enabled && form == 0 &&
+        track_origin(c, tslot == UINT32_MAX ? NULL : &c->tracks[tslot], req->ns,
+                     &origin_slot, &origin_gen);
+    if (tslot == UINT32_MAX && can_ask) {
+        if (oe == NULL) {
+            /* A track this relay never held: the whole range is the
+             * origin's, and so is its End (draft-16 9.17). */
+            out_plan->admit = MOQR_FETCH_REJECT;
+            out_plan->error_code = R_ERR_INTERNAL;
+            retrieval->needs_origin = true;
+            retrieval->origin_cookie = c->bindings[origin_slot].cookie;
+            retrieval->tail_start_group = req->start_group;
+            retrieval->tail_start_object = req->start_object;
+            retrieval->tail_end_group = req->end_group;
+            retrieval->tail_end_object =
+                req->end_object == 0 ? UINT64_MAX : req->end_object - 1u;
+            return MOQR_OK;
+        }
+        /* The origin answered: hold the track here, with nothing cached,
+         * for this FETCH's cursor. Retrieved Objects are never ingested. */
+        moqr_result_t crc = track_create(c, req->ns, req->name,
+                                         key_view_hash(req->ns, req->name), &tslot);
+        if (crc != MOQR_OK) return crc;
+        r_track_t *nt = &c->tracks[tslot];
+        nt->state = R_TRACK_WARM;
+        nt->track_gen = 1;
+    }
     if (tslot == UINT32_MAX) {
         out_plan->admit = MOQR_FETCH_REJECT;
         /* fetch-on-miss seam. A namespace another shard announced here names
@@ -415,7 +509,46 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
         out_plan->error_code = R_ERR_INTERNAL;
         return MOQR_OK;
     }
-    if (!t->has_largest) {
+    moqr_log_stats_t ls;
+    moqr_log_get_stats(t->log, &ls);
+    /* This relay's Largest Object bounds the range while it follows the
+     * track, or knows its end. Once it stopped following it -- its own
+     * upstream subscription lingered out, the cache still sound -- a range
+     * reaching past what it holds is completed by the origin, whose FETCH_OK
+     * states its End (draft-16 9.17; draft-16 and draft-18 8.4: FETCH_OK is
+     * withheld until the End is known). A source that failed or ended is not
+     * asked again here. */
+    if (oe == NULL && can_ask && t->state == R_TRACK_WARM &&
+        t->idle_release_gen == t->track_gen && !ls.end_of_track) {
+        const bool past = !t->has_largest ||
+            loc_cmp(req->end_group, req->end_object == 0 ? UINT64_MAX
+                                                         : req->end_object - 1u,
+                    t->largest_group, t->largest_object) > 0;
+        if (past) {
+            const bool start_past = !t->has_largest ||
+                loc_cmp(req->start_group, req->start_object,
+                        t->largest_group, t->largest_object) > 0;
+            out_plan->admit = MOQR_FETCH_REJECT;
+            out_plan->error_code = R_ERR_INTERNAL;
+            retrieval->needs_origin = true;
+            retrieval->origin_cookie = c->bindings[origin_slot].cookie;
+            retrieval->tail_end_group = req->end_group;
+            retrieval->tail_end_object =
+                req->end_object == 0 ? UINT64_MAX : req->end_object - 1u;
+            if (start_past) {
+                retrieval->tail_start_group = req->start_group;
+                retrieval->tail_start_object = req->start_object;
+            } else if (t->largest_object == UINT64_MAX) {
+                retrieval->tail_start_group = t->largest_group + 1u;
+                retrieval->tail_start_object = 0;
+            } else {
+                retrieval->tail_start_group = t->largest_group;
+                retrieval->tail_start_object = t->largest_object + 1u;
+            }
+            return MOQR_OK;
+        }
+    }
+    if (oe == NULL && !t->has_largest) {
         out_plan->admit = MOQR_FETCH_REJECT;
         out_plan->error_code = R_ERR_INVALID_RANGE;   /* empty track */
         return MOQR_OK;
@@ -426,7 +559,7 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
      * representable Location is past the Largest Object. */
     uint64_t req_sg = req->start_group, req_so = req->start_object;
     uint64_t req_eg = req->end_group, req_eo = req->end_object;
-    {
+    if (oe == NULL) {
         const uint64_t lg = t->largest_group, lo = t->largest_object;
         bool start_past = false;
         if ((form & MOQR_FETCH_START_RELATIVE) != 0) {
@@ -453,15 +586,13 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
         }
     }
     /* Start past the largest object -> INVALID_RANGE (draft §FETCH). */
-    if (req_sg > t->largest_group ||
+    if (oe == NULL && (req_sg > t->largest_group ||
         (req_sg == t->largest_group &&
-         req_so > t->largest_object)) {
+         req_so > t->largest_object))) {
         out_plan->admit = MOQR_FETCH_REJECT;
         out_plan->error_code = R_ERR_INVALID_RANGE;
         return MOQR_OK;
     }
-    moqr_log_stats_t ls;
-    moqr_log_get_stats(t->log, &ls);
     /* Fully-evicted log: no oldest retained group to anchor a marker to, so a
      * Start below the horizon has no servable suffix -> reject. A retrieval
      * owner retrieves what the log does not hold instead, and its views
@@ -481,9 +612,15 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
     bool req_whole = (req_eo == 0);
     uint64_t req_g = req_eg;
     uint64_t req_o = req_whole ? 0 : req_eo - 1;
-    /* Effective inclusive last = min(requested, track largest). */
+    /* Effective inclusive last = min(requested, track largest), or the
+     * origin's End where it stated one. */
     bool req_le_largest;
-    if (req_g != t->largest_group) {
+    if (oe != NULL) {
+        req_g = oe->end_group;
+        req_whole = oe->end_object == 0;
+        req_o = req_whole ? 0 : oe->end_object - 1u;
+        req_le_largest = true;
+    } else if (req_g != t->largest_group) {
         req_le_largest = req_g < t->largest_group;
     } else if (req_whole) {
         req_le_largest = false;   /* whole of largest_group covers largest_o */
@@ -554,6 +691,13 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
         f->retrieval_src = lead != NULL && lead->state == R_SRC_ESTABLISHED;
         f->retrieval_track_gen = f->retrieval_src ? lead->source_gen
                                                   : t->track_gen;
+        uint32_t ob = 0, og = 0;
+        if (track_origin(c, t, req->ns, &ob, &og)) {
+            f->has_origin = true;
+            f->origin_binding = ob;
+            f->origin_binding_gen = og;
+            retrieval->origin_cookie = c->bindings[ob].cookie;
+        }
     }
     if (evicted_prefix) {
         /* Skip the evicted prefix: serve from the oldest retained group, led by
@@ -573,7 +717,7 @@ core_fetch_admit(moqr_core_t *c, moqr_binding_t bh, const moqr_fetch_req_t *req,
     out_plan->end_object = eff_whole ? 0 : eff_o + 1;
     /* End Of Track only when the track has ended AND the served range reaches
      * the track's final (largest) object — a before-tail fetch reports 0. */
-    out_plan->end_of_track =
+    out_plan->end_of_track = oe != NULL ? oe->end_of_track :
         ls.end_of_track && eff_g == t->largest_group &&
         (eff_whole || eff_o == t->largest_object);
 
@@ -596,7 +740,7 @@ moqr_core_fetch_open(moqr_core_t *c, moqr_binding_t bh,
                      moqr_fetch_t *out, moqr_fetch_plan_t *out_plan)
 {
     (void)now_us;
-    return core_fetch_admit(c, bh, req, out, out_plan, NULL);
+    return core_fetch_admit(c, bh, req, out, out_plan, NULL, false, NULL);
 }
 
 
@@ -611,11 +755,63 @@ moqr_core_internal_retrieve_open(moqr_core_t *c, moqr_binding_t bh,
         return MOQR_ERR_INVAL;
     }
     moqr_fetch_plan_t wire;
-    moqr_result_t rc = core_fetch_admit(c, bh, req, owner, &wire, plan);
+    moqr_result_t rc = core_fetch_admit(c, bh, req, owner, &wire, plan, false, NULL);
     if (rc == MOQR_OK) {
         plan->wire = wire;
     }
     return rc;
+}
+
+
+moqr_result_t
+moqr_core_internal_retrieve_open_asking(moqr_core_t *c, moqr_binding_t bh,
+                                        const moqr_fetch_req_t *req, uint64_t now_us,
+                                        moqr_fetch_t *owner,
+                                        moqr_core_retrieve_plan_t *plan)
+{
+    (void)now_us;
+    if (plan == NULL) {
+        return MOQR_ERR_INVAL;
+    }
+    moqr_fetch_plan_t wire;
+    moqr_result_t rc = core_fetch_admit(c, bh, req, owner, &wire, plan, true, NULL);
+    if (rc == MOQR_OK) {
+        plan->wire = wire;
+    }
+    return rc;
+}
+
+
+moqr_result_t
+moqr_core_internal_retrieve_open_origin(moqr_core_t *c, moqr_binding_t bh,
+                                        const moqr_fetch_req_t *req,
+                                        uint64_t end_group, uint64_t end_object,
+                                        bool end_of_track, uint64_t now_us,
+                                        moqr_fetch_t *owner,
+                                        moqr_core_retrieve_plan_t *plan)
+{
+    (void)now_us;
+    if (plan == NULL || req == NULL) {
+        return MOQR_ERR_INVAL;
+    }
+    const r_origin_end_t oe = { end_group, end_object, end_of_track };
+    moqr_fetch_plan_t wire;
+    moqr_result_t rc = core_fetch_admit(c, bh, req, owner, &wire, plan, true, &oe);
+    if (rc == MOQR_OK) {
+        plan->wire = wire;
+    }
+    return rc;
+}
+
+
+bool
+moqr_core_internal_retrieve_current(moqr_core_t *c, moqr_fetch_t owner)
+{
+    r_fetch_t *f = c != NULL ? fetch_resolve(c, owner, NULL) : NULL;
+    if (f == NULL || !f->retrieval_owner) return false;
+    const r_track_t *t = &c->tracks[f->track];
+    return (t->gen & 1u) != 0 && t->gen == f->track_gen_slot &&
+           retrieval_current(c, f, t);
 }
 
 
@@ -659,9 +855,7 @@ moqr_core_internal_retrieve_view(moqr_core_t *c, moqr_fetch_t owner,
     }
     const r_track_t *t = &c->tracks[f->track];
     if ((t->gen & 1u) == 0 || t->gen != f->track_gen_slot ||
-        (f->retrieval_src
-             ? track_src_find(c, t, f->retrieval_track_gen) == NULL
-             : t->track_gen != f->retrieval_track_gen)) {
+        !retrieval_current(c, f, t)) {
         return MOQR_ERR_STALE_HANDLE;
     }
     if (loc_cmp(start_group, start_object, end_group, end_object) > 0 ||

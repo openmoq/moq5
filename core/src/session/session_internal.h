@@ -804,6 +804,12 @@ typedef struct moq_fetch_entry {
     /* Fetcher role: the Track was found malformed; the cancellation is owed
      * (see moq_sub_entry_t.mt_failing). */
     bool     mt_failing;
+    /* Fetcher role, moq_session_set_fetch_receive_window: the response items
+     * (objects and End of Range markers) and object bytes this side may still
+     * surface. Outside it the response stream is held where it stands. */
+    bool     rx_window;
+    uint32_t rx_window_items;
+    uint64_t rx_window_bytes;
 } moq_fetch_entry_t;
 
 typedef enum moq_pub_state {
@@ -5233,6 +5239,7 @@ moq_result_t moq_session_validate_inbound_request_stream(
 
 /* -- Receive handlers (session_receive.c) -------------------------- */
 
+moq_result_t session_redrive_fetch_stream(moq_session_t *s, moq_fetch_t fetch);
 moq_result_t handle_data_bytes(moq_session_t *s,
                                 moq_stream_ref_t stream_ref,
                                 const uint8_t *data, size_t len,

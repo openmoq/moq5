@@ -68,7 +68,9 @@ retained log with Timed-Out markers at the fill's deadline, retrieves a
 fill's missing range from the owning shard, resolves FETCH ranges against
 its own Largest Object, and retrieves upstream the part of a standalone
 FETCH it does not hold, in either group order, with the FETCH routed to the
-shard that owns the track. It turns on update deferral and deferred
+shard that owns the track. For a track it no longer follows or never held,
+it asks the origin for that part first and takes the FETCH_OK End Location
+from the origin's answer. It turns on update deferral and deferred
 FETCH ranges on every session it attaches, so a host must not rely on those
 sessions answering on their own. A host that pumps on its own schedule wakes
 for `moqr_bind_next_deadline_us()`. Details and limits:

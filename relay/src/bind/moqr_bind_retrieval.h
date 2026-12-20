@@ -39,6 +39,12 @@ typedef struct moqr_retrieve_request {
     moqr_group_order_t group_order;
     uint8_t subscriber_priority;
     uint64_t deadline_us; /* original absolute deadline; never renewed */
+    /* A standalone FETCH: the connection cookie of the track's origin (its
+     * upstream, else the publisher of its namespace), 0 if none. A run with
+     * no upstream subscription or publication to retrieve it through is
+     * fetched from there, and a retrieval bound to a subscription that ends
+     * goes on while that connection does. */
+    uint64_t origin;
 } moqr_retrieve_request_t;
 
 typedef enum moqr_retrieve_kind {
@@ -97,6 +103,12 @@ typedef struct moqr_retrieve_cursor {
     moqr_retrieve_parent_t source_parent;
     uint32_t cached_slot; /* one-based bind-owned pending-byte slot */
     uint64_t cached_generation;
+    /* An upstream FETCH already under way for part of the range (the one a
+     * standalone FETCH sent to learn its End): taken as the collector of the
+     * first run it covers instead of a new one, and cancelled at close if
+     * never taken. One-based; zero means none. */
+    uint32_t adopt_slot;
+    uint64_t adopt_generation;
     moqr_retrieve_item_t item;
 } moqr_retrieve_cursor_t;
 
