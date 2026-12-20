@@ -538,9 +538,11 @@ sessions of different drafts. What is specific to draft-22 sessions:
   `fetch_forward_bytes` pool it has room for -- at most half of what other
   collectors and cached copies leave -- and renews it as its subscriber
   takes items. Past the window the publisher is held by flow control, so a
-  run of any length goes through the bounded pool instead of overflowing it;
-  an Object larger than the room a collector can get waits for it, at most
-  until the request's deadline. The wait budget bounds waiting for the
+  run of any length goes through the bounded pool instead of overflowing it.
+  The first item after each window call surfaces whatever its size, so an
+  Object larger than the collector's share but within the free pool reaches
+  the subscriber whole (a collector holds at most its share plus one Object);
+  one larger than the free pool overflows the collector and resets the FETCH. The wait budget bounds waiting for the
   origin, so it is paused while the relay itself holds an upstream FETCH --
   items its subscriber has not taken yet, or a closed receive window -- and
   the deadline moves on by that time: a subscriber that reads slowly gets
@@ -573,7 +575,9 @@ sessions of different drafts. What is specific to draft-22 sessions:
 Tests: `relay_session_binding_fetch`, `relay_session_binding_d22`,
 `relay_shard_fill`,
 `relay_standalone_fetch_*` (`relay_standalone_fetch_origin_*`: the origin
-asked for the End and the missing part, on every draft), `relay_standalone_fetch_shard_*`,
+asked for the End and the missing part, on every draft;
+`relay_standalone_fetch_{,d16_,d18_}large_retrieval`), `relay_standalone_fetch_shard_*`,
+`fetch_receive_window`,
 `relay_fill_deadline_*`
 (single lane, lanes, fill subscriber first, dual listener), `relay_mixed_draft`,
 `relay_multiversion`, `scenario_relay_bootstrap_d22`.

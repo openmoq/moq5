@@ -259,7 +259,7 @@ if(TARGET moq::sim)
             coalesce-oom coalesce-control legacy descending-groups
             evicted-range abort-blocked d18-origin d16-origin d18-descending-wire
             d18-descending-wire-d18-origin source-lost expired-zero
-            expired-budget)
+            expired-budget large-retrieval)
         string(REPLACE "-" "_" _row "${row}")
         add_test(NAME relay_standalone_fetch_${_row}
             COMMAND test_relay_standalone_fetch ${row})
@@ -281,7 +281,7 @@ if(TARGET moq::sim)
     foreach(draft IN ITEMS d16 d18)
         set(_rows publish-gap pull-gap cached-only absent-source source-error
             source-reset total-deadline cancel-reuse capacity-recovery
-            cancel-cached abort-blocked)
+            cancel-cached abort-blocked large-retrieval)
         if(draft STREQUAL "d16")
             list(APPEND _rows descending)
         endif()
@@ -300,7 +300,7 @@ if(TARGET moq::sim)
     foreach(draft IN ITEMS d16 d18 d22)
         foreach(row IN ITEMS beyond-cache unsubscribed joined-late left-during
                 beyond-descending origin-has-none origin-refuses cancel-held
-                long-run)
+                long-run large-object)
             string(REPLACE "-" "_" _row "${row}")
             if(draft STREQUAL "d22")
                 set(_arg "${row}")
@@ -315,7 +315,8 @@ if(TARGET moq::sim)
     endforeach()
     # The same with a draft-18 origin and subscriber.
     foreach(row IN ITEMS beyond-cache unsubscribed joined-late left-during
-            beyond-descending origin-has-none origin-refuses cancel-held long-run)
+            beyond-descending origin-has-none origin-refuses cancel-held long-run
+            large-object)
         string(REPLACE "-" "_" _row "${row}")
         add_test(NAME relay_standalone_fetch_origin_d18x_${_row}
             COMMAND test_relay_standalone_fetch d18x:${row})

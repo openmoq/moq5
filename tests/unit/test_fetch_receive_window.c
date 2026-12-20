@@ -2,7 +2,9 @@
  * moq_session_set_fetch_receive_window: a fetcher surfaces its response only
  * within the window it set, in items and in object bytes; the rest of the
  * stream is held, not lost, and surfaces in order as soon as a call widens
- * the window. On every profile; a publisher-role handle is refused.
+ * the window. The first object after a call surfaces whatever its size, so a
+ * response always progresses. On every profile; a publisher-role handle is
+ * refused.
  */
 #include <moq/moq.h>
 #include <moq/sim.h>
@@ -88,11 +90,13 @@ static int run(moq_version_t version)
     collect_objects(c, ids, &n);
     MOQ_TEST_CHECK(n == 3);
 
-    /* Items to spare, but bytes for none of the 7-byte objects: held. */
+    /* Items to spare, but bytes for none of the 7-byte objects: the first
+     * object after the call surfaces all the same, so the response
+     * progresses; the window then has no bytes left and holds the next. */
     MOQ_TEST_CHECK(moq_session_set_fetch_receive_window(c, cf, 8, 6, 0) == MOQ_OK);
     moq_simpair_run_until_quiescent(sp, 16, NULL);
     collect_objects(c, ids, &n);
-    MOQ_TEST_CHECK(n == 3);
+    MOQ_TEST_CHECK(n == 4);
 
     /* Room for the rest: everything surfaces, in order, exactly once. */
     MOQ_TEST_CHECK(moq_session_set_fetch_receive_window(c, cf, 8, 100, 0) == MOQ_OK);

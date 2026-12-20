@@ -806,8 +806,11 @@ typedef struct moq_fetch_entry {
     bool     mt_failing;
     /* Fetcher role, moq_session_set_fetch_receive_window: the response items
      * (objects and End of Range markers) and object bytes this side may still
-     * surface. Outside it the response stream is held where it stands. */
+     * surface. Outside it the response stream is held where it stands.
+     * rx_window_fresh: nothing has surfaced since the window was set, so the
+     * next item surfaces whatever its size. */
     bool     rx_window;
+    bool     rx_window_fresh;
     uint32_t rx_window_items;
     uint64_t rx_window_bytes;
 } moq_fetch_entry_t;

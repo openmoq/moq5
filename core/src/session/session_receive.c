@@ -2054,15 +2054,16 @@ static bool rx_payload_shareable(const moq_session_t *s, const moq_rcbuf_t *src,
 
 /* A FETCH response item this side's receive window does not admit yet
  * (moq_session_set_fetch_receive_window): an item past the window's count, or
- * an object over its bytes. The stream is then held where it stands, as on a
- * full event queue. */
+ * an object over its bytes unless it is the window's first item. The stream
+ * is then held where it stands, as on a full event queue. */
 static bool rx_fetch_window_holds(moq_session_t *s, const moq_rx_stream_t *rx,
                                   uint64_t bytes)
 {
     int f = fetch_resolve_handle(s, rx->fetch);
     if (f < 0 || !s->fetches[f].rx_window) return false;
-    return s->fetches[f].rx_window_items == 0 ||
-           bytes > s->fetches[f].rx_window_bytes;
+    const moq_fetch_entry_t *e = &s->fetches[f];
+    return e->rx_window_items == 0 ||
+           (bytes > e->rx_window_bytes && !e->rx_window_fresh);
 }
 
 static void rx_fetch_window_take(moq_session_t *s, const moq_rx_stream_t *rx,
@@ -2070,8 +2071,10 @@ static void rx_fetch_window_take(moq_session_t *s, const moq_rx_stream_t *rx,
 {
     int f = fetch_resolve_handle(s, rx->fetch);
     if (f < 0 || !s->fetches[f].rx_window) return;
-    s->fetches[f].rx_window_items--;
-    s->fetches[f].rx_window_bytes -= bytes;
+    moq_fetch_entry_t *e = &s->fetches[f];
+    e->rx_window_fresh = false;
+    e->rx_window_items--;
+    e->rx_window_bytes = bytes < e->rx_window_bytes ? e->rx_window_bytes - bytes : 0;
 }
 
 /* -- Data bytes handler -------------------------------------------- */

@@ -236,7 +236,9 @@ retrieve_copy_object(moqr_bind_t *b, b_fwd_t *t, b_fwd_item_t *it,
     uint64_t bytes;
     moqr_result_t rc = retrieve_object_bytes(o->payload, o->properties, &bytes);
     if (rc != MOQR_OK) return rc;
-    /* The window it arrived in reserved its room. */
+    /* The window it arrived in reserved its room, up to the reserve: the
+     * first object of a window may be larger, and the rest comes from the
+     * free pool, or the collector overflows. */
     uint64_t own = bytes < t->grant_reserve ? bytes : t->grant_reserve;
     t->grant_reserve -= own;
     b->fwd_bytes_granted -= own;
@@ -318,7 +320,9 @@ retrieve_fwd_window(moqr_bind_t *b, b_fwd_t *t, b_conn_t *ucn, uint64_t now_us)
     if (BF_FWD_MAX_GAPS - t->n_gaps < items) items = BF_FWD_MAX_GAPS - t->n_gaps;
     /* Room in the pool: this collector holds and reserves at most half of
      * what the others leave, so other collectors and cached copies always
-     * find some. */
+     * find some. A larger Object still surfaces as the first of a window
+     * (moq_session_set_fetch_receive_window) and is charged from the free
+     * pool when it arrives. */
     uint64_t others = (b->fwd_bytes_used - t->charged) +
                       (b->fwd_bytes_granted - t->grant_reserve);
     uint64_t share = (b->fwd_bytes_cap - others) / 2u;

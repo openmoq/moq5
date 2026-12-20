@@ -32,6 +32,11 @@ typedef struct rfs_bind {
     bool tally, tally_bad;
     unsigned tally_objects, tally_complete, tally_terminal;
     uint64_t tally_next;
+    /* large: the subscriber's FETCH object of large_len bytes is checked and
+     * counted here (too large to record), with the objects before it. */
+    uint32_t large_len;
+    unsigned large_seen, large_after;
+    bool large_bad;
 } rfs_bind_t;
 
 static void
@@ -59,6 +64,17 @@ rfs_drain(rfs_bind_t *t, conn_t *cn)
             } else {
                 t->tally_terminal++;
             }
+            moq_event_cleanup(&ev);
+            continue;
+        }
+        if (t->large_len != 0 && cn == t->consumer && ev.kind == MOQ_EVENT_FETCH_OBJECT &&
+            ev.u.fetch_object.payload != NULL &&
+            moq_rcbuf_len(ev.u.fetch_object.payload) == t->large_len) {
+            const uint8_t *d = moq_rcbuf_data(ev.u.fetch_object.payload);
+            t->large_bad |= d == NULL || d[0] != 0 || d[t->large_len - 1] != 0xff;
+            t->large_after = rfs_count(&t->downstream, ev.u.fetch_object.fetch,
+                                       MOQ_EVENT_FETCH_OBJECT);
+            t->large_seen++;
             moq_event_cleanup(&ev);
             continue;
         }
@@ -1432,6 +1448,97 @@ cleanup:
     return rfs_finish(&t, row, missing);
 }
 
+/* One Object larger than a collector's share of the pool but within the
+ * pool: 700 kB against the default 1 MiB. Retrieved from the track's source
+ * for the one Object a cached run lacks (`origin` false), or from the origin
+ * for a track the relay never held, after a small one (`origin` true), it
+ * reaches the subscriber whole and in place, and the FETCH completes: no gap
+ * at the deadline, no overflow. */
+#define RFS_LARGE_BYTES 700000u
+static int
+rfs_large(const char *row, bool origin)
+{
+    const char *missing = NULL;
+    rfs_bind_t t = {0};
+    moq_fetch_t fetch = {0};
+    rfs_no_prime = origin;
+    bool created = rfs_create(&t, origin, false, 0);
+    rfs_no_prime = false;
+    RFS_FIX(created);
+    t.large_len = RFS_LARGE_BYTES;
+    if (origin) {
+        RFS_FIX(rfs_issue(&t, 0, 0, 5, 0, 100, false, &fetch));
+    } else {
+        RFS_FIX(rfs_live(&t, 0, 0) && rfs_live_end(&t, 0, 2, false));
+        RFS_FIX(rfs_issue(&t, 0, 0, 0, 3, 100, false, &fetch));
+    }
+    rfs_pump(&t, 16);
+    RFS_FIX(t.origin_obs.nr == 1 && rfs_accept(&t, 0));
+    rfs_pump(&t, 4);
+    const moq_fetch_t up = t.origin_obs.requests[0].fetch;
+    if (origin) {
+        uint8_t small[] = { 0x52, 0, 0, 0xa1, 0, 0xfe };
+        moq_rcbuf_t *small_payload = NULL;
+        RFS_FIX(moq_rcbuf_create(&t.alloc.vt, small, sizeof(small), &small_payload) == MOQ_OK);
+        moq_fetch_object_cfg_t sc;
+        moq_fetch_object_cfg_init(&sc);
+        sc.group_id = 0; sc.object_id = 0;
+        sc.publisher_priority = 73; sc.payload = small_payload;
+        moq_result_t small_rc = moq_session_write_fetch_object(t.origin->peer, up, &sc, t.rig.now);
+        moq_rcbuf_decref(small_payload);
+        RFS_FIX(small_rc == MOQ_OK);
+    }
+    static uint8_t body[RFS_LARGE_BYTES];
+    memset(body, 0x5a, sizeof(body));
+    body[0] = 0;
+    body[sizeof(body) - 1] = 0xff;
+    moq_rcbuf_t *payload = NULL;
+    RFS_FIX(moq_rcbuf_create(&t.alloc.vt, body, sizeof(body), &payload) == MOQ_OK);
+    moq_fetch_object_cfg_t cfg;
+    moq_fetch_object_cfg_init(&cfg);
+    cfg.group_id = origin ? 1 : 0; cfg.object_id = origin ? 0 : 1;
+    cfg.publisher_priority = 73; cfg.payload = payload;
+    moq_result_t rc = MOQ_ERR_WOULD_BLOCK;
+    bool ended = false;
+    /* 400 ms against the 100 ms wait. */
+    for (int round = 0; round < 400; round++) {
+        if (rc == MOQ_ERR_WOULD_BLOCK)
+            rc = moq_session_write_fetch_object(t.origin->peer, up, &cfg, t.rig.now);
+        if (rc == MOQ_OK && !ended)
+            ended = moq_session_end_fetch(t.origin->peer, up, t.rig.now) == MOQ_OK;
+        rfs_pump(&t, 1);
+    }
+    moq_rcbuf_decref(payload);
+    RFS_FIX(rc == MOQ_OK && ended);
+    moqr_bind_fwd_debug_t st;
+    moqr_bind_debug_fwd_stats(t.rig.bind, &st);
+    printf("OBS: %s large_seen=%u large_after=%u large_bad=%d overflow=%llu cap=%llu\n",
+           row, t.large_seen, t.large_after, (int)t.large_bad,
+           (unsigned long long)st.overflow, (unsigned long long)st.bytes_cap);
+    rfs_dump_downstream(row, &t, fetch);
+    RFS_NEED(t.large_seen == 1 && !t.large_bad, "the-large-object-whole");
+    RFS_NEED(rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_GAP) == 0, "no-gap");
+    if (!origin) {
+        const rfs_event_t *a = rfs_nth(&t.downstream, fetch, MOQ_EVENT_FETCH_OBJECT, 0);
+        const rfs_event_t *b = rfs_nth(&t.downstream, fetch, MOQ_EVENT_FETCH_OBJECT, 1);
+        RFS_NEED(t.large_after == 1 && a != NULL && b != NULL && a->group == 0 &&
+                 a->object == 0 && b->group == 0 && b->object == 2 &&
+                 rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_OBJECT) == 2,
+                 "cached-objects-around-it");
+    } else {
+        const rfs_event_t *a = rfs_nth(&t.downstream, fetch, MOQ_EVENT_FETCH_OBJECT, 0);
+        RFS_NEED(t.large_after == 1 && a != NULL && a->group == 0 && a->object == 0 &&
+                 rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_OBJECT) == 1,
+                 "the-small-object-first");
+    }
+    RFS_NEED(rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_COMPLETE) == 1 &&
+             rfs_count(&t.downstream, fetch, MOQ_EVENT_FETCH_RESET) == 0 &&
+             st.overflow == 0 && rfs_alive(&t), "fin");
+cleanup:
+    rfs_consumer_version = MOQ_VERSION_DRAFT_22;
+    return rfs_finish(&t, row, missing);
+}
+
 static const struct { const char *name; rfs_origin_row_t kind; } rfs_origin_rows[] = {
     { "beyond-cache", RFS_BEYOND_CACHE }, { "unsubscribed", RFS_UNSUBSCRIBED },
     { "joined-late", RFS_JOINED_LATE }, { "left-during", RFS_LEFT_DURING },
@@ -1443,6 +1550,7 @@ static int
 rfs_origin_row(const char *arg, const char *row)
 {
     if (strcmp(row, "long-run") == 0) return rfs_long_run(arg);
+    if (strcmp(row, "large-object") == 0) return rfs_large(arg, true);
     for (size_t i = 0; i < sizeof(rfs_origin_rows) / sizeof(rfs_origin_rows[0]); i++)
         if (strcmp(row, rfs_origin_rows[i].name) == 0) return rfs_origin(arg, rfs_origin_rows[i].kind);
     return -1;
@@ -1468,6 +1576,7 @@ main(int argc, char **argv)
         row += 4;
         if (strcmp(row, "cancel-cached") == 0) return rfs_cached_cancel();
         if (strcmp(row, "abort-blocked") == 0) return rfs_abort_blocked();
+        if (strcmp(row, "large-retrieval") == 0) return rfs_large(argv[1], false);
         int orc = rfs_origin_row(argv[1], row);
         if (orc >= 0) return orc;
         return rfs_case(row);
@@ -1486,6 +1595,7 @@ main(int argc, char **argv)
     if (strcmp(argv[1], "expired-budget") == 0) return rfs_expired(true);
     if (strcmp(argv[1], "coalesce-oom") == 0) return rfs_coalesce(true);
     if (strcmp(argv[1], "coalesce-control") == 0) return rfs_coalesce(false);
+    if (strcmp(argv[1], "large-retrieval") == 0) return rfs_large(argv[1], false);
     int orc = rfs_origin_row(argv[1], argv[1]);
     if (orc >= 0) return orc;
     if (strcmp(argv[1], "legacy") == 0) {

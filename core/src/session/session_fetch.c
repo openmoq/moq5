@@ -3536,8 +3536,10 @@ moq_result_t moq_session_set_fetch_receive_window(moq_session_t *s,
     moq_fetch_entry_t *e = &s->fetches[slot];
     if (e->role != MOQ_FETCH_ROLE_FETCHER) return MOQ_ERR_WRONG_STATE;
     bool wider = !e->rx_window || items > e->rx_window_items ||
-                 bytes > e->rx_window_bytes;
+                 bytes > e->rx_window_bytes ||
+                 (items > 0 && !e->rx_window_fresh);
     e->rx_window = true;
+    e->rx_window_fresh = true;
     e->rx_window_items = items;
     e->rx_window_bytes = bytes;
     if (!wider) return MOQ_OK;
