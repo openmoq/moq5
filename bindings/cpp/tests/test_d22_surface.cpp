@@ -199,8 +199,10 @@ static void test_capabilities_and_versions(int &failures)
     // The list is the library's, newest first, and agrees with the
     // per-version query.
     auto vs = moq::session::versions_supported();
-    std::vector<moq_version_t> c(moq_versions_supported(nullptr, 0));
-    moq_versions_supported(c.data(), c.size());
+    std::size_t n = 0;
+    MOQ_CHECK(moq_versions_supported(nullptr, 0, &n) == MOQ_ERR_BUFFER);
+    std::vector<moq_version_t> c(n);
+    MOQ_CHECK(moq_versions_supported(c.data(), c.size(), &n) == MOQ_OK);
     MOQ_CHECK(!vs.empty());
     MOQ_CHECK(vs == c);
     for (auto v : vs) MOQ_CHECK(moq::session::version_supported(v));

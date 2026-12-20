@@ -1040,7 +1040,8 @@ int main(void)
         /* Newest first: the registry's order places it ahead of every other
          * offered version. */
         moq_version_t vs[8];
-        size_t n = moq_versions_supported(vs, 8);
+        size_t n = 0;
+        MOQ_TEST_CHECK(moq_versions_supported(vs, 8, &n) == MOQ_OK);
         MOQ_TEST_CHECK(n >= 1 && vs[0] == MOQ_VERSION_DRAFT_22);
         /* SETUP on this wire depends on how the session is carried, so the
          * profile requires a transport binding before it starts. */

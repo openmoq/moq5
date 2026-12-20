@@ -414,8 +414,10 @@ static void legacy_targets(void)
         /* An explicit offer of a version that must be told its target is
          * refused rather than offered without one. */
         moq_version_t all[MOQ_ENDPOINT_MAX_VERSIONS];
-        size_t n = moq_versions_supported(all, MOQ_ENDPOINT_MAX_VERSIONS);
-        if (n > MOQ_ENDPOINT_MAX_VERSIONS) n = MOQ_ENDPOINT_MAX_VERSIONS;
+        size_t n = 0;
+        moq_result_t lrc = moq_versions_supported(all, MOQ_ENDPOINT_MAX_VERSIONS, &n);
+        CHECK("legacy.no.target.list", lrc == MOQ_OK);
+        if (lrc != MOQ_OK) n = 0;
         for (size_t i = 0; i < n; ++i) {
             if (moq_version_binding_requirements(all[i]) == 0) continue;
             c.versions.struct_size = sizeof(c.versions);
@@ -439,8 +441,10 @@ static void preference(void)
 {
     const bool d22 = TEST_DEFAULT_BACKEND_HOSTS_D22 != 0;
     moq_version_t all[MOQ_ENDPOINT_MAX_VERSIONS];
-    size_t n = moq_versions_supported(all, MOQ_ENDPOINT_MAX_VERSIONS);
-    if (n > MOQ_ENDPOINT_MAX_VERSIONS) n = MOQ_ENDPOINT_MAX_VERSIONS;
+    size_t n = 0;
+    moq_result_t lrc = moq_versions_supported(all, MOQ_ENDPOINT_MAX_VERSIONS, &n);
+    CHECK("registry.list", lrc == MOQ_OK);
+    if (lrc != MOQ_OK) n = 0;
     /* The drafts the default backend carries, in the registry's order. */
     moq_version_t carried[MOQ_ENDPOINT_MAX_VERSIONS];
     size_t nc = 0;

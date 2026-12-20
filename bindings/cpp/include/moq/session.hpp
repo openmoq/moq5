@@ -1807,8 +1807,12 @@ public:
     }
     static std::vector<moq_version_t> versions_supported()
     {
-        std::vector<moq_version_t> out(moq_versions_supported(nullptr, 0));
-        out.resize(moq_versions_supported(out.data(), out.size()));
+        // The list is fixed for the build: a probe for its length, then the
+        // fill, which therefore fits.
+        std::size_t n = 0;
+        (void)moq_versions_supported(nullptr, 0, &n);
+        std::vector<moq_version_t> out(n);
+        if (moq_versions_supported(out.data(), out.size(), &n) != MOQ_OK) return {};
         return out;
     }
 

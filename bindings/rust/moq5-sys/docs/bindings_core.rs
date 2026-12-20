@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: unknown (not a git checkout)
+// libmoq commit: 0bd82a25b884 (native headers modified in the worktree)
 // SDK: libmoq5-service.pc Requires: libmoq5; libmoq5-locmaf.pc Requires: libmoq5-core; libmoq5-sim.pc Requires: libmoq5-core
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -934,11 +934,16 @@ pub type moq_version = ::std::os::raw::c_uint;
 #[doc = " -- Protocol version ----------------------------------------------"]
 pub use self::moq_version as moq_version_t;
 unsafe extern "C" {
-    #[doc = " Versions this build can offer to a peer: those whose wire profile is\n complete. moq_versions_supported() writes them newest first and returns\n the full count even when cap is smaller, so a caller can size its buffer;\n out may be NULL when cap is 0. The order is a listing, not a preference:\n the component building an offer chooses which version goes first."]
+    #[doc = " Versions this build can offer to a peer: those whose wire profile is\n complete. The order is a listing, not a preference: the component building\n an offer chooses which version goes first.\n\n moq_versions_supported() lists them newest first. *out_count is always\n written when out_count is not NULL.\n   - MOQ_OK: all of them fit in cap; *out_count entries written to out.\n   - MOQ_ERR_BUFFER: cap is smaller than the list; *out_count is the number\n     needed and out is left as it was. out == NULL with cap == 0 is the\n     probe.\n   - MOQ_ERR_INVAL: out_count is NULL, or out is NULL with cap > 0;\n     *out_count is 0 and out is left as it was."]
     pub fn moq_version_supported(version: moq_version_t) -> bool;
 }
 unsafe extern "C" {
-    pub fn moq_versions_supported(out: *mut moq_version_t, cap: usize) -> usize;
+    #[must_use]
+    pub fn moq_versions_supported(
+        out: *mut moq_version_t,
+        cap: usize,
+        out_count: *mut usize,
+    ) -> moq_result_t;
 }
 unsafe extern "C" {
     #[must_use]

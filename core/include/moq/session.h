@@ -89,14 +89,22 @@ typedef enum moq_version {
 
 /*
  * Versions this build can offer to a peer: those whose wire profile is
- * complete. moq_versions_supported() writes them newest first and returns
- * the full count even when cap is smaller, so a caller can size its buffer;
- * out may be NULL when cap is 0. The order is a listing, not a preference:
- * the component building an offer chooses which version goes first.
+ * complete. The order is a listing, not a preference: the component building
+ * an offer chooses which version goes first.
+ *
+ * moq_versions_supported() lists them newest first. *out_count is always
+ * written when out_count is not NULL.
+ *   - MOQ_OK: all of them fit in cap; *out_count entries written to out.
+ *   - MOQ_ERR_BUFFER: cap is smaller than the list; *out_count is the number
+ *     needed and out is left as it was. out == NULL with cap == 0 is the
+ *     probe.
+ *   - MOQ_ERR_INVAL: out_count is NULL, or out is NULL with cap > 0;
+ *     *out_count is 0 and out is left as it was.
  */
-MOQ_API bool   moq_version_supported(moq_version_t version);
+MOQ_API bool         moq_version_supported(moq_version_t version);
 
-MOQ_API size_t moq_versions_supported(moq_version_t *out, size_t cap);
+MOQ_API moq_result_t moq_versions_supported(moq_version_t *out, size_t cap,
+                                            size_t *out_count);
 
 /* Whether a Track Property set encoded for `version` is one this side may
  * publish: the checks the publisher facade applies when a track is added

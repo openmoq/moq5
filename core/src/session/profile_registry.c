@@ -156,15 +156,20 @@ moq_result_t moq_track_properties_validate(moq_version_t version,
         dynamic_groups, MOQ_GROUP_ORDER_DEFAULT);
 }
 
-size_t moq_versions_supported(moq_version_t *out, size_t cap)
+moq_result_t moq_versions_supported(moq_version_t *out, size_t cap,
+                                    size_t *out_count)
 {
+    if (!out_count) return MOQ_ERR_INVAL;
+    *out_count = 0;
+    if (!out && cap > 0) return MOQ_ERR_INVAL;
     moq_version_t all[sizeof(registry_versions) / sizeof(registry_versions[0])];
     size_t total = moq_profile_versions(all, sizeof(all) / sizeof(all[0]));
     size_t n = 0;
     for (size_t i = 0; i < total; i++) {
-        if (!moq_version_supported(all[i])) continue;
-        if (out && n < cap) out[n] = all[i];
-        n++;
+        if (moq_version_supported(all[i])) all[n++] = all[i];
     }
-    return n;
+    *out_count = n;
+    if (cap < n) return MOQ_ERR_BUFFER;
+    for (size_t i = 0; i < n; i++) out[i] = all[i];
+    return MOQ_OK;
 }

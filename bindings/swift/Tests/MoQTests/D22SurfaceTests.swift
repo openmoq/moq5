@@ -156,7 +156,8 @@ struct D22SurfaceTests {
         #expect(!vs.isEmpty)
         for v in vs { #expect(Session.isWireVersionSupported(v)) }
         #expect(vs.map(\.draftNumber) == vs.map(\.draftNumber).sorted(by: >))
-        let n = moq_versions_supported(nil, 0)
+        var n = 0
+        #expect(moq_versions_supported(nil, 0, &n) == MOQ_ERR_BUFFER)
         #expect(vs.count == n)
         #expect(Session.bindingRequirements(forWireVersion: .draft16) == 0)
         #expect(Session.bindingRequirements(forWireVersion: .draft22) ==

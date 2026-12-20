@@ -128,14 +128,21 @@ extension Session {
         moq_version_supported(version.cValue)
     }
 
+    /// The library's version list, newest first. It is fixed for the build,
+    /// so a probe for its length and one fill read all of it.
+    private static func versionList() -> [moq_version_t] {
+        var count = 0
+        _ = moq_versions_supported(nil, 0, &count)
+        var raw = [moq_version_t](repeating: moq_version_t(rawValue: 0), count: count)
+        let rc = raw.withUnsafeMutableBufferPointer {
+            moq_versions_supported($0.baseAddress, $0.count, &count)
+        }
+        return rc == MOQ_OK ? raw : []
+    }
+
     /// Registered legacy versions. This is discovery, not a default offer.
     public static var supportedVersions: [MoQTransportVersion] {
-        let n = moq_versions_supported(nil, 0)
-        var raw = [moq_version_t](repeating: moq_version_t(rawValue: 0), count: n)
-        let m = raw.withUnsafeMutableBufferPointer {
-            moq_versions_supported($0.baseAddress, n)
-        }
-        return raw.prefix(min(n, m)).compactMap { MoQTransportVersion($0) }
+        versionList().compactMap { MoQTransportVersion($0) }
     }
 
     public static func isWireVersionSupported(_ version: WireVersion) -> Bool {
@@ -145,10 +152,7 @@ extension Session {
     /// Registered native profiles, including unknown future tokens. This does
     /// not certify transport qualification or change the default offer.
     public static var supportedWireVersions: [WireVersion] {
-        let n = moq_versions_supported(nil, 0)
-        var raw = [moq_version_t](repeating: moq_version_t(rawValue: 0), count: n)
-        let m = moq_versions_supported(&raw, n)
-        return raw.prefix(min(n, m)).map { WireVersion(rawValue: $0.rawValue) }
+        versionList().map { WireVersion(rawValue: $0.rawValue) }
     }
 
     public static func bindingRequirements(forWireVersion version: WireVersion) -> UInt32 {

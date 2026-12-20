@@ -38,23 +38,41 @@ int main(void)
     MOQ_TEST_CHECK(moq_version_supported(MOQ_VERSION_DRAFT_22));
 
     /* == Public supported-version queries ============================= *
-     * Newest first, only wire-ready profiles, full count even when the
-     * buffer is short, NULL buffer tolerated for sizing. */
+     * Newest first and only wire-ready profiles. A short array gets the
+     * count and is left as it was; NULL with no capacity is the probe. */
     MOQ_TEST_CHECK(moq_version_supported(MOQ_VERSION_DRAFT_16));
     MOQ_TEST_CHECK(moq_version_supported(MOQ_VERSION_DRAFT_18));
     MOQ_TEST_CHECK(!moq_version_supported((moq_version_t)17));
     MOQ_TEST_CHECK(!moq_version_supported((moq_version_t)99));
     {
         moq_version_t vs[8];
-        size_t n = moq_versions_supported(vs, 8);
+        size_t n = 99;
+        MOQ_TEST_CHECK_EQ_INT(moq_versions_supported(vs, 8, &n), MOQ_OK);
         MOQ_TEST_CHECK_EQ_SIZE(n, 3);
         MOQ_TEST_CHECK_EQ_INT((int)vs[0], (int)MOQ_VERSION_DRAFT_22);
         MOQ_TEST_CHECK_EQ_INT((int)vs[1], (int)MOQ_VERSION_DRAFT_18);
         MOQ_TEST_CHECK_EQ_INT((int)vs[2], (int)MOQ_VERSION_DRAFT_16);
-        MOQ_TEST_CHECK_EQ_SIZE(moq_versions_supported(NULL, 0), 3);
-        moq_version_t one[1];
-        MOQ_TEST_CHECK_EQ_SIZE(moq_versions_supported(one, 1), 3);
-        MOQ_TEST_CHECK_EQ_INT((int)one[0], (int)MOQ_VERSION_DRAFT_22);
+        moq_version_t exact[3];
+        size_t got = 99;
+        MOQ_TEST_CHECK_EQ_INT(moq_versions_supported(exact, 3, &got), MOQ_OK);
+        MOQ_TEST_CHECK_EQ_SIZE(got, 3);
+        MOQ_TEST_CHECK_EQ_INT((int)exact[0], (int)MOQ_VERSION_DRAFT_22);
+        got = 99;
+        MOQ_TEST_CHECK_EQ_INT(moq_versions_supported(NULL, 0, &got), MOQ_ERR_BUFFER);
+        MOQ_TEST_CHECK_EQ_SIZE(got, 3);
+        moq_version_t one[2] = { (moq_version_t)99, (moq_version_t)99 };
+        got = 99;
+        MOQ_TEST_CHECK_EQ_INT(moq_versions_supported(one, 2, &got), MOQ_ERR_BUFFER);
+        MOQ_TEST_CHECK_EQ_SIZE(got, 3);
+        MOQ_TEST_CHECK_EQ_INT((int)one[0], 99);
+        MOQ_TEST_CHECK_EQ_INT((int)one[1], 99);
+        /* Caller errors: a count of 0, and the array left as it was. */
+        MOQ_TEST_CHECK_EQ_INT(moq_versions_supported(one, 2, NULL), MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)one[0], 99);
+        MOQ_TEST_CHECK_EQ_INT(moq_versions_supported(NULL, 0, NULL), MOQ_ERR_INVAL);
+        got = 99;
+        MOQ_TEST_CHECK_EQ_INT(moq_versions_supported(NULL, 2, &got), MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_SIZE(got, 0);
         /* The registry and the supported set agree on every version. */
         for (size_t i = 0; i < n; i++)
             MOQ_TEST_CHECK(moq_profile_lookup(vs[i]) != NULL &&
