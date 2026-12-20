@@ -167,7 +167,7 @@ endforeach()
 # qualification (such a session's budget query is refused at attach).
 probe_context(C context)
 foreach(kind msquic-old msquic-new msquic-missing msquic-keepalive-old
-             msquic-keepalive-missing)
+             msquic-keepalive-missing msquic-offer-old)
     run("${kind}-configure" pass "${CMAKE_COMMAND}" -G "${GENERATOR}"
         -S "${MOQ_SOURCE}/tests/cmake/wtquic_api_fixture" -B "${WORK}/${kind}"
         "-DAPI_KIND=${kind}" "-DPROBE_CONFIG=${CONFIG}"
@@ -180,7 +180,8 @@ foreach(lang C CXX)
     # row: msquic header kind, msquic library kind, core library kind, expected
     foreach(row "new;new;new;pass" "old;new;new;fail" "new;old;new;pass"
                 "new;missing;new;fail" "new;new;flush;fail"
-                "keepalive-old;new;new;fail" "new;keepalive-missing;new;fail")
+                "keepalive-old;new;new;fail" "new;keepalive-missing;new;fail"
+                "offer-old;new;new;fail")
         list(GET row 0 header)
         list(GET row 1 library)
         list(GET row 2 core)
@@ -197,10 +198,12 @@ foreach(lang C CXX)
             "-DFIXTURE_MSQUIC_LIBRARY=${lib_msquic-${library}}" ${context})
     endforeach()
     # The keepalive refusals name what is missing: the header's field, then
-    # the library's sized initializer, not some unrelated dependency.
+    # the library's sized initializer, not some unrelated dependency. So does
+    # the refusal of a serve config without accept_without_offer.
     keepalive_cause("${lang}-msquic-keepalive-old-new-new" "keep_alive_interval_ms")
     keepalive_cause("${lang}-msquic-new-keepalive-missing-new"
                     "wtq_msquic_env_cfg_init_ex")
+    keepalive_cause("${lang}-msquic-offer-old-new-new" "accept_without_offer")
     # Repeat in the successful build dir, changing only one library input: a
     # cached success must not survive replacement of either library.
     set(good "${WORK}/${lang}-msquic-new-new-new")

@@ -7,9 +7,11 @@ registries.
 
 The installed command is `moq5-relay`.
 
-By default both the native and WebTransport listeners offer every supported
-draft, newest first: `[22, 18, 16]`. An explicit `listener.versions` or
-`webtransport.versions` list chooses the offered set and preference order.
+By default both the native and WebTransport listeners support every draft
+this build speaks: `[22, 18, 16]`. An explicit `listener.versions` list sets
+the native listener's ALPN set and preference order; `webtransport.versions`
+sets the WebTransport listener's supported drafts (the client's offer order
+decides, and a client with no offer gets draft-16 when `16` is listed).
 On draft-22 connections the relay answers subscriber updates itself. Fills
 serve retained Objects and retrieve missing ranges upstream with FETCH,
 including ranges from before the relay subscribed, in the fill's Group Order.
@@ -95,7 +97,7 @@ on one lane (`listener.lanes` above 1 is refused: several picoquic contexts on
 one port are routed by address, not connection ID); `listener.picoquic` sets
 its congestion controller and socket buffer size.
 
-The WTQuic recipe pins `1fdcf48230adffa70a0c5d2ba19ba8f933bf2f67`, which includes
+The WTQuic recipe pins `73405d61261160110111c0eedcc09f383afa4f7d`, which includes
 typed callback registration, the accounted receive/bounded stream admission
 APIs, independent stream budgets, and the reliable local-flush and
 send-commitment APIs. It applies no

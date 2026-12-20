@@ -1907,6 +1907,11 @@ static moq_result_t mm_server_start(moq_wtquic_msquic_managed_t *m)
     serve.subprotocols = (const char *const *)m->protos;
     serve.subprotocol_count = m->proto_count;
     serve.require_subprotocol = true;
+    /* A client that offers nothing can learn no selection, so it can only
+     * mean draft-16, the version a 2xx without WT-Protocol carries. Serve it
+     * when the list names moqt-16; otherwise wtquic refuses the CONNECT. An
+     * offer with no overlap is refused either way. */
+    serve.accept_without_offer = mm_offered(m, "moqt-16", 7);
     /* Origin authorization for this path. The facade registers exactly one
      * path, so the per-path budget is the whole connection's. */
     serve.origin_policy = m->origin_policy;

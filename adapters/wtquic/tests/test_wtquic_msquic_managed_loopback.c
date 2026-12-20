@@ -339,6 +339,7 @@ struct raw_cli {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     int established;
+    int refused_status; /* the non-2xx a refused CONNECT got; 0 = none */
 };
 static void raw_established(wtq_session_t *s, wtq_str_t sub, void *user)
 {
@@ -350,6 +351,16 @@ static void raw_established(wtq_session_t *s, wtq_str_t sub, void *user)
     pthread_cond_broadcast(&r->cv);
     pthread_mutex_unlock(&r->mu);
 }
+static void raw_refused(wtq_session_t *s, uint16_t status, void *user)
+{
+    (void)s;
+    struct raw_cli *r = user;
+    pthread_mutex_lock(&r->mu);
+    r->refused_status = status;
+    pthread_cond_broadcast(&r->cv);
+    pthread_mutex_unlock(&r->mu);
+}
+/* Waits for establishment or a refusal; true only for establishment. */
 static bool raw_wait_established(struct raw_cli *r)
 {
     struct timespec dl;
@@ -357,16 +368,19 @@ static bool raw_wait_established(struct raw_cli *r)
     dl.tv_sec += WAIT_SECS;
     pthread_mutex_lock(&r->mu);
     bool ok = true;
-    while (r->established == 0 && ok)
+    while (r->established == 0 && r->refused_status == 0 && ok)
         ok = pthread_cond_timedwait(&r->cv, &r->mu, &dl) == 0;
     bool set = r->established != 0;
     pthread_mutex_unlock(&r->mu);
     return set;
 }
 
-static void run_server_case(const char *token, moq_version_t expected)
+/* token NULL: the client sends no WT-Available-Protocols. expected 0: the
+ * CONNECT must be refused (400) and no MoQ session created. */
+static void run_server_case_list(const char *const *offers,
+                                 size_t offer_count, const char *token,
+                                 moq_version_t expected)
 {
-    const char *offers[] = { "moqt-22", "moqt-18", "moqt-16" };
     moq_wtquic_msquic_managed_cfg_t cfg;
     moq_wtquic_msquic_managed_cfg_init_sized(&cfg, sizeof(cfg));
     cfg.alloc = moq_alloc_default();
@@ -376,7 +390,7 @@ static void run_server_case(const char *token, moq_version_t expected)
     cfg.key_path = key_path;
     cfg.wt_path = "/moq";
     cfg.wt_protocols = offers;
-    cfg.wt_protocol_count = 3;
+    cfg.wt_protocol_count = offer_count;
     cfg.max_connections = 4;
     cfg.on_lane_pump = dummy_pump;
 
@@ -403,11 +417,12 @@ static void run_server_case(const char *token, moq_version_t expected)
         wtq_session_events_t cev;
         wtq_session_events_init(&cev);
         cev.on_established = raw_established;
+        cev.on_refused = raw_refused;
         wtq_connect_config_t connect = WTQ_CONNECT_CONFIG_INIT;
         connect.authority = "localhost";
         connect.path = "/moq";
-        connect.subprotocols = cprotos;
-        connect.subprotocol_count = 1;
+        connect.subprotocols = token != NULL ? cprotos : NULL;
+        connect.subprotocol_count = token != NULL ? 1 : 0;
         wtq_msquic_client_cfg_t cli = WTQ_MSQUIC_CLIENT_CFG_INIT;
         cli.server_name = "127.0.0.1";
         cli.port = port;
@@ -416,6 +431,14 @@ static void run_server_case(const char *token, moq_version_t expected)
         cli.events = &cev;
         cli.user = &rc;
         CHECK(wtq_msquic_client_connect(cenv, &cli, &cs) == WTQ_OK);
+        if (expected == 0) {
+            /* refused before any session: a 400 and no MoQ session */
+            CHECK(!raw_wait_established(&rc));
+            CHECK(rc.refused_status == 400);
+            CHECK(!moq_wtquic_msquic_managed_test_server_child(srv, NULL,
+                                                               NULL, NULL));
+            goto teardown;
+        }
         /* the client establishes only if the managed server admitted + accepted
          * the WT session; the server then holds exactly one live child */
         CHECK(raw_wait_established(&rc));
@@ -433,14 +456,23 @@ static void run_server_case(const char *token, moq_version_t expected)
         CHECK(child_ver == expected);
         CHECK(child_has_adapter);
         CHECK(child_has_ws);
-        /* and the child's session was started: bound first when its profile
-         * requires it, with the identity the CONNECT named */
+        /* and the child's session exists: bound first when its profile
+         * requires it, with the identity the CONNECT named, and started
+         * when its profile starts the server */
         moq_session_state_t child_state = MOQ_SESS_IDLE;
         CHECK(moq_wtquic_msquic_managed_test_server_child_state(srv,
                                                                 &child_state));
-        CHECK(child_state != MOQ_SESS_IDLE);
+        if (expected == MOQ_VERSION_DRAFT_16) {
+            /* a draft-16 server is reactive: its control stream is the one
+             * the client opens, so it stays idle until the client's SETUP,
+             * which this raw client never sends */
+            CHECK(child_state == MOQ_SESS_IDLE);
+        } else {
+            CHECK(child_state != MOQ_SESS_IDLE);
+        }
     }
 
+teardown:
     /* Prove SERVER-INITIATED quiescence: keep the client alive and stop the
      * server first, so the server's pre-barrier quiesce is what closes the
      * established child (if we closed the client first the peer could close the
@@ -455,6 +487,12 @@ static void run_server_case(const char *token, moq_version_t expected)
         wtq_session_release(cs);
     pthread_cond_destroy(&rc.cv);
     pthread_mutex_destroy(&rc.mu);
+}
+
+static void run_server_case(const char *token, moq_version_t expected)
+{
+    static const char *const offers[] = { "moqt-22", "moqt-18", "moqt-16" };
+    run_server_case_list(offers, 3, token, expected);
 }
 
 
@@ -822,6 +860,13 @@ int main(int argc, char **argv)
              "/?q=1");
     run_server_case("moqt-18", MOQ_VERSION_DRAFT_18);
     run_server_case("moqt-22", MOQ_VERSION_DRAFT_22);
+    /* A client that sends no offer: draft-16 when the list names moqt-16,
+     * refused when it does not. */
+    run_server_case(NULL, MOQ_VERSION_DRAFT_16);
+    {
+        static const char *const no16[] = { "moqt-22", "moqt-18" };
+        run_server_case_list(no16, 2, NULL, 0);
+    }
     run_terminal_conservation_case();
 
     if (g_fail != 0) {

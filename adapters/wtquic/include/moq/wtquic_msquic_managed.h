@@ -175,7 +175,12 @@ typedef struct moq_wtquic_msquic_managed_cfg {
                                       (default "/moq") */
     /* WebTransport subprotocols offered, in preference order. NULL/0 =
      * the facade default (draft-18 then draft-16). The peer selects one;
-     * the MoQ session is created at the matching version. At most
+     * the MoQ session is created at the matching version.
+     * SERVER: the supported list. The client's offer is matched in the
+     * client's order; no overlap refuses the CONNECT (HTTP 400). A client
+     * that sends no offer gets draft-16, with no WT-Protocol in the
+     * response, when the list names moqt-16; when it does not, that
+     * CONNECT is refused the same way and no session is created. At most
      * MOQ_WTQUIC_MSQUIC_MANAGED_MAX_WT_PROTOCOLS entries: a larger count, or a
      * nonzero count with a NULL array, fails create() with MOQ_ERR_INVAL. */
     const char *const *wt_protocols;

@@ -82,8 +82,8 @@ but not by
 Ordered, nonempty array containing unique integers from the set
 .BR {22,18,16} .
 The first entry is the server's preferred draft. The default is every draft
-this build speaks, 18 first:
-.BR [18,22,16] .
+this build speaks:
+.BR [22,18,16] .
 A single entry creates an exact\-version listener; multiple entries advertise
 multiple ALPNs on the same listener.
 .TP
@@ -126,11 +126,15 @@ Origin\-form HTTP request path. It must begin with a slash. The default is
 .BR "/moq" .
 .TP
 .B versions
-Ordered, nonempty array of unique MoQ drafts from the set
-.BR {22,18,16} .
-They are offered as WebTransport subprotocols, with the server's most preferred
-draft first. The default is every draft this build speaks, 18 first:
-.BR [18,22,16] .
+Nonempty array of unique MoQ drafts from the set
+.BR {22,18,16} :
+the drafts the server supports. The server selects the first WebTransport
+subprotocol in the client's offer that the list names; the order of the list
+does not decide. A client that sends no offer is served at draft 16 when 16 is
+listed. An offer that names none of the listed drafts, or no offer when 16 is
+not listed, is refused with HTTP 400. The default is every draft this build
+speaks:
+.BR [22,18,16] .
 .TP
 .B profile
 WebTransport\-over\-HTTP/3 dialect. This is independent of the MoQ draft in

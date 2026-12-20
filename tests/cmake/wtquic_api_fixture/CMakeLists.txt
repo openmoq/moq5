@@ -11,7 +11,7 @@ endif()
 # Deliberately tiny ABI fixtures, not provider implementations or qualification.
 set(_api_kinds old query admission flush-mode flush-query flush new abort-missing)
 set(_msquic_kinds msquic-old msquic-new msquic-missing msquic-keepalive-old
-    msquic-keepalive-missing)
+    msquic-keepalive-missing msquic-offer-old)
 if(API_KIND IN_LIST _msquic_kinds)
     # An MsQuic component over a separately built core fixture: only the
     # MsQuic header and library. msquic-old's header predates
@@ -19,7 +19,10 @@ if(API_KIND IN_LIST _msquic_kinds)
     # every probed entry point; msquic-missing declares every entry point but
     # defines no listener_start. msquic-keepalive-old differs from msquic-new
     # only in a header without keep_alive_interval_ms; msquic-keepalive-missing
-    # only in a library without wtq_msquic_env_cfg_init_ex.
+    # only in a library without wtq_msquic_env_cfg_init_ex. msquic-offer-old
+    # differs from msquic-new only in a serve config without
+    # accept_without_offer (the real field is in the core header; the probe
+    # reads both headers, so the fixture keeps it with the MsQuic kinds).
     set(local_field "")
     set(local_init "")
     if(NOT API_KIND STREQUAL "msquic-old")
@@ -32,9 +35,17 @@ if(API_KIND IN_LIST _msquic_kinds)
         set(keep_alive_field " uint32_t _reserved_keep_alive; uint32_t keep_alive_interval_ms;")
         set(keep_alive_init ", 0, 0")
     endif()
+    set(offer_field "")
+    set(offer_init "")
+    if(NOT API_KIND STREQUAL "msquic-offer-old")
+        set(offer_field " bool accept_without_offer;")
+        set(offer_init ", 0")
+    endif()
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/include/wtquic")
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/include/wtquic/wtquic_msquic.h"
-        "#include <stddef.h>\n#include <stdint.h>\n#include <wtquic/session.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+        "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <wtquic/session.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+        "typedef struct { uint32_t struct_size; bool require_subprotocol;${offer_field} } wtq_serve_config_t;\n"
+        "#define WTQ_SERVE_CONFIG_INIT { (uint32_t)sizeof(wtq_serve_config_t), 0${offer_init} }\n"
         "typedef struct wtq_msquic_env wtq_msquic_env_t;\ntypedef struct wtq_msquic_listener wtq_msquic_listener_t;\n"
         "typedef struct { uint32_t struct_size;${local_field} } wtq_msquic_client_cfg_t;\n"
         "typedef struct { uint32_t struct_size;${local_field} } wtq_msquic_listener_cfg_t;\n"

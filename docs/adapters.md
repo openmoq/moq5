@@ -166,7 +166,7 @@ in transport, integration mode and how the MoQ version is chosen.
 | pico_wt | WebTransport over HTTP/3 (picoquic h3zero) | `moq_pico_wt_conn_create` (`<moq/pico_wt.h>`) | `moq_pico_wt_managed_t` (`<moq/pico_wt_managed.h>`), client and server | WebTransport protocol token from `wt_protocols` (client preference order); a server serves a client with no offer at draft-16 only when `wt_protocols` names `moqt-16`, and refuses otherwise | managed: yes (a server binds with the CONNECT's authority and path); attach: the caller | RESET_STREAM_AT when genuinely negotiated |
 | mvfst | raw QUIC | `moq::mvfst::adapter` (`<moq/mvfst.hpp>`) | `moq_mvfst_managed_t` (`<moq/mvfst.h>`), client and server | Exact version: one ALPN; a multi-entry offer is `MOQ_ERR_UNSUPPORTED` | managed: yes, once the transport knows the peer's parameters; attach: the caller (`on_transport_ready`) | plain resets |
 | MsQuic | raw QUIC | `moq_msquic_conn_*` (`<moq/msquic.h>`) | `moq_msquic_managed_t` (`<moq/msquic_managed.h>`), client and multi-connection server with lanes | Client exact-version; a server offers one ALPN or an ordered `versions` list and selects per connection | yes, in both modes, at CONNECTED from `cfg.target` | plain reset after the header is acknowledged |
-| wtquic | WebTransport over HTTP/3 (MsQuic; Network.framework currently refused) | `moq_wtquic_conn_*` (`<moq/wtquic.h>`), requires a qualified receive contract | `moq_wtquic_msquic_managed_t`, client and server with lanes; `moq_wtquic_network_managed_t`, refuses at create | WebTransport protocol token, in preference order | managed MsQuic: yes (a server uses the accepted CONNECT target); Network: unavailable; attach: the caller | plain resets |
+| wtquic | WebTransport over HTTP/3 (MsQuic; Network.framework currently refused) | `moq_wtquic_conn_*` (`<moq/wtquic.h>`), requires a qualified receive contract | `moq_wtquic_msquic_managed_t`, client and server with lanes; `moq_wtquic_network_managed_t`, refuses at create | WebTransport protocol token from `wt_protocols` (client preference order); a server serves a client with no offer at draft-16 only when `wt_protocols` names `moqt-16`, and refuses with HTTP 400 otherwise | managed MsQuic: yes (a server uses the accepted CONNECT target); Network: unavailable; attach: the caller | plain resets |
 | proxygen | WebTransport | `moq::wt::Adapter` (`<moq/proxygen_wt.hpp>`) | `moq_proxygen_wt_managed_t` (`<moq/proxygen_wt_managed.h>`), client only | WebTransport protocol token | managed: yes; attach: the caller | plain resets |
 | browser (`wasm_wt`, Emscripten) | WebTransport through the browser's own API | none | `moq_wasm_wt_managed_t` (`<moq/wasm_wt_managed.h>`), client only, no network thread | WebTransport protocol token (`moqt-22`, `moqt-18`); a relay that names none is refused | managed: yes | no |
 
@@ -380,9 +380,11 @@ What a one-threaded, non-blocking host changes:
   no in-band version negotiation to fall back on. A browser that sends no
   offer cannot be served by this facade: Safari 26.2 (macOS) and Firefox
   Nightly 153 send no `WT-Available-Protocols` (even when the page passes
-  `protocols`), whereas Firefox 160 and Chrome 158 do. (A `pico_wt` managed
-  server whose `wt_protocols` list names `moqt-16` can still serve such a
-  browser at draft-16, with no `WT-Protocol`.) The session is HTTP/3 only
+  `protocols`), whereas Firefox 160 and Chrome 158 do. (A `pico_wt` or
+  `wtquic` MsQuic managed server whose `wt_protocols` list names `moqt-16` --
+  including `moq5-relay` with `16` in `webtransport.versions` -- can still
+  serve such a browser at draft-16, with no `WT-Protocol`.) The session is
+  HTTP/3 only
   (`requireUnreliable`), the binding
   the facade reports.
 - `moq_endpoint_wait`, and so `moq_media_receiver_wait`, return

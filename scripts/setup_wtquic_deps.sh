@@ -103,7 +103,9 @@ WTQUIC_REPO="${WTQUIC_REPO:-https://github.com/rwl4/wtquic.git}"
 # Also supplies sized environment keepalive for the MsQuic managed facade,
 # and classified peer stream aborts (on_stream_abort and
 # wtq_session_abort_observability), which the adapter requires.
-WTQUIC_REF="${WTQUIC_REF:-49f5580eea5774a308a2b952e32eb79aa860ff75}"
+# And wtq_serve_config_t.accept_without_offer, with which the MsQuic managed
+# server serves a client that sends no WT-Available-Protocols offer.
+WTQUIC_REF="${WTQUIC_REF:-73405d61261160110111c0eedcc09f383afa4f7d}"
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)

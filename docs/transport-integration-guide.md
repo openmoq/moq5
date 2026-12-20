@@ -762,7 +762,7 @@ What each managed facade does with an offer:
 | `moq_mvfst_managed_t` | Exact version: one ALPN; a multi-entry offer is `MOQ_ERR_UNSUPPORTED` (the session is created before TLS). |
 | `moq_msquic_managed_t` | Client: one ALPN (`cfg.version`). Server: one ALPN or an ordered `versions` list, selected per connection. |
 | `moq_pico_wt_managed_t` | `wt_protocols`: client sends the offer in preference order (a 2xx without `WT-Protocol` means draft-16 if `moqt-16` was offered, fatal otherwise). Server matches a client offer in the client's order and refuses no-overlap with HTTP 501; a client with no offer (or an empty one) gets draft-16 with no `WT-Protocol` only when `wt_protocols` names `moqt-16`, and is refused otherwise. Without a list, every client gets draft-16. |
-| `moq_wtquic_msquic_managed_t` | `wt_protocols`: client sends the offer in preference order (same draft-16 rule for a 2xx without `WT-Protocol`). Server matches a client offer in the client's order and currently refuses a client with no offer with HTTP 400 regardless of its list. |
+| `moq_wtquic_msquic_managed_t` | `wt_protocols`: client sends the offer in preference order (same draft-16 rule for a 2xx without `WT-Protocol`). Server matches a client offer in the client's order and refuses no-overlap with HTTP 400; a client with no offer (or an empty one) gets draft-16 with no `WT-Protocol` only when `wt_protocols` names `moqt-16`, and is refused with HTTP 400 otherwise. |
 | `moq_proxygen_wt_managed_t` | Client only (`alpn_list`): WebTransport protocol offer in preference order; the selected token decides the session version. |
 
 The service endpoint builds the offer for you. Its AUTO policy offers every

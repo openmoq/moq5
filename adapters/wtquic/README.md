@@ -221,8 +221,11 @@ It speaks the same managed **lane** interface as the picoquic-threaded, mvfst,
 MsQuic-managed, and Network.framework adapters: `on_lane_pump(m, lane, now_us,
 user)` is the exclusive access window; inside it `moq_wtquic_msquic_lane_next_conn()`
 yields each connection view and the view accessors resolve; outside it they
-return NULL. WT-Protocol negotiation is **real and per-connection** (it offers
-the full version list and the peer selects), so it is the multi-version
+return NULL. WT-Protocol negotiation is **real and per-connection** (a client
+offers its full version list and the peer selects; a server matches the
+client's offer in the client's order, and serves a client with no offer at
+draft-16 only when `wt_protocols` names `moqt-16`, refusing with HTTP 400
+otherwise), so it is the multi-version
 WebTransport path, distinct from the exact-version direct-MsQuic backend.
 
 Build with `MOQ_BUILD_WTQUIC_MSQUIC_MANAGED` (requires `MOQ_BUILD_ADAPTER_WTQUIC`;

@@ -92,8 +92,9 @@ endfunction()
 # The MsQuic managed facade's stream-resource and keepalive contract, checked
 # only when that component is required. The probe compiles against the
 # installed MsQuic header (the appended client/listener max_local_streams
-# fields and the environment keep_alive_interval_ms, at their declared width,
-# and the complete current initializers) AND links through wtq::msquic the
+# fields, the environment keep_alive_interval_ms and the serve config's
+# accept_without_offer, at their declared width, and the complete current
+# initializers) AND links through wtq::msquic the
 # provider entry points the facade calls, the sized environment initializer
 # and the core budget query. It refuses an older header, a backend missing one
 # of those entry points and a core without the budget query. The sized
@@ -102,7 +103,7 @@ endfunction()
 # silently ignoring the facade's keepalive.
 function(moq_check_wtquic_msquic_api result reason)
     set(${result} FALSE PARENT_SCOPE)
-    set(_why "wtquic public API compile/link contract requires the MsQuic component's wtq_msquic_client_cfg_t/wtq_msquic_listener_cfg_t max_local_streams and wtq_msquic_env_cfg_t keep_alive_interval_ms with wtq_msquic_client_cfg_init_ex, wtq_msquic_listener_cfg_init_ex, wtq_msquic_env_cfg_init_ex, wtq_msquic_client_connect, wtq_msquic_listener_start and wtq_session_stream_budget (wtquic_DIR='${wtquic_DIR}').")
+    set(_why "wtquic public API compile/link contract requires the MsQuic component's wtq_msquic_client_cfg_t/wtq_msquic_listener_cfg_t max_local_streams, wtq_msquic_env_cfg_t keep_alive_interval_ms and wtq_serve_config_t accept_without_offer with wtq_msquic_client_cfg_init_ex, wtq_msquic_listener_cfg_init_ex, wtq_msquic_env_cfg_init_ex, wtq_msquic_client_connect, wtq_msquic_listener_start and wtq_session_stream_budget (wtquic_DIR='${wtquic_DIR}').")
     if(NOT TARGET wtq::msquic)
         set(${reason} "${_why} Imported target wtq::msquic is unavailable." PARENT_SCOPE)
         return()
@@ -119,6 +120,7 @@ function(moq_check_wtquic_msquic_api result reason)
     set(_dir "${CMAKE_BINARY_DIR}/CMakeFiles/moq-wtquic-msquic-api")
     file(MAKE_DIRECTORY "${_dir}")
     file(WRITE "${_dir}/probe.${_extension}" [=[
+#include <stdbool.h>
 #include <stdint.h>
 #include <wtquic/session.h>
 #include <wtquic/wtquic_msquic.h>
@@ -140,10 +142,13 @@ int main(void) {
     wtq_msquic_client_cfg_t client = WTQ_MSQUIC_CLIENT_CFG_INIT;
     wtq_msquic_listener_cfg_t listener = WTQ_MSQUIC_LISTENER_CFG_INIT;
     wtq_msquic_env_cfg_t env = WTQ_MSQUIC_ENV_CFG_INIT;
+    wtq_serve_config_t serve = WTQ_SERVE_CONFIG_INIT;
     uint32_t *client_local = &client.max_local_streams;
     uint32_t *listener_local = &listener.max_local_streams;
     uint32_t *keep_alive = &env.keep_alive_interval_ms;
+    bool *without_offer = &serve.accept_without_offer;
     return *client_local != 0 || *listener_local != 0 || *keep_alive != 0 ||
+           *without_offer ||
            client_init == 0 || listener_init == 0 || env_init == 0 ||
            client_connect == 0 || listener_start == 0 || stream_budget == 0;
 }
