@@ -65,6 +65,24 @@ typedef uint32_t moq_msf_revision_t;
 #define MOQ_MSF_REVISION_01 UINT32_C(0)
 #define MOQ_MSF_REVISION_02 UINT32_C(1)
 
+/*
+ * Revisions this build parses and authors. moq_msf_revisions_supported()
+ * writes them newest first and returns the full count even when cap is
+ * smaller, so a caller can size its buffer; out may be NULL when cap is 0.
+ * The encoder, moq_msf_catalog_apply_delta, moq_msf_catalog_check and the
+ * media sender's catalog_revision accept exactly these values, so an
+ * application can offer them, or pick the first as the newest, without
+ * naming each MOQ_MSF_REVISION_* constant.
+ */
+MOQ_API bool   moq_msf_revision_supported(moq_msf_revision_t revision);
+
+MOQ_API size_t moq_msf_revisions_supported(moq_msf_revision_t *out, size_t cap);
+
+/* The revision's display name, "MSF-01" or "MSF-02" ("" for a revision this
+ * build does not support). It names the specification, not the catalog's
+ * "version" value. */
+MOQ_API const char *moq_msf_revision_name(moq_msf_revision_t revision);
+
 #define MOQ_MSF_CATALOG_TRACK_NAME     "catalog"
 #define MOQ_MSF_CATALOG_TRACK_NAME_LEN 7
 
