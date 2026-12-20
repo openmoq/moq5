@@ -148,11 +148,13 @@ moq_result_t moq_msf_track_to_media_info_sized(
      * to the legacy draft-16 contract at parse time. */
     if (out_info_size < MSF_TRACK_INFO_VERSION_SIZE)
         return MOQ_ERR_INVAL;
-    /* Zero and unsupported versions are refused rather than downgraded; the
-     * LOC table names the drafts whose property codec and revision are
-     * registered. */
-    if (moq_loc_profile_for_version(transport_version) == 0)
+    /* Neither refusal is downgraded. Zero names no version; any other the
+     * LOC table does not register (it names the drafts whose property codec
+     * and revision this build has) is one this build does not support. */
+    if (transport_version == (moq_version_t)0)
         return MOQ_ERR_INVAL;
+    if (moq_loc_profile_for_version(transport_version) == 0)
+        return MOQ_ERR_UNSUPPORTED;
     if (out_init && out_init_size < MOQ_CMAF_INIT_INFO_V0_SIZE)
         return MOQ_ERR_INVAL;
 

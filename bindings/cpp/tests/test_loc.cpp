@@ -74,21 +74,21 @@ int main()
         MOQ_CHECK(r->video_config.data()[2] == 0xCC);
     }
 
-    // LOC-02 parse returns errc::invalid
+    // LOC-02 is reserved, not implemented: parse returns errc::unsupported
     {
         auto r = moq::loc::parse(MOQ_VERSION_DRAFT_16, moq::loc::profile::loc02, {});
         MOQ_CHECK(!r.ok());
-        MOQ_CHECK(r.error().code() == moq::errc::invalid);
+        MOQ_CHECK(r.error().code() == moq::errc::unsupported);
     }
 
-    // LOC-02 encode returns errc::invalid
+    // LOC-02 encode returns errc::unsupported
     {
         moq::loc::headers h;
         h.has_timestamp = true;
         h.timestamp     = 48000;
         auto r = moq::loc::encode(MOQ_VERSION_DRAFT_16, moq::loc::profile::loc02, h);
         MOQ_CHECK(!r.ok());
-        MOQ_CHECK(r.error().code() == moq::errc::invalid);
+        MOQ_CHECK(r.error().code() == moq::errc::unsupported);
     }
 
     // Oversized audio level from raw bytes returns errc::protocol
@@ -264,7 +264,8 @@ int main()
     }
 
     // Unsupported and unset transport versions fail closed through the
-    // wrapper, on encode and on parse, empty property block included.
+    // wrapper, on encode and on parse, empty property block included: an
+    // unset one is errc::invalid, an unsupported one errc::unsupported.
     {
         const moq_version_t bad[] = {
             static_cast<moq_version_t>(0),  static_cast<moq_version_t>(1),
@@ -278,15 +279,17 @@ int main()
             moq::loc::headers h;
             h.has_timestamp = true;
             h.timestamp     = 33;
+            const auto want = v == static_cast<moq_version_t>(0)
+                                  ? moq::errc::invalid : moq::errc::unsupported;
             auto enc = moq::loc::encode(v, moq::loc::profile::loc01, h);
-            MOQ_CHECK(!enc.ok());
+            MOQ_CHECK(!enc.ok() && enc.error().code() == want);
 
             auto empty = moq::loc::parse(v, moq::loc::profile::loc01, {});
-            MOQ_CHECK(!empty.ok());
+            MOQ_CHECK(!empty.ok() && empty.error().code() == want);
 
             auto some = moq::loc::parse(v, moq::loc::profile::loc01,
                 moq::bytes_view(some_bytes, sizeof(some_bytes)));
-            MOQ_CHECK(!some.ok());
+            MOQ_CHECK(!some.ok() && some.error().code() == want);
         }
     }
 

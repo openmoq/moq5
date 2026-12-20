@@ -427,7 +427,7 @@ int main(void)
     {
         const char *json = "{\"version\":2,\"tracks\":[{\"name\":\"v\",\"packaging\":\"loc\",\"isLive\":true}]}";
         moq_msf_catalog_t cat;
-        CHECK(moq_msf_catalog_parse(alloc, lit(json), &cat) == MOQ_ERR_PROTO);
+        CHECK(moq_msf_catalog_parse(alloc, lit(json), &cat) == MOQ_ERR_UNSUPPORTED);
     }
 
     /* -- MSF-01 §5.1.1: version is the String "1" -- the canonical wire form
@@ -460,18 +460,23 @@ int main(void)
 
     /* -- reject unsupported / malformed version values ------------------- */
     {
-        const char *bad[] = {
-            "{\"version\":\"2\",\"tracks\":[]}",        /* other numeric-as-string */
-            "{\"version\":\"draft-00\",\"tracks\":[]}", /* other draft */
-            "{\"version\":\"draft-99\",\"tracks\":[]}", /* unknown draft */
-            "{\"version\":\"draft-1\",\"tracks\":[]}",  /* malformed draft (not draft-01) */
-            "{\"version\":\"\",\"tracks\":[]}",         /* empty string */
-            "{\"version\":2,\"tracks\":[]}",            /* other numeric */
-            "{\"version\":true,\"tracks\":[]}",         /* non-string/non-number */
+        static const struct {
+            const char *json;
+            moq_result_t want;
+        } bad[] = {
+            /* versions this parser does not understand */
+            { "{\"version\":\"2\",\"tracks\":[]}", MOQ_ERR_UNSUPPORTED },        /* other numeric-as-string */
+            { "{\"version\":\"draft-00\",\"tracks\":[]}", MOQ_ERR_UNSUPPORTED }, /* other draft */
+            { "{\"version\":\"draft-99\",\"tracks\":[]}", MOQ_ERR_UNSUPPORTED }, /* unknown draft */
+            { "{\"version\":\"draft-1\",\"tracks\":[]}", MOQ_ERR_UNSUPPORTED },  /* not draft-01 */
+            { "{\"version\":2,\"tracks\":[]}", MOQ_ERR_UNSUPPORTED },            /* other numeric */
+            /* malformed versions */
+            { "{\"version\":\"\",\"tracks\":[]}", MOQ_ERR_PROTO },         /* empty string */
+            { "{\"version\":true,\"tracks\":[]}", MOQ_ERR_PROTO },         /* non-string/non-number */
         };
         for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
             moq_msf_catalog_t cat;
-            CHECK(moq_msf_catalog_parse(alloc, lit(bad[i]), &cat) == MOQ_ERR_PROTO);
+            CHECK(moq_msf_catalog_parse(alloc, lit(bad[i].json), &cat) == bad[i].want);
         }
     }
 
@@ -1543,7 +1548,7 @@ int main(void)
         CHECK(moq_msf_catalog_parse(alloc, lit(
             "{\"version\":\"2\",\"tracks\":["
             "{\"name\":\"v\",\"packaging\":\"loc\",\"isLive\":true}]}"),
-            &cat) == MOQ_ERR_PROTO);
+            &cat) == MOQ_ERR_UNSUPPORTED);
     }
 
     /* -- encode emits the MSF-01 string version --------------------- */

@@ -107,9 +107,10 @@ impl Session {
     /// setup.
     ///
     /// # Errors
-    /// The native code: [`Error::INVAL`] for a configuration C refuses (a
-    /// version this build cannot speak, a timeout that is not a whole number
-    /// of microseconds), [`Error::NOMEM`].
+    /// The native code: [`Error::UNSUPPORTED`] for a version this build
+    /// cannot speak, [`Error::INVAL`] for another configuration C refuses
+    /// (a timeout that is not a whole number of microseconds),
+    /// [`Error::NOMEM`].
     pub fn try_new(config: &SessionConfig, now: Instant) -> Result<Session> {
         let native = config.raw()?;
         let mut out = ptr::null_mut();

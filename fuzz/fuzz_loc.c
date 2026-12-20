@@ -6,8 +6,9 @@
  *   1. Closed return-status set and fail-closed version/profile gating:
  *      - moq_loc_parse() on MOQ_VERSION_DRAFT_16 or MOQ_VERSION_DRAFT_18
  *        with MOQ_LOC_PROFILE_01 returns only MOQ_OK or MOQ_ERR_PROTO.
- *      - Unknown transport_version (0) or reserved profile (MOQ_LOC_PROFILE_02)
- *        fails closed with MOQ_ERR_INVAL.
+ *      - A transport_version of 0 fails closed with MOQ_ERR_INVAL, and the
+ *        reserved profile MOQ_LOC_PROFILE_02, which this build does not
+ *        support, with MOQ_ERR_UNSUPPORTED.
  *   2. Borrowed-slice and field range bounds on MOQ_OK:
  *      - video_config points within [data, data + size] and has len <= 0xFFFF.
  *      - video_frame_marking.temporal_id <= 7; audio_level.level <= 127.
@@ -210,7 +211,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                       (moq_bytes_t){ data, size }, &bad) != MOQ_ERR_INVAL)
         __builtin_trap();
     if (moq_loc_parse(MOQ_VERSION_DRAFT_18, MOQ_LOC_PROFILE_02,
-                      (moq_bytes_t){ data, size }, &bad) != MOQ_ERR_INVAL)
+                      (moq_bytes_t){ data, size }, &bad) != MOQ_ERR_UNSUPPORTED)
         __builtin_trap();
 
     fuzz_version(&alloc, MOQ_VERSION_DRAFT_16, data, size);

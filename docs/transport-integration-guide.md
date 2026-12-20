@@ -743,7 +743,7 @@ binds to exactly one profile at create time via
 `moq_session_cfg_t.version` (`0` = draft-16), and it is immutable
 thereafter. There is **no** auto-detection: libmoq never tries several
 decoders to guess the version. An unsupported value fails
-`moq_session_create` with `MOQ_ERR_INVAL`. This build speaks draft-16,
+`moq_session_create` with `MOQ_ERR_UNSUPPORTED`. This build speaks draft-16,
 draft-18 and draft-22; `moq_versions_supported()` lists them newest first.
 
 The version is decided by **transport negotiation**:

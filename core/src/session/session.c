@@ -3423,7 +3423,7 @@ moq_result_t moq_session_create(const moq_session_cfg_t *cfg,
             version = cfg->version;
     }
     const moq_profile_ops_t *profile = moq_profile_lookup(version);
-    if (!profile) return MOQ_ERR_INVAL;
+    if (!profile) return MOQ_ERR_UNSUPPORTED;
 
     /* SETUP authorization tokens: validated here, copied into the arena. */
     const moq_auth_token_t *setup_tokens_in = NULL;

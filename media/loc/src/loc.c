@@ -126,6 +126,20 @@ static const loc_row_t *loc_row_select(moq_version_t v, moq_loc_profile_t p)
     return row;
 }
 
+/* Why a (version, profile) pair is refused. 0 names no version or revision,
+ * a caller error; so is a registered version with a registered revision it
+ * does not carry. Any other version or revision no row registers is one
+ * this build does not support. */
+static moq_result_t loc_pair_refusal(moq_version_t v, moq_loc_profile_t p)
+{
+    if ((unsigned)v == 0 || (unsigned)p == 0) return MOQ_ERR_INVAL;
+    const uint32_t registered = k_row_d16.revisions | k_row_d18.revisions |
+                                k_row_d22.revisions;
+    if (!loc_row_for(v) || (unsigned)p > 31 || !(registered & LOC_REV(p)))
+        return MOQ_ERR_UNSUPPORTED;
+    return MOQ_ERR_INVAL;
+}
+
 /* LOC-05 changes no LOC-04 property; it only adds the Codec String. */
 static bool loc_profile_is_loc04_family(moq_loc_profile_t p)
 {
@@ -422,7 +436,7 @@ moq_result_t moq_loc_parse(moq_version_t transport_version,
     if (profile != MOQ_LOC_PROFILE_01 ||
         (transport_version != MOQ_VERSION_DRAFT_16 &&
          transport_version != MOQ_VERSION_DRAFT_18))
-        return MOQ_ERR_INVAL;
+        return loc_pair_refusal(transport_version, profile);
     const loc_row_t *row = loc_row_select(transport_version, profile);
     if (properties.len > 0 && !properties.data) return MOQ_ERR_INVAL;
     loc_kvp_walker_t w;
@@ -528,10 +542,11 @@ moq_result_t moq_loc_parse_metadata_ex(moq_version_t transport_version,
     moq_loc_metadata_t *out, size_t out_size,
     moq_loc_ext_t *ext, size_t ext_size)
 {
-    const loc_row_t *row = loc_row_select(transport_version, profile);
-    if (!row || !out || out_size < MOQ_LOC_METADATA_V0_SIZE ||
+    if (!out || out_size < MOQ_LOC_METADATA_V0_SIZE ||
         (properties.len > 0 && !properties.data))
         return MOQ_ERR_INVAL;
+    const loc_row_t *row = loc_row_select(transport_version, profile);
+    if (!row) return loc_pair_refusal(transport_version, profile);
     size_t out_n = out_size < sizeof(moq_loc_metadata_t) ?
         out_size : sizeof(moq_loc_metadata_t);
     size_t ext_n = 0;
@@ -630,7 +645,7 @@ moq_result_t moq_loc_encode(const moq_alloc_t *alloc,
     if (profile != MOQ_LOC_PROFILE_01 ||
         (transport_version != MOQ_VERSION_DRAFT_16 &&
          transport_version != MOQ_VERSION_DRAFT_18))
-        return MOQ_ERR_INVAL;
+        return loc_pair_refusal(transport_version, profile);
     const loc_int_codec_t *codec = loc_row_select(transport_version, profile)->codec;
     if ((headers->has_audio_level && headers->audio_level.level > 127) ||
         (headers->has_video_frame_marking && headers->video_frame_marking.temporal_id > 7) ||
@@ -669,10 +684,11 @@ moq_result_t moq_loc_encode_metadata_ex(const moq_alloc_t *alloc,
     const moq_loc_metadata_t *in, const moq_loc_ext_t *ext,
     moq_rcbuf_t **out_properties)
 {
-    const loc_row_t *row = loc_row_select(transport_version, profile);
-    if (!row || !alloc || !alloc->alloc || !alloc->free || !in || !out_properties ||
+    if (!alloc || !alloc->alloc || !alloc->free || !in || !out_properties ||
         in->struct_size < MOQ_LOC_METADATA_V0_SIZE)
         return MOQ_ERR_INVAL;
+    const loc_row_t *row = loc_row_select(transport_version, profile);
+    if (!row) return loc_pair_refusal(transport_version, profile);
     if ((in->present & ~MOQ_LOC_METADATA_PRESENT_MASK) ||
         in->reserved[0] || in->reserved[1])
         return MOQ_ERR_INVAL;

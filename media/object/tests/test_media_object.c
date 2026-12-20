@@ -1523,8 +1523,8 @@ int main(void)
                   == MOQ_ERR_INVAL);
         }
 
-        /* Likewise any unregistered version, including a plausible
-         * neighbouring draft number. */
+        /* Any other version this build does not parse, including a
+         * plausible neighbouring draft number, is UNSUPPORTED. */
         {
             static const moq_version_t bad[] = {
                 (moq_version_t)1, (moq_version_t)15, (moq_version_t)17,
@@ -1538,7 +1538,7 @@ int main(void)
                 ti.transport_version = bad[i];
                 moq_media_parsed_object_t out;
                 CHECK(moq_media_object_parse(&ti, &in, NULL, 0, &out, NULL)
-                      == MOQ_ERR_INVAL);
+                      == MOQ_ERR_UNSUPPORTED);
             }
         }
 

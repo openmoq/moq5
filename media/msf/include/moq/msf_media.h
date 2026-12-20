@@ -123,8 +123,8 @@ extern "C" {
  *   - out_info_size too small to cover `transport_version` is MOQ_ERR_INVAL,
  *     NOT a v0 result: a caller that cannot hold the version would silently
  *     take the legacy draft-16 contract at parse time;
- *   - a transport_version of 0, or any version this build does not support,
- *     is MOQ_ERR_INVAL;
+ *   - a transport_version of 0 is MOQ_ERR_INVAL, and any other version this
+ *     build does not support is MOQ_ERR_UNSUPPORTED;
  *   - out_init != NULL with out_init_size below MOQ_CMAF_INIT_INFO_V0_SIZE
  *     is MOQ_ERR_INVAL.
  *
@@ -141,8 +141,8 @@ extern "C" {
  *   - alloc is NULL on an initData decode path that needs it
  *     (CMAF initData, or RAW/LOC initData with out_init_buf)
  * Returns MOQ_ERR_PROTO if CMAF initData is malformed.
- * Returns MOQ_ERR_UNSUPPORTED for a LOCMAF track whose packaging version
- *   this build does not support.
+ * Returns MOQ_ERR_UNSUPPORTED for a transport_version, or a LOCMAF track's
+ *   packaging version, this build does not support.
  * Returns MOQ_ERR_NOMEM if base64 decode allocation fails.
  */
 MOQ_API moq_result_t moq_msf_track_to_media_info_sized(

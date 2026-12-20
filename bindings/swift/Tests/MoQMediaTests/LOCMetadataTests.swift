@@ -25,6 +25,25 @@ struct LOCMetadataTests {
         #expect(try LOCMetadataCodec.parse(wireVersion: version, properties: Data()) == LOCMetadata())
     }
 
+    @Test("A version that names none is invalid; one this build lacks is unsupported")
+    func versionRefusals() throws {
+        let m = LOCMetadata(timestamp: 1)
+        #expect(throws: MoQError.invalidArgument) {
+            try LOCMetadataCodec.encode(wireVersion: WireVersion(rawValue: 0), metadata: m)
+        }
+        #expect(throws: MoQError.invalidArgument) {
+            try LOCMetadataCodec.parse(wireVersion: WireVersion(rawValue: 0), properties: Data())
+        }
+        for raw: UInt32 in [17, 19, 999] {
+            #expect(throws: MoQError.unsupported) {
+                try LOCMetadataCodec.encode(wireVersion: WireVersion(rawValue: raw), metadata: m)
+            }
+            #expect(throws: MoQError.unsupported) {
+                try LOCMetadataCodec.parse(wireVersion: WireVersion(rawValue: raw), properties: Data())
+            }
+        }
+    }
+
     @Test("LOC-01 has no timescale: refused rather than dropped")
     func legacyTimescale() throws {
         let m = LOCMetadata(timestamp: 1, timescale: 1000)

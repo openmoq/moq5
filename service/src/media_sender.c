@@ -415,7 +415,7 @@ moq_result_t sender_validate_cfg(const moq_media_sender_cfg_t *cfg)
         return MOQ_ERR_INVAL;
     moq_msf_revision_t rev = sender_cfg_catalog_revision(cfg);
     if (!moq_msf_revision_supported(rev))
-        return MOQ_ERR_INVAL;
+        return MOQ_ERR_UNSUPPORTED;
     if (cfg->namespace_.count == 0 || !cfg->namespace_.parts)
         return MOQ_ERR_INVAL;
     /* count * sizeof(moq_bytes_t) must be representable before a single part

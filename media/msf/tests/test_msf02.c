@@ -252,22 +252,40 @@ static void test_revision_parse(void)
 
         moq_msf_catalog_t old;
         moq_result_t rc = frozen_parse(&g_alloc, lit(json), &old);
-        CHECK(rc == (ok[i].frozen_ok ? MOQ_OK : MOQ_ERR_PROTO));
+        CHECK(rc == (ok[i].frozen_ok ? MOQ_OK : MOQ_ERR_UNSUPPORTED));
         if (rc == MOQ_OK) {
             CHECK(old.struct_size == MOQ_MSF_CATALOG_SIZE_THROUGH_VERSION_FORM);
             CHECK(old.version_form == ok[i].form);
             moq_msf_catalog_cleanup(&g_alloc, &old);
         }
     }
-    static const char *const bad[] = {
-        "\"draft-03\"", "\"draft-2\"", "\"draft-002\"", "\"Draft-02\"",
-        "\"draft-02 \"", "\"2\"", "2", "\"\"", "null", "\"draft-00\"",
+    /* A version this parser does not understand (MSF-02 5.1.1) is
+     * UNSUPPORTED; one that is empty, or neither a String nor a Number, is
+     * malformed. */
+    static const struct {
+        const char *version;
+        moq_result_t want;
+    } bad[] = {
+        { "\"draft-03\"", MOQ_ERR_UNSUPPORTED }, { "\"draft-2\"", MOQ_ERR_UNSUPPORTED },
+        { "\"draft-002\"", MOQ_ERR_UNSUPPORTED }, { "\"Draft-02\"", MOQ_ERR_UNSUPPORTED },
+        { "\"draft-02 \"", MOQ_ERR_UNSUPPORTED }, { "\"2\"", MOQ_ERR_UNSUPPORTED },
+        { "2", MOQ_ERR_UNSUPPORTED }, { "\"draft-00\"", MOQ_ERR_UNSUPPORTED },
+        { "1.5", MOQ_ERR_UNSUPPORTED }, { "-1", MOQ_ERR_UNSUPPORTED },
+        { "99999999999", MOQ_ERR_UNSUPPORTED },
+        { "\"\"", MOQ_ERR_PROTO }, { "null", MOQ_ERR_PROTO }, { "true", MOQ_ERR_PROTO },
+        { "[]", MOQ_ERR_PROTO }, { "{}", MOQ_ERR_PROTO },
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        snprintf(json, sizeof(json), "{\"version\":%s,\"tracks\":[]}", bad[i]);
+        snprintf(json, sizeof(json), "{\"version\":%s,\"tracks\":[]}",
+                 bad[i].version);
         moq_msf_catalog_t cat;
-        CHECK_RC(parse_full(json, &cat), MOQ_ERR_PROTO);
-        CHECK_RC(frozen_parse(&g_alloc, lit(json), &cat), MOQ_ERR_PROTO);
+        CHECK_RC(parse_full(json, &cat), bad[i].want);
+        CHECK_RC(frozen_parse(&g_alloc, lit(json), &cat), bad[i].want);
+    }
+    /* A catalog without a version is malformed. */
+    {
+        moq_msf_catalog_t cat;
+        CHECK_RC(parse_full("{\"tracks\":[]}", &cat), MOQ_ERR_PROTO);
     }
     check_balance("revision_parse");
 }
@@ -334,7 +352,7 @@ static void test_revisions_supported(void)
         enc = NULL;
     }
     cat.revision = MOQ_MSF_REVISION_02 + 1;
-    CHECK_RC(moq_msf_catalog_encode(&g_alloc, &cat, &enc), MOQ_ERR_INVAL);
+    CHECK_RC(moq_msf_catalog_encode(&g_alloc, &cat, &enc), MOQ_ERR_UNSUPPORTED);
     CHECK(enc == NULL);
     check_balance("revisions_supported");
 }
@@ -391,14 +409,15 @@ static void test_extent_boundaries(void)
             moq_msf_catalog_cleanup(&g_alloc, &b.cat);
         }
 
-        /* An MSF-02 catalog: refused by the MSF-01 extent. */
+        /* An MSF-02 catalog: a version the MSF-01 extent does not
+         * understand. */
         memset(b.bytes, CANARY, sizeof(b.bytes));
         rc = moq_msf_catalog_parse_sized(&g_alloc, lit(k_r02_simple), &b.cat, x);
         if (cls == X_INVAL) {
             CHECK(rc == MOQ_ERR_INVAL);
             CHECK(canary_intact(&b, 0));
         } else if (cls == X_R01) {
-            CHECK(rc == MOQ_ERR_PROTO);
+            CHECK(rc == MOQ_ERR_UNSUPPORTED);
             CHECK(canary_intact(&b, wrote));
         } else {
             CHECK(rc == MOQ_OK);
@@ -469,7 +488,7 @@ static void test_frozen_symbol(void)
     CHECK(canary_intact(&b, MOQ_MSF_CATALOG_SIZE_THROUGH_VERSION_FORM));
 
     moq_msf_catalog_t cat;
-    CHECK_RC(frozen_parse(&g_alloc, lit(k_r02_simple), &cat), MOQ_ERR_PROTO);
+    CHECK_RC(frozen_parse(&g_alloc, lit(k_r02_simple), &cat), MOQ_ERR_UNSUPPORTED);
 
     /* The MSF-01 extent carries no supplement, whatever keys a track holds:
      * what a caller of that extent reads is what it always read. */
@@ -861,7 +880,7 @@ static void test_apply_error_code(void)
                         "{\"name\":\"v\"}]}]}", &d), MOQ_OK);
     base.revision = MOQ_MSF_REVISION_02 + 1;
     CHECK_RC(moq_msf_catalog_apply_delta_sized(&g_alloc, &base, &d, NULL, &out,
-                                               sizeof(out)), MOQ_ERR_INVAL);
+                                               sizeof(out)), MOQ_ERR_UNSUPPORTED);
     CHECK(out.struct_size == sizeof(out) && out.track_count == 0 && !out._dom);
     base.revision = MOQ_MSF_REVISION_01;
     moq_msf_catalog_cleanup(&g_alloc, &d);
@@ -1190,7 +1209,7 @@ static void test_check_reason_values(void)
     CHECK_RC(moq_msf_catalog_check(&g_alloc, &cat, NULL, NULL), MOQ_ERR_INVAL);
     cat.struct_size = ss;
     cat.revision = 7;
-    CHECK_RC(moq_msf_catalog_check(&g_alloc, &cat, NULL, NULL), MOQ_ERR_INVAL);
+    CHECK_RC(moq_msf_catalog_check(&g_alloc, &cat, NULL, NULL), MOQ_ERR_UNSUPPORTED);
     cat.revision = MOQ_MSF_REVISION_02;
     moq_msf_track_t *tp = cat.tracks;
     cat.tracks = NULL;

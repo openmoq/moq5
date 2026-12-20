@@ -17,7 +17,7 @@
  *
  * Properties enforced on every input:
  *   1. moq_msf_catalog_parse returns only {MOQ_OK, MOQ_ERR_PROTO,
- *      MOQ_ERR_NOMEM} for non-NULL arguments.
+ *      MOQ_ERR_UNSUPPORTED, MOQ_ERR_NOMEM} for non-NULL arguments.
  *   2. On MOQ_OK, every string slice in the parsed catalog (tracks,
  *      delta_update ops, initDataList, contentProtections) has non-NULL data
  *      whenever len > 0 and is readable under ASan.
@@ -416,7 +416,8 @@ static void fuzz_frozen_agreement(const moq_alloc_t *alloc, moq_bytes_t slice,
 {
     moq_msf_catalog_t old;
     moq_result_t orc = (moq_msf_catalog_parse)(alloc, slice, &old);
-    if (orc != MOQ_OK && orc != MOQ_ERR_PROTO && orc != MOQ_ERR_NOMEM)
+    if (orc != MOQ_OK && orc != MOQ_ERR_PROTO && orc != MOQ_ERR_UNSUPPORTED &&
+        orc != MOQ_ERR_NOMEM)
         __builtin_trap();
     if (orc != MOQ_OK) return;
     if (old.struct_size != MOQ_MSF_CATALOG_SIZE_THROUGH_VERSION_FORM)
@@ -649,7 +650,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     /* 2. Catalog JSON parser. */
     moq_msf_catalog_t cat;
     moq_result_t rc = moq_msf_catalog_parse(&alloc, slice, &cat);
-    if (rc != MOQ_OK && rc != MOQ_ERR_PROTO && rc != MOQ_ERR_NOMEM)
+    if (rc != MOQ_OK && rc != MOQ_ERR_PROTO && rc != MOQ_ERR_UNSUPPORTED &&
+        rc != MOQ_ERR_NOMEM)
         __builtin_trap();
 
     fuzz_frozen_agreement(&alloc, slice, &cat, rc);

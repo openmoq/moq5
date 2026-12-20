@@ -239,8 +239,9 @@ typedef struct moq_session_cfg {
      * chosen by transport version negotiation (ALPN for native MoQ-over-
      * QUIC and WebTransport-over-QUIC; the WebTransport protocol for H3
      * WebTransport) — the host/adapter sets this to match the negotiated
-     * transport version. An unsupported value fails moq_session_create
-     * with MOQ_ERR_INVAL; it is never silently downgraded. See
+     * transport version. A value this build does not support fails
+     * moq_session_create with MOQ_ERR_UNSUPPORTED; it is never silently
+     * downgraded. See
      * docs/transport-integration-guide.md ("MoQ version & ALPN selection").
      */
     moq_version_t      version;

@@ -17,7 +17,8 @@ namespace moq::loc {
  * the LOC properties are written in; see <moq/loc.h>. It is spelled with
  * the C type deliberately -- a parallel C++ enum would be a second name
  * for one wire fact and could drift from it. There is NO default: every
- * call names its version, and an unsupported one is errc::inval.
+ * call names its version; 0 is errc::invalid, and a version this build does
+ * not support is errc::unsupported.
  */
 using transport_version = moq_version_t;
 

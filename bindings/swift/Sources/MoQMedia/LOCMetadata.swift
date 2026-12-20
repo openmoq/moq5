@@ -75,7 +75,11 @@ public enum LOCMetadataCodec {
 
     private static func profile(_ wireVersion: WireVersion) throws -> moq_loc_profile_t {
         let p = moq_loc_profile_for_version(moq_version_t(rawValue: wireVersion.rawValue))
-        guard p.rawValue != 0 else { throw MoQError.invalidArgument }
+        // 0 names no version; any other without a profile is one this
+        // build does not support.
+        guard p.rawValue != 0 else {
+            throw wireVersion.rawValue == 0 ? MoQError.invalidArgument : MoQError.unsupported
+        }
         return p
     }
 

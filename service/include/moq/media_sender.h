@@ -320,8 +320,9 @@ typedef struct moq_media_sender_cfg {
      * records keyed "L", and add_track refuses a RAW/LOC track the MSF-02
      * 5.2.4.1 table would reject (MOQ_ERR_INVAL; see moq_media_sender_add_track
      * for every MSF-02 rule it applies). Orthogonal to companion_profile.
-     * Unknown values fail creation (MOQ_ERR_INVAL);
-     * moq_msf_revisions_supported() lists the accepted ones, newest first.
+     * A value this build does not support fails creation
+     * (MOQ_ERR_UNSUPPORTED); moq_msf_revisions_supported() lists the
+     * accepted ones, newest first.
      * _reserved_catalog_revision is never read: it keeps the next appended
      * field past this layout's sizeof on every target. */
     moq_msf_revision_t                   catalog_revision;

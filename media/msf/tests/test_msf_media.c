@@ -983,7 +983,8 @@ int main(void)
             CHECK(((const unsigned char *)&info)[0] == 0xAB);
         }
 
-        /* -- zero and unsupported versions are REFUSED ----------------- */
+        /* -- zero (INVAL) and unsupported versions (UNSUPPORTED) are
+         * REFUSED --------------------------------------------------- */
         {
             static const moq_version_t bad[] = {
                 (moq_version_t)0,  (moq_version_t)1,  (moq_version_t)15,
@@ -994,7 +995,8 @@ int main(void)
                 memset(&info, 0xAB, sizeof(info));
                 CHECK(moq_msf_track_to_media_info_sized(
                           alloc, &t, &info, sizeof(info), bad[i], NULL, 0, NULL)
-                      == MOQ_ERR_INVAL);
+                      == (bad[i] == (moq_version_t)0 ? MOQ_ERR_INVAL
+                                                     : MOQ_ERR_UNSUPPORTED));
                 CHECK(((const unsigned char *)&info)[0] == 0xAB);
             }
         }

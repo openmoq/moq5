@@ -724,9 +724,9 @@ typedef struct moq_msf_catalog {
  * moq_msf_catalog_parse_sized parses into out_size bytes of *out:
  *   - out_size in the MSF-01 extent (MOQ_MSF_CATALOG_V0_SIZE up to, not
  *     including, the block that starts at `revision`): MSF-01 only. A
- *     "draft-02" version, an "update" op and a Number "depends" entry are
- *     MOQ_ERR_PROTO, publishTracks is ignored, and no track carries a
- *     MOQ_MSF_EXT_SUPPLEMENT record;
+ *     "draft-02" version is MOQ_ERR_UNSUPPORTED, an "update" op and a Number
+ *     "depends" entry are MOQ_ERR_PROTO, publishTracks is ignored, and no
+ *     track carries a MOQ_MSF_EXT_SUPPLEMENT record;
  *   - out_size covering the whole block (MOQ_MSF_CATALOG_SIZE_THROUGH_
  *     PUBLISH_TRACKS or more): both revisions, publishTracks, and the
  *     supplement records.
@@ -737,9 +737,12 @@ typedef struct moq_msf_catalog {
  * Returns MOQ_ERR_INVAL if alloc, json.data, or out is NULL, if out_size is
  *   below MOQ_MSF_CATALOG_V0_SIZE, or if out_size covers part of the block
  *   that starts at `revision` (nothing is written).
- * Returns MOQ_ERR_PROTO on malformed JSON, a missing required field, an
- *   unsupported version, or (MSF-02 catalogs) a naming violation of
- *   MSF-02 5.2.2, 5.2.3 or 11.2.
+ * Returns MOQ_ERR_PROTO on malformed JSON, a missing required field, a
+ *   "version" that is empty or neither a String nor a Number, or (MSF-02
+ *   catalogs) a naming violation of MSF-02 5.2.2, 5.2.3 or 11.2.
+ * Returns MOQ_ERR_UNSUPPORTED for a version this parse does not understand
+ *   (MSF-02 5.1.1): any String but "1", "draft-01" and, in the full extent,
+ *   "draft-02", and any Number but the MSF-00 1.
  * Returns MOQ_ERR_NOMEM on allocation failure.
  */
 MOQ_API moq_result_t moq_msf_catalog_parse_sized(const moq_alloc_t *alloc,
@@ -900,8 +903,10 @@ MOQ_API void moq_msf_validate_cfg_init_sized(moq_msf_validate_cfg_t *cfg,
  *   delta; a delta that is not one; an out_size below MOQ_MSF_CATALOG_V0_SIZE
  *   or covering part of the block at `revision`; an MSF-02 base with an
  *   out_size in the MSF-01 extent; a base or delta whose struct_size covers
- *   part of that block; a revision this build does not know; a cfg below its
- *   first published size; or malformed caller storage.
+ *   part of that block; a cfg below its first published size; or malformed
+ *   caller storage.
+ * Returns MOQ_ERR_UNSUPPORTED for a base whose revision this build does not
+ *   support.
  * Returns MOQ_ERR_PROTO for a complete (terminal) base, an exceeded limit, an
  *   illogical op (5.3), a rule above broken, or an invalid effective catalog.
  * Returns MOQ_ERR_NOMEM on allocation failure.
@@ -949,8 +954,9 @@ typedef uint32_t moq_msf_catalog_error_t;
  * Returns MOQ_OK (*reason MOQ_MSF_CATALOG_OK).
  * Returns MOQ_ERR_PROTO with *reason naming the first violation found.
  * Returns MOQ_ERR_INVAL for NULL alloc or cat, a delta, a struct_size that
- *   covers part of the block at `revision`, a revision this build does not
- *   know, a cfg below its first published size, or malformed caller storage.
+ *   covers part of the block at `revision`, a cfg below its first published
+ *   size, or malformed caller storage.
+ * Returns MOQ_ERR_UNSUPPORTED for a revision this build does not support.
  * Returns MOQ_ERR_NOMEM on allocation failure.
  */
 MOQ_API moq_result_t moq_msf_catalog_check(const moq_alloc_t *alloc,
@@ -1281,8 +1287,8 @@ MOQ_API moq_result_t moq_msf_track_locmaf_check(const moq_msf_track_t *track,
  * Full Track Names are unique within tracks and, separately, within
  * publish_tracks, which are emitted after tracks and before initDataList.
  * MOQ_ERR_INVAL also covers a struct_size that covers part of the block at
- * `revision`, a revision this build does not know, and publish_tracks on a
- * delta.
+ * `revision`, and publish_tracks on a delta. A revision this build does not
+ * support is MOQ_ERR_UNSUPPORTED.
  */
 MOQ_API moq_result_t moq_msf_catalog_encode(const moq_alloc_t *alloc,
                                               const moq_msf_catalog_t *cat,

@@ -263,39 +263,41 @@ static moq_msf_version_form_t catalog_version_form(const moq_msf_catalog_t *cat)
  * MOQ_MSF_VERSION_FORM_DRAFT_NAME, "draft-01" (5.1.1's convention for
  * catalogs against an Internet-Draft release). The parser accepts both and the
  * pre-01 numeric form (1) for LEGACY COMPATIBILITY ONLY (MSF-00 emitted a JSON
- * number), and reports the form in *form. Anything else -- other versions,
- * other or malformed draft strings, empty, or a non-string/non-number -- is
- * unsupported; per §5.1.1 a subscriber MUST NOT parse a version it does not
- * understand.
+ * number), and reports the form in *form. A version is a String (5.1.1), or
+ * a Number in the MSF-00 form; any other of those -- another version, another
+ * number, a draft name spelled another way -- is one this parser does not
+ * understand, and per §5.1.1 a subscriber MUST NOT parse it:
+ * MOQ_ERR_UNSUPPORTED. An empty string, or any other JSON value, is not a
+ * version at all: MOQ_ERR_PROTO.
  */
-static bool version_is_supported(const json_object_element_t *e,
-                                 bool allow_r02,
-                                 moq_msf_version_form_t *form,
-                                 moq_msf_revision_t *rev)
+static moq_result_t catalog_version_read(const json_object_element_t *e,
+                                         bool allow_r02,
+                                         moq_msf_version_form_t *form,
+                                         moq_msf_revision_t *rev)
 {
     json_string_t *s = json_value_as_string(e->value);
     *rev = MOQ_MSF_REVISION_01;
     if (s) {
-        if (str_eq(s, "1")) { *form = MOQ_MSF_VERSION_FORM_NUMERAL; return true; }
+        if (s->string_size == 0) return MOQ_ERR_PROTO;
+        if (str_eq(s, "1")) { *form = MOQ_MSF_VERSION_FORM_NUMERAL; return MOQ_OK; }
         if (str_eq(s, "draft-01")) {
             *form = MOQ_MSF_VERSION_FORM_DRAFT_NAME;
-            return true;
+            return MOQ_OK;
         }
         /* MSF-02 5.1.1: "draft-02", understood only by a caller whose
          * catalog struct holds the MSF-02 block. */
         if (allow_r02 && str_eq(s, "draft-02")) {
             *form = MOQ_MSF_VERSION_FORM_DRAFT_NAME;
             *rev = MOQ_MSF_REVISION_02;
-            return true;
+            return MOQ_OK;
         }
-        return false;
+        return MOQ_ERR_UNSUPPORTED;
     }
+    if (!json_value_as_number(e->value)) return MOQ_ERR_PROTO;
     int v = 0;
-    if (get_int(e, &v) && v == MOQ_MSF_VERSION) {   /* legacy MSF-00 numeric */
-        *form = MOQ_MSF_VERSION_FORM_NUMERAL;
-        return true;
-    }
-    return false;
+    if (!get_int(e, &v) || v != MOQ_MSF_VERSION) return MOQ_ERR_UNSUPPORTED;
+    *form = MOQ_MSF_VERSION_FORM_NUMERAL;            /* legacy MSF-00 numeric */
+    return MOQ_OK;
 }
 
 /*
@@ -1439,8 +1441,9 @@ static moq_result_t parse_doc(const moq_alloc_t *alloc, moq_bytes_t json,
     for (json_object_element_t *e = top->start; e; e = e->next) {
         if (str_eq(e->name, "version")) {
             hdr->root_keys |= MSF_ROOT_VERSION;
-            if (!version_is_supported(e, full, &out->version_form, &pc.rev))
-                goto fail;
+            moq_result_t vrc = catalog_version_read(e, full, &out->version_form,
+                                                    &pc.rev);
+            if (vrc != MOQ_OK) { rc = vrc; goto fail; }
             out->version = MOQ_MSF_VERSION;
             got_version = true;
         } else if (str_eq(e->name, "tracks")) {
@@ -2115,7 +2118,7 @@ static moq_result_t apply_run(const moq_alloc_t *alloc,
     if (!delta->delta_update) return MOQ_ERR_INVAL;   /* delta must be a delta */
     moq_msf_revision_t rev = moq_msf_catalog_revision_of(base);
     if (!moq_msf_revision_supported(rev))
-        return MOQ_ERR_INVAL;
+        return MOQ_ERR_UNSUPPORTED;
     /* Never downgrade an MSF-02 catalog into the MSF-01 extent. */
     if (rev == MOQ_MSF_REVISION_02 &&
         (in->legacy || moq_msf_extent_of(out_size) != MSF_EXTENT_FULL))
@@ -4179,7 +4182,7 @@ static moq_result_t catalog_encode_impl(const moq_alloc_t *alloc,
         return MOQ_ERR_INVAL;
     moq_msf_revision_t rev = moq_msf_catalog_revision_of(cat);
     if (!moq_msf_revision_supported(rev))
-        return MOQ_ERR_INVAL;
+        return MOQ_ERR_UNSUPPORTED;
 
     /* The version form is a closed authoring input: absent (a caller struct
      * that ends before it) or NUMERAL selects "1", DRAFT_NAME selects

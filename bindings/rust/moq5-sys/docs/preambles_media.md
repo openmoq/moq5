@@ -34,12 +34,14 @@ with D22. LOC-05 is LOC-04 plus the Codec String property (0x11); its
 other property definitions are unchanged, and its Key-Value-Pair grammar
 is draft-22 section 8.3's. Pairing it with draft 22 claims nothing about
 draft 23. The LOC revision is not negotiated, so the caller names it.
-There is no default: an unsupported or unknown
-version -- including 0 -- FAILS CLOSED with MOQ_ERR_INVAL rather than
-guessing a codec, and so does a revision paired with a version it is not
-registered for (LOC-01 ids on draft 22, LOC-04 or LOC-05 ids on draft 16
-or 18). A future draft becomes usable here only when its row is
-deliberately registered in the table.
+There is no default: every refusal FAILS CLOSED rather than guessing a
+codec. A version or revision of 0 names none and is MOQ_ERR_INVAL, and so
+is a revision paired with a version it is not registered for (LOC-01 ids
+on draft 22, LOC-04 or LOC-05 ids on draft 16 or 18). Any other version or
+revision the table does not register -- an unknown or future draft,
+LOC-02 -- is one this build does not support: MOQ_ERR_UNSUPPORTED. A
+future draft becomes usable here only when its row is deliberately
+registered in the table.
 ```
 
 ## moq/cmaf.h

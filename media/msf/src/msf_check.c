@@ -179,7 +179,7 @@ moq_result_t moq_msf_catalog_check(const moq_alloc_t *alloc,
         return MOQ_ERR_INVAL;
     moq_msf_revision_t rev = moq_msf_catalog_revision_of(cat);
     if (!moq_msf_revision_supported(rev))
-        return MOQ_ERR_INVAL;
+        return MOQ_ERR_UNSUPPORTED;
     moq_msf_validate_cfg_t c;
     moq_result_t rc = moq_msf_read_validate_cfg(cfg, &c);
     if (rc < 0) return rc;

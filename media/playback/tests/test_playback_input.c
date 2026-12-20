@@ -1389,7 +1389,9 @@ static void test_track_cfg_version_rules(void)
     tc.transport_version = 0;
     CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_INVAL);
     tc.transport_version = 17;
-    CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_INVAL);
+    CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_UNSUPPORTED);
+    tc.transport_version = 99;
+    CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_UNSUPPORTED);
 
     static const uint8_t props[2] = { 0, 0 };
     tc.transport_version = MOQ_VERSION_DRAFT_18;

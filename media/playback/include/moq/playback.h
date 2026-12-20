@@ -242,8 +242,9 @@ typedef struct moq_playback_track_cfg {
      * 22. It selects the LOC companion and its property codec: LOC-01 on
      * drafts 16 and 18, LOC-04 on draft 22 unless loc_profile names LOC-05.
      * A caller whose struct_size does
-     * not cover it gets draft 16. A covered value must be one of the three;
-     * zero is refused rather than read as draft 16. */
+     * not cover it gets draft 16. A covered zero is refused (MOQ_ERR_INVAL)
+     * rather than read as draft 16, and any value but the three is a draft
+     * this build does not support (MOQ_ERR_UNSUPPORTED). */
     uint32_t                   transport_version;
 
     /* Draft 22 only: the track's LOC properties (LOC-04, or LOC-05 when
@@ -269,8 +270,9 @@ typedef struct moq_playback_track_cfg {
      * properties and objects with. 0, and a caller whose struct_size does
      * not cover it, take the draft's own: LOC-01 on drafts 16 and 18,
      * LOC-04 on draft 22. MOQ_LOC_PROFILE_05 (draft 22 only) also reads the
-     * Codec String; any other value, or a revision of another draft, is
-     * MOQ_ERR_INVAL. push_parsed takes the revision the record was parsed
+     * Codec String. A revision of another draft is MOQ_ERR_INVAL; any other
+     * value is a revision this build does not support, MOQ_ERR_UNSUPPORTED.
+     * push_parsed takes the revision the record was parsed
      * with: its codec_string block, when covered. */
 #ifdef __cplusplus
     alignas(uint64_t)
@@ -570,9 +572,11 @@ MOQ_API void moq_playback_destroy(moq_playback_t *pb);
 /*
  * Returns MOQ_OK; MOQ_ERR_INVAL on a NULL argument, a struct_size below the
  * v0 floor, an unknown media type or packaging, a covered transport_version
- * that is not 16, 18 or 22, non-empty track_properties on drafts 16/18,
- * a span with NULL data and non-zero length, or configuration bytes over
- * max_track_config_bytes; MOQ_ERR_PROTO when a CMAF init segment or the
+ * of 0, a loc_profile of another draft, non-empty track_properties on drafts
+ * 16/18, a span with NULL data and non-zero length, or configuration bytes
+ * over max_track_config_bytes; MOQ_ERR_UNSUPPORTED for a covered
+ * transport_version other than 16, 18 or 22, or a loc_profile this build
+ * does not support; MOQ_ERR_PROTO when a CMAF init segment or the
  * draft-22 track_properties do not parse; MOQ_ERR_NOMEM; MOQ_ERR_WOULD_BLOCK
  * when every track slot is in use. A failed call consumes no slot and
  * retains nothing.

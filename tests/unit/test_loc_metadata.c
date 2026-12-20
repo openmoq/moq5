@@ -287,15 +287,46 @@ static int sizes_and_arguments(void)
         for (size_t i = written; i < sizeof(f); ++i)
             MOQ_TEST_CHECK(((uint8_t *)&f)[i] == 0xa5);
     }
-    const moq_version_t versions[] = {(moq_version_t)0, (moq_version_t)19, D16, D18, D22};
-    const moq_loc_profile_t profiles[] = {(moq_loc_profile_t)0, MOQ_LOC_PROFILE_02, P04, P04, P01};
-    for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); ++i) {
+    /* A version or revision of 0 names none and a supported pair that does
+     * not go together is a caller error; a version or revision this build
+     * does not support is UNSUPPORTED. Every refusal writes nothing. */
+    static const struct {
+        moq_version_t version;
+        moq_loc_profile_t profile;
+        moq_result_t want;
+    } refused[] = {
+        {(moq_version_t)0, (moq_loc_profile_t)0, MOQ_ERR_INVAL},
+        {(moq_version_t)0, P04, MOQ_ERR_INVAL},
+        {D22, (moq_loc_profile_t)0, MOQ_ERR_INVAL},
+        {(moq_version_t)19, (moq_loc_profile_t)0, MOQ_ERR_INVAL},
+        {D16, P04, MOQ_ERR_INVAL},
+        {D18, P04, MOQ_ERR_INVAL},
+        {D22, P01, MOQ_ERR_INVAL},
+        {(moq_version_t)19, MOQ_LOC_PROFILE_02, MOQ_ERR_UNSUPPORTED},
+        {(moq_version_t)19, P04, MOQ_ERR_UNSUPPORTED},
+        {(moq_version_t)17, P01, MOQ_ERR_UNSUPPORTED},
+        {D16, MOQ_LOC_PROFILE_02, MOQ_ERR_UNSUPPORTED},
+        {D22, MOQ_LOC_PROFILE_02, MOQ_ERR_UNSUPPORTED},
+        {D22, (moq_loc_profile_t)3, MOQ_ERR_UNSUPPORTED},
+        {D22, (moq_loc_profile_t)6, MOQ_ERR_UNSUPPORTED},
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) {
         memset(&f, 0xa5, sizeof(f));
-        MOQ_TEST_CHECK_EQ_INT(moq_loc_parse_metadata(versions[i], profiles[i],
-            empty, &f.m, sizeof(f.m)), MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT(moq_loc_parse_metadata(refused[i].version,
+            refused[i].profile, empty, &f.m, sizeof(f.m)), refused[i].want);
         for (size_t j = 0; j < sizeof(f); ++j)
             MOQ_TEST_CHECK(((uint8_t *)&f)[j] == 0xa5);
+        moq_loc_ext_t ext;
+        memset(&ext, 0xa5, sizeof(ext));
+        MOQ_TEST_CHECK_EQ_INT(moq_loc_parse_metadata_ex(refused[i].version,
+            refused[i].profile, empty, &f.m, sizeof(f.m), &ext, sizeof(ext)),
+            refused[i].want);
+        for (size_t j = 0; j < sizeof(ext); ++j)
+            MOQ_TEST_CHECK(((uint8_t *)&ext)[j] == 0xa5);
     }
+    /* A caller error in the arguments is INVAL whatever the version. */
+    MOQ_TEST_CHECK_EQ_INT(moq_loc_parse_metadata((moq_version_t)19, P04, empty,
+        NULL, sizeof(f.m)), MOQ_ERR_INVAL);
     MOQ_TEST_CHECK_EQ_INT(moq_loc_parse_metadata(D22, P04, empty, NULL,
         sizeof(f.m)), MOQ_ERR_INVAL);
     memset(&f, 0xa5, sizeof(f));
@@ -352,7 +383,12 @@ static int validation_and_allocation(void)
     MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata(&alloc, D22, P04, NULL, &out), MOQ_ERR_INVAL);
     MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata(&alloc, D22, P04, &m, NULL), MOQ_ERR_INVAL);
     MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata(&alloc, (moq_version_t)0, P04, &m, &out), MOQ_ERR_INVAL);
+    MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata(&alloc, D22, (moq_loc_profile_t)0, &m, &out), MOQ_ERR_INVAL);
     MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata(&alloc, D22, P01, &m, &out), MOQ_ERR_INVAL);
+    MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata(&alloc, (moq_version_t)19, P04, &m, &out), MOQ_ERR_UNSUPPORTED);
+    MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata(&alloc, D22, MOQ_LOC_PROFILE_02, &m, &out), MOQ_ERR_UNSUPPORTED);
+    MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata_ex(&alloc, (moq_version_t)17, P01, &m, NULL, &out), MOQ_ERR_UNSUPPORTED);
+    MOQ_TEST_CHECK_EQ_INT(moq_loc_encode_metadata(NULL, (moq_version_t)19, P04, &m, &out), MOQ_ERR_INVAL);
     MOQ_TEST_CHECK(out == sentinel && state.alloc_count == 0);
     /* Exact four-byte heap input: the stamp is the only covered field. */
     uint32_t *short_input = malloc(sizeof(*short_input));

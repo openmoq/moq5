@@ -500,12 +500,12 @@ int main(void)
         MOQ_TEST_CHECK_EQ_INT(moq_session_create(&cfg, 0, &s), MOQ_OK);
         moq_session_destroy(s);
 
-        /* Unknown nonzero version → ERR_INVAL. */
+        /* A nonzero version this build does not support: UNSUPPORTED. */
         cfg = MOQ_SESSION_CFG_INIT;
         cfg.alloc = &alloc;
         cfg.perspective = MOQ_PERSPECTIVE_CLIENT;
         cfg.version = (moq_version_t)9999;
-        MOQ_TEST_CHECK_EQ_INT(moq_session_create(&cfg, 0, &s), MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT(moq_session_create(&cfg, 0, &s), MOQ_ERR_UNSUPPORTED);
         MOQ_TEST_CHECK(s == NULL);
 
         MOQ_TEST_CHECK_EQ_INT((int)alloc_state.balance, 0);

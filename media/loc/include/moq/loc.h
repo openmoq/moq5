@@ -35,12 +35,14 @@
  * other property definitions are unchanged, and its Key-Value-Pair grammar
  * is draft-22 section 8.3's. Pairing it with draft 22 claims nothing about
  * draft 23. The LOC revision is not negotiated, so the caller names it.
- * There is no default: an unsupported or unknown
- * version -- including 0 -- FAILS CLOSED with MOQ_ERR_INVAL rather than
- * guessing a codec, and so does a revision paired with a version it is not
- * registered for (LOC-01 ids on draft 22, LOC-04 or LOC-05 ids on draft 16
- * or 18). A future draft becomes usable here only when its row is
- * deliberately registered in the table.
+ * There is no default: every refusal FAILS CLOSED rather than guessing a
+ * codec. A version or revision of 0 names none and is MOQ_ERR_INVAL, and so
+ * is a revision paired with a version it is not registered for (LOC-01 ids
+ * on draft 22, LOC-04 or LOC-05 ids on draft 16 or 18). Any other version or
+ * revision the table does not register -- an unknown or future draft,
+ * LOC-02 -- is one this build does not support: MOQ_ERR_UNSUPPORTED. A
+ * future draft becomes usable here only when its row is deliberately
+ * registered in the table.
  */
 
 #include <stddef.h>
@@ -154,9 +156,12 @@ MOQ_API void moq_loc_headers_init(moq_loc_headers_t *h);
  *
  * Returns MOQ_OK on success.
  * Returns MOQ_ERR_INVAL if out is NULL, data is NULL with len > 0,
- *   transport_version is not D16/18, or profile is not LOC-01. The version is
- *   checked even for an EMPTY property block: a caller that cannot name
- *   its codec is refused whether or not there is anything to decode.
+ *   transport_version or profile is 0, or the pair is a supported one this
+ *   legacy call does not take (draft 22, LOC-04, LOC-05).
+ * Returns MOQ_ERR_UNSUPPORTED for a transport_version or profile this build
+ *   does not support (LOC-02 included). The version is checked even for an
+ *   EMPTY property block: a caller that cannot name its codec is refused
+ *   whether or not there is anything to decode.
  * Returns MOQ_ERR_PROTO on malformed data.
  */
 MOQ_API moq_result_t moq_loc_parse(moq_version_t transport_version,
@@ -178,10 +183,12 @@ MOQ_API moq_result_t moq_loc_parse(moq_version_t transport_version,
  *
  * If no fields are set, returns MOQ_OK with *out_properties = NULL.
  * Returns MOQ_ERR_INVAL on invalid input (audio level > 127,
- *   temporal_id > 7, NULL alloc or out_properties, an unregistered
- *   transport_version, a profile other than the one the table selects
- *   for it, a value the selected codec cannot represent, or a field the
- *   selected revision has no id for: timescale on LOC-01).
+ *   temporal_id > 7, NULL alloc or out_properties, a transport_version or
+ *   profile of 0, a supported pair this legacy call does not take (draft 22,
+ *   LOC-04, LOC-05), a value the selected codec cannot represent, or a field
+ *   the selected revision has no id for: timescale on LOC-01).
+ * Returns MOQ_ERR_UNSUPPORTED for a transport_version or profile this build
+ *   does not support (LOC-02 included).
  *   The version is checked BEFORE the field set, so a caller
  *   with nothing to encode is still refused an unknown codec.
  * Returns MOQ_ERR_NOMEM on allocation failure.
@@ -224,8 +231,10 @@ typedef struct moq_loc_metadata {
 /* Clears/stamps min(size, library size); size < 4 writes nothing. */
 MOQ_API void moq_loc_metadata_init_sized(moq_loc_metadata_t *out, size_t size);
 
-/* Explicit LOC01+D16/18, or LOC04 or LOC05 with D22; unknown/mismatched pairs
- * are INVAL. Exactly moq_loc_parse_metadata_ex with ext NULL: on LOC05 the
+/* Explicit LOC01+D16/18, or LOC04 or LOC05 with D22. After the output and
+ * input arguments, a version or revision of 0 or a mismatched pair is INVAL,
+ * and a version or revision this build does not support is UNSUPPORTED.
+ * Exactly moq_loc_parse_metadata_ex with ext NULL: on LOC05 the
  * Codec String is still a known property, validated (and a duplicate refused)
  * although this call does not report it.
  * No input output-stamp is required. Size below the full v0 floor or invalid
@@ -244,6 +253,8 @@ MOQ_API moq_result_t moq_loc_parse_metadata(moq_version_t transport_version,
 
 /* Exactly moq_loc_encode_metadata_ex with ext NULL.
  * Requires input struct_size >= full v0; reads only the covered library prefix.
+ * After those arguments, the version and revision are refused as
+ * moq_loc_parse_metadata refuses them.
  * Unknown present bits, reserved bytes, invalid spans/marking lengths or an
  * unrepresentable integer => INVAL, before allocation. LOC01 timescale/audio
  * config, or multi-byte marking with an unrepresentable leading zero, =>

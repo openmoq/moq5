@@ -317,16 +317,19 @@ MOQ_API void moq_media_parsed_object_init_sized(moq_media_parsed_object_t *out,
  * When the field IS fully covered the caller owns it and must name a
  * supported version: 0 is INVALID and does not masquerade as draft-16,
  * so a caller who cleared the struct by hand is refused rather than
- * silently given a codec.
+ * silently given a codec, and a version this build does not parse is
+ * UNSUPPORTED.
  *
  * Returns MOQ_OK on success.
  * MPEG2TS requires parse_sized below, with explicit packet-size context.
  * LOCMAF is never parsed here (MOQ_ERR_UNSUPPORTED, see
  * MOQ_MEDIA_PACKAGING_LOCMAF).
  * Returns MOQ_ERR_INVAL on bad struct_size, NULL required pointers,
- *   a covered-but-unsupported transport_version,
+ *   a covered transport_version of 0,
  *   invalid packaging/media_type, terminal with payload, normal
  *   without payload, or CMAF with zero timescale.
+ * Returns MOQ_ERR_UNSUPPORTED for a covered transport_version this build
+ *   does not parse.
  * Returns MOQ_ERR_PROTO on media-level parse failure; if drop_reason
  *   is non-NULL, it is set to the specific reason. A CMAF object whose first
  *   chunk has no samples (trun sample_count 0, the event-only chunk of
@@ -390,11 +393,11 @@ typedef struct moq_media_object_parse_cfg {
 
 /* Explicit LEGACY_MSF01_LOC01+D16/18, or D22_MSF01_LOC04_PUBLIC or
  * D22_MSF01_LOC05_PUBLIC with D22.
- * Unknown companion/version (AUTO included) or malformed sized config is
- * INVAL; a known but
- * mismatched pair is UNSUPPORTED. D22 requires METADATA_SIZE bytes, and LOC05
- * LOC_EXT_SIZE bytes; shorter output returns UNSUPPORTED before any
- * output/drop-reason store. Legacy pairs require the
+ * An unknown companion (AUTO included), a covered transport_version of 0 or
+ * a malformed sized config is INVAL; a transport_version this build does not
+ * parse is UNSUPPORTED, and so is a known but mismatched pair. D22 requires
+ * METADATA_SIZE bytes, and LOC05 LOC_EXT_SIZE bytes; shorter output returns
+ * UNSUPPORTED before any output/drop-reason store. Legacy pairs require the
  * old V0_SIZE floor. No caller input output-stamp is required.
  * Success copies/stamps min(out_size, library size). Other failures leave out
  * untouched, except BUFFER publishes the required sample_count as on the old

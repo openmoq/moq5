@@ -466,7 +466,8 @@ static void test_refusals(void)
     moq_playback_destroy(pb);
     CHECK(g_balance == 0);
 
-    /* A named revision must belong to the track's draft. */
+    /* A named revision must belong to the track's draft; one this build
+     * does not support is UNSUPPORTED. */
     pb = new_pb(0, 0, 0);
     moq_playback_track_cfg_init(&tc);
     tc.media_type = MOQ_PLAYBACK_MEDIA_VIDEO;
@@ -478,7 +479,11 @@ static void test_refusals(void)
     tc.loc_profile = MOQ_LOC_PROFILE_01;
     CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_INVAL);
     tc.loc_profile = 3;
-    CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_INVAL);
+    CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_UNSUPPORTED);
+    tc.loc_profile = MOQ_LOC_PROFILE_02;
+    CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_UNSUPPORTED);
+    tc.transport_version = (uint32_t)MOQ_VERSION_DRAFT_16;
+    CHECK(moq_playback_add_track(pb, &tc, &t) == MOQ_ERR_UNSUPPORTED);
     moq_playback_destroy(pb);
     CHECK(g_balance == 0);
 }

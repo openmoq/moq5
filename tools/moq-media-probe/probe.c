@@ -558,19 +558,19 @@ static bool do_catalog(const moq_alloc_t *alloc, const char *json, size_t json_l
     moq_bytes_t in = { (const uint8_t *)json, json_len };
     moq_msf_catalog_t cat;
     moq_result_t rc = moq_msf_catalog_parse(alloc, in, &cat);
-    if (rc == MOQ_ERR_NOMEM || rc == MOQ_ERR_INVAL) {
-        out_err->stage = "internal"; out_err->category = "internal";
-        out_err->message = "the catalog parser could not run (allocation/argument failure)";
-        return false;
-    }
-    if (rc == MOQ_ERR_PROTO) {
-        /* JSON was already confirmed well-formed above, so this is semantic. */
+    if (rc == MOQ_ERR_PROTO || rc == MOQ_ERR_UNSUPPORTED) {
+        /* JSON was already confirmed well-formed above, so this is semantic:
+         * a malformed catalog, or a version the parser does not understand. */
         out_err->stage = "semantic"; out_err->category = "catalog-invalid";
         out_err->message = "well-formed JSON but not a valid/supported catalog "
                            "(missing required field or unsupported version)";
         return false;
     }
-    /* rc == MOQ_OK */
+    if (rc != MOQ_OK) {
+        out_err->stage = "internal"; out_err->category = "internal";
+        out_err->message = "the catalog parser could not run (allocation/argument failure)";
+        return false;
+    }
     bool is_delta = cat.delta_update != NULL;
     if (want_delta && !is_delta) {
         moq_msf_catalog_cleanup(alloc, &cat);

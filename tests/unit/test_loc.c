@@ -58,15 +58,15 @@ int main(void)
         MOQ_TEST_CHECK(moq_loc_parse(D16, P01, bad, &h) == MOQ_ERR_INVAL);
     }
 
-    /* -- invalid profile parse returns INVAL ------------------------- */
+    /* -- parse: profile 0 names none; 99 is no revision this build has */
     {
         moq_loc_headers_t h;
         moq_bytes_t empty = { NULL, 0 };
         MOQ_TEST_CHECK(moq_loc_parse(D16, (moq_loc_profile_t)0, empty, &h) == MOQ_ERR_INVAL);
-        MOQ_TEST_CHECK(moq_loc_parse(D16, (moq_loc_profile_t)99, empty, &h) == MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(moq_loc_parse(D16, (moq_loc_profile_t)99, empty, &h) == MOQ_ERR_UNSUPPORTED);
     }
 
-    /* -- invalid profile encode returns INVAL ------------------------ */
+    /* -- encode: the same two profiles ------------------------------- */
     {
         moq_loc_headers_t h;
         moq_loc_headers_init(&h);
@@ -76,18 +76,18 @@ int main(void)
         moq_rcbuf_t *out = NULL;
         MOQ_TEST_CHECK(moq_loc_encode(alloc, D16, (moq_loc_profile_t)0, &h, &out) == MOQ_ERR_INVAL);
         MOQ_TEST_CHECK(out == NULL);
-        MOQ_TEST_CHECK(moq_loc_encode(alloc, D16, (moq_loc_profile_t)99, &h, &out) == MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(moq_loc_encode(alloc, D16, (moq_loc_profile_t)99, &h, &out) == MOQ_ERR_UNSUPPORTED);
         MOQ_TEST_CHECK(out == NULL);
     }
 
-    /* -- LOC-02 parse returns INVAL (D18 codec not available) --------- */
+    /* -- LOC-02 is reserved, not implemented: parse ------------------ */
     {
         moq_loc_headers_t h;
         moq_bytes_t empty = { NULL, 0 };
-        MOQ_TEST_CHECK(moq_loc_parse(D16, P02, empty, &h) == MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(moq_loc_parse(D16, P02, empty, &h) == MOQ_ERR_UNSUPPORTED);
     }
 
-    /* -- LOC-02 encode returns INVAL --------------------------------- */
+    /* -- LOC-02 encode ----------------------------------------------- */
     {
         moq_loc_headers_t h;
         moq_loc_headers_init(&h);
@@ -95,7 +95,7 @@ int main(void)
         h.timestamp = 48000;
         const moq_alloc_t *alloc = moq_alloc_default();
         moq_rcbuf_t *out = NULL;
-        MOQ_TEST_CHECK(moq_loc_encode(alloc, D16, P02, &h, &out) == MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(moq_loc_encode(alloc, D16, P02, &h, &out) == MOQ_ERR_UNSUPPORTED);
         MOQ_TEST_CHECK(out == NULL);
     }
 
@@ -1204,7 +1204,8 @@ int main(void)
         }
     }
 
-    /* -- Unknown and unregistered versions fail closed ----------------- */
+    /* -- Unknown and unregistered versions fail closed: 0 names none
+     * (INVAL), any other is a draft this build does not support. ------ */
     {
         const moq_alloc_t *alloc = moq_alloc_default();
         static const moq_version_t bad_versions[] = {
@@ -1213,6 +1214,8 @@ int main(void)
         };
         for (size_t i = 0;
              i < sizeof(bad_versions) / sizeof(bad_versions[0]); i++) {
+            const moq_result_t want = bad_versions[i] == (moq_version_t)0
+                                          ? MOQ_ERR_INVAL : MOQ_ERR_UNSUPPORTED;
             moq_loc_headers_t h;
             moq_loc_headers_init(&h);
             h.has_timestamp = true;
@@ -1220,7 +1223,7 @@ int main(void)
 
             moq_rcbuf_t *out = NULL;
             MOQ_TEST_CHECK(moq_loc_encode(alloc, bad_versions[i], P01, &h,
-                                          &out) == MOQ_ERR_INVAL);
+                                          &out) == want);
             MOQ_TEST_CHECK(out == NULL);
 
             /* An EMPTY property block is refused too: a caller that cannot
@@ -1229,12 +1232,12 @@ int main(void)
             moq_loc_headers_t parsed;
             moq_bytes_t empty = { NULL, 0 };
             MOQ_TEST_CHECK(moq_loc_parse(bad_versions[i], P01, empty,
-                                         &parsed) == MOQ_ERR_INVAL);
+                                         &parsed) == want);
 
             static const uint8_t bytes[] = { 0x02, 0x21 };
             moq_bytes_t span = { bytes, sizeof(bytes) };
             MOQ_TEST_CHECK(moq_loc_parse(bad_versions[i], P01, span,
-                                         &parsed) == MOQ_ERR_INVAL);
+                                         &parsed) == want);
         }
     }
 
@@ -1253,7 +1256,7 @@ int main(void)
         MOQ_TEST_CHECK(moq_loc_parse(D22, P01, empty, &h) == MOQ_ERR_INVAL);
         MOQ_TEST_CHECK(moq_loc_parse(D16, P04, empty, &h) == MOQ_ERR_INVAL);
         MOQ_TEST_CHECK(moq_loc_parse(D18, P04, empty, &h) == MOQ_ERR_INVAL);
-        MOQ_TEST_CHECK(moq_loc_parse(D22, P02, empty, &h) == MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(moq_loc_parse(D22, P02, empty, &h) == MOQ_ERR_UNSUPPORTED);
         MOQ_TEST_CHECK(moq_loc_parse(D22, P04, empty, &h) == MOQ_ERR_INVAL);
 
         const moq_alloc_t *alloc = moq_alloc_default();

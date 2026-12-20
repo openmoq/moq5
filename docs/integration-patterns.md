@@ -184,8 +184,9 @@ moq_result_t rc = moq_msf_track_to_media_info_sized(
  * initData, cmaf_init.codec_config is that extradata and every other field
  * stays zero; without initData init_buf is NULL and cmaf_init is zeroed.
  *
- * An unobserved (0) or unsupported version is MOQ_ERR_INVAL here rather
- * than a silent draft-16 result -- fail closed, do not guess a codec. */
+ * An unobserved version (0) is MOQ_ERR_INVAL and an unsupported version is
+ * MOQ_ERR_UNSUPPORTED here rather than a silent draft-16 result -- fail
+ * closed, do not guess a codec. */
 
 /* Or set up manually from app config: */
 moq_media_track_info_init_sized(&track, sizeof(track));

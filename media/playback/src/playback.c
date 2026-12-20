@@ -1028,19 +1028,25 @@ moq_result_t moq_playback_add_track(moq_playback_t *pb,
         return MOQ_ERR_INVAL;
     uint32_t version = tc.transport_version;
     moq_bytes_t track_props = tc.track_properties;
+    if (version == 0) return MOQ_ERR_INVAL;
     if (version != (uint32_t)MOQ_VERSION_DRAFT_16 &&
         version != (uint32_t)MOQ_VERSION_DRAFT_18 &&
         version != (uint32_t)MOQ_VERSION_DRAFT_22)
-        return MOQ_ERR_INVAL;
+        return MOQ_ERR_UNSUPPORTED;
     if (track_props.len > 0 && !track_props.data) return MOQ_ERR_INVAL;
     if (track_props.len > 0 && version != (uint32_t)MOQ_VERSION_DRAFT_22)
         return MOQ_ERR_INVAL;
-    /* 0 selects the draft's own revision; a named one must belong to it. */
+    /* 0 selects the draft's own revision; a named one must be a revision
+     * this build has and belong to the draft. */
     uint32_t loc_profile = tc.loc_profile;
     bool d22 = version == (uint32_t)MOQ_VERSION_DRAFT_22;
     if (loc_profile == 0)
         loc_profile = d22 ? (uint32_t)MOQ_LOC_PROFILE_04
                           : (uint32_t)MOQ_LOC_PROFILE_01;
+    else if (loc_profile != (uint32_t)MOQ_LOC_PROFILE_01 &&
+             loc_profile != (uint32_t)MOQ_LOC_PROFILE_04 &&
+             loc_profile != (uint32_t)MOQ_LOC_PROFILE_05)
+        return MOQ_ERR_UNSUPPORTED;
     else if (d22 ? loc_profile != (uint32_t)MOQ_LOC_PROFILE_04 &&
                    loc_profile != (uint32_t)MOQ_LOC_PROFILE_05
                  : loc_profile != (uint32_t)MOQ_LOC_PROFILE_01)

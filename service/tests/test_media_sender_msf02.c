@@ -1379,14 +1379,15 @@ static void test_cfg_old_size(void)
             moq_media_sender_test_free(s);
         }
     }
-    /* Unknown values fail creation; a partial cover of one is not read. */
+    /* Values this build does not support fail creation (UNSUPPORTED); a
+     * partial cover of one is not read. */
     static const uint32_t unknown[] = { 2u, 3u, UINT32_MAX };
     for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
         moq_media_sender_cfg_t c = full;
         c.catalog_revision = unknown[i];
         moq_media_sender_t *s = (moq_media_sender_t *)(uintptr_t)1;
         MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_test_construct(&c, &s),
-                              (int)MOQ_ERR_INVAL);
+                              (int)MOQ_ERR_UNSUPPORTED);
         MOQ_TEST_CHECK(s == NULL);
         if (s && s != (moq_media_sender_t *)(uintptr_t)1)
             moq_media_sender_test_free(s);

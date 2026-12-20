@@ -107,11 +107,18 @@ int main(void)
         moq_session_destroy(s);
     }
     {
-        /* Unregistered version: no profile -> refused. */
-        moq_result_t rc;
-        moq_session_t *s = try_create((moq_version_t)99, &rc);
-        MOQ_TEST_CHECK(rc != MOQ_OK);
-        MOQ_TEST_CHECK(s == NULL);
+        /* Unregistered versions: no profile, so this build does not
+         * support them. */
+        static const moq_version_t unregistered[] = {
+            (moq_version_t)1, (moq_version_t)17, (moq_version_t)19,
+            (moq_version_t)99,
+        };
+        for (size_t i = 0; i < sizeof(unregistered) / sizeof(unregistered[0]); i++) {
+            moq_result_t rc;
+            moq_session_t *s = try_create(unregistered[i], &rc);
+            MOQ_TEST_CHECK_EQ_INT(rc, MOQ_ERR_UNSUPPORTED);
+            MOQ_TEST_CHECK(s == NULL);
+        }
     }
 
     /* == Every profile self-reports the version it was looked up by ===== *

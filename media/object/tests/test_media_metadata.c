@@ -735,7 +735,12 @@ static int explicit_pairs_and_inputs(void)
         {MOQ_VERSION_DRAFT_16, MOQ_MEDIA_COMPANION_D22_MSF01_LOC04_PUBLIC, MOQ_ERR_UNSUPPORTED},
         {MOQ_VERSION_DRAFT_18, MOQ_MEDIA_COMPANION_D22_MSF01_LOC04_PUBLIC, MOQ_ERR_UNSUPPORTED},
         {(moq_version_t)0, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01, MOQ_ERR_INVAL},
-        {(moq_version_t)17, MOQ_MEDIA_COMPANION_D22_MSF01_LOC04_PUBLIC, MOQ_ERR_INVAL},
+        {(moq_version_t)17, MOQ_MEDIA_COMPANION_D22_MSF01_LOC04_PUBLIC, MOQ_ERR_UNSUPPORTED},
+        {(moq_version_t)17, MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01, MOQ_ERR_UNSUPPORTED},
+        {(moq_version_t)99, MOQ_MEDIA_COMPANION_D22_MSF01_LOC05_PUBLIC, MOQ_ERR_UNSUPPORTED},
+        /* A companion that names none is refused before the version. */
+        {(moq_version_t)17, UINT32_MAX, MOQ_ERR_INVAL},
+        {(moq_version_t)0, MOQ_MEDIA_COMPANION_D22_MSF01_LOC04_PUBLIC, MOQ_ERR_INVAL},
         {MOQ_VERSION_DRAFT_22, UINT32_MAX, MOQ_ERR_INVAL},
         /* AUTO is a service config value; the parser takes a resolved one. */
         {MOQ_VERSION_DRAFT_22, MOQ_MEDIA_COMPANION_AUTO, MOQ_ERR_INVAL},

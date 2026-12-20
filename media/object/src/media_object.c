@@ -48,22 +48,25 @@ _Static_assert(offsetof(moq_media_object_parse_cfg_t, catalog_codec) >=
  * Which transport draft's integer codec this track's LOC properties are
  * written in. An old caller -- struct_size exactly the frozen v0 prefix --
  * cannot express one, and keeps the legacy standalone draft-16 contract.
- * A caller whose struct_size COVERS the field owns it: 0 or any
- * unsupported value is rejected rather than being read as draft-16.
+ * A caller whose struct_size COVERS the field owns it, and neither refusal
+ * is read as draft-16: 0 names no version (MOQ_ERR_INVAL), and any other
+ * value but 16, 18 and 22 is one this build does not parse
+ * (MOQ_ERR_UNSUPPORTED).
  */
-static bool track_transport_version(const moq_media_track_info_t *track,
-                                    moq_version_t *out)
+static moq_result_t track_transport_version(const moq_media_track_info_t *track,
+                                            moq_version_t *out)
 {
     if (track->struct_size < TRACK_INFO_VERSION_SIZE) {
         *out = MOQ_VERSION_DRAFT_16;
-        return true;
+        return MOQ_OK;
     }
+    if (track->transport_version == (moq_version_t)0) return MOQ_ERR_INVAL;
     if (track->transport_version != MOQ_VERSION_DRAFT_16 &&
         track->transport_version != MOQ_VERSION_DRAFT_18 &&
         track->transport_version != MOQ_VERSION_DRAFT_22)
-        return false;
+        return MOQ_ERR_UNSUPPORTED;
     *out = track->transport_version;
-    return true;
+    return MOQ_OK;
 }
 
 /* Exact floor(ticks * 1e6 / scale), without a wide-integer target dependency.
@@ -382,8 +385,8 @@ static moq_result_t media_object_parse_into(
      * properties is refused an unsupported version too -- the check must
      * not depend on whether a LOC block happens to be present. */
     moq_version_t transport_version;
-    if (!track_transport_version(track, &transport_version))
-        return MOQ_ERR_INVAL;
+    moq_result_t version_rc = track_transport_version(track, &transport_version);
+    if (version_rc != MOQ_OK) return version_rc;
     if (!metadata && transport_version == MOQ_VERSION_DRAFT_22)
         return MOQ_ERR_INVAL;
 
@@ -680,11 +683,13 @@ moq_result_t moq_media_object_parse_sized(
     }
     moq_media_companion_profile_t companion_profile = c.companion_profile;
     moq_version_t version;
-    if (!track_transport_version(track, &version) ||
+    moq_result_t version_rc = track_transport_version(track, &version);
+    if (version_rc == MOQ_ERR_INVAL ||
         (companion_profile != MOQ_MEDIA_COMPANION_LEGACY_MSF01_LOC01 &&
          companion_profile != MOQ_MEDIA_COMPANION_D22_MSF01_LOC04_PUBLIC &&
          companion_profile != MOQ_MEDIA_COMPANION_D22_MSF01_LOC05_PUBLIC))
         return MOQ_ERR_INVAL;
+    if (version_rc != MOQ_OK) return version_rc;
     bool loc05 = companion_profile == MOQ_MEDIA_COMPANION_D22_MSF01_LOC05_PUBLIC;
     bool d22 = loc05 ||
                companion_profile == MOQ_MEDIA_COMPANION_D22_MSF01_LOC04_PUBLIC;
