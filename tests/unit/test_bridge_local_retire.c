@@ -23,6 +23,9 @@
  *   - a real FIN the bridge still owes the session goes first and settles the
  *     stream as a FIN (the release path is not taken);
  *   - a stream stopped by an expired done wait is released the same way;
+ *   - a stream whose session entry is not marked stopped when the release is
+ *     first tried keeps its mapping and its receive entry, and both are
+ *     released by a later service pass once the entry is stopped;
  *   - on a still-valid subscription or publication binding the release counts
  *     the stream once toward the done's Stream Count (and the done then
  *     surfaces exactly once); an identity-only record counts nothing;
@@ -422,10 +425,12 @@ static void close_groups(pair_t *p, track_t *t)
 /* -- cases ------------------------------------------------------------ */
 
 enum { RETIRE, RETRY, INLINE, REFUSED, ACTIVE, CONTROL, HELD, FIN_FIRST, EXPIRY, TEARDOWN,
-       COUNT_SUB, COUNT_PUB, FILL_RETIRE, CASE_COUNT };
+       COUNT_SUB, COUNT_PUB, FILL_RETIRE, FETCH_CANCEL, FETCH_TEARDOWN, FETCH_CYCLES, STOPPED_LATE,
+       CASE_COUNT };
 static const char *const case_names[] = { "retire", "retry-order", "inline", "refused",
     "active", "control", "held", "fin-first", "expiry", "teardown", "count-subscription",
-    "count-publication", "fill-retire" };
+    "count-publication", "fill-retire", "fetch-cancel", "fetch-teardown",
+    "fetch-cycles", "stopped-late" };
 
 /* A subscriber cancels one fill of a live subscription: its stream is
  * STOPped (accepted), the publisher's answer is never reported, and the
@@ -657,6 +662,124 @@ static void run_count(pair_t *p, bool publication)
     pump(p, 2);
 }
 
+/* A fetcher cancels a FETCH whose response stream has delivered one Object
+ * and has not ended, on a profile with request streams. The cancel queues
+ * the STOP for that stream itself, so it must also put the stream's receive
+ * entry in the stopped state: the STOP is accepted, the publisher's answer
+ * is never reported, and the transport then finishes the stream. One service
+ * pass releases the mapping and the session's entry. The same holds when
+ * the publisher tears the FETCH down by resetting its request stream
+ * (teardown): the fetcher's session then stops the response stream. */
+static void run_fetch_cancel(pair_t *p, bool teardown)
+{
+    moq_bytes_t nsp[1] = { MOQ_BYTES_LITERAL("live") };
+    moq_fetch_cfg_t fc;
+    moq_fetch_cfg_init(&fc);
+    fc.track_namespace = (moq_namespace_t){ .parts = nsp, .count = 1 };
+    fc.track_name = MOQ_BYTES_LITERAL("t");
+    fc.end_group = 0;
+    fc.end_object = 3;
+    moq_fetch_t fh = MOQ_FETCH_INVALID, sfh = MOQ_FETCH_INVALID;
+    CHECK(moq_session_fetch(p->c, &fc, p->now, &fh) == MOQ_OK);
+    pump(p, 6);
+    moq_event_t ev;
+    bool asked = false;
+    while (moq_session_poll_events(p->sv, &ev, 1) > 0) {
+        if (ev.kind == MOQ_EVENT_FETCH_REQUEST) { sfh = ev.u.fetch_request.fetch; asked = true; }
+        moq_event_cleanup(&ev);
+    }
+    CHECK(asked);
+    if (!asked) return;
+    moq_accept_fetch_cfg_t ac;
+    moq_accept_fetch_cfg_init(&ac);
+    ac.end_group = 0;
+    ac.end_object = 3;
+    CHECK(moq_session_accept_fetch(p->sv, sfh, &ac, p->now) == MOQ_OK);
+    uint8_t body[16];
+    memset(body, 0xd0, sizeof(body));
+    moq_rcbuf_t *pl = NULL;
+    CHECK(moq_rcbuf_create(moq_alloc_default(), body, sizeof(body), &pl) == MOQ_OK);
+    if (!pl) return;
+    moq_fetch_object_cfg_t oc;
+    moq_fetch_object_cfg_init(&oc);
+    oc.publisher_priority = 100;
+    oc.payload = pl;
+    CHECK(moq_session_write_fetch_object(p->sv, sfh, &oc, p->now) == MOQ_OK);
+    moq_rcbuf_decref(pl);
+    pump(p, 4);
+    int objects = 0;
+    while (moq_session_poll_events(p->c, &ev, 1) > 0) {
+        if (ev.kind == MOQ_EVENT_FETCH_OBJECT) objects++;
+        moq_event_cleanup(&ev);
+    }
+    CHECK(objects == 1);
+    /* The response stream: the only active receive entry, between Objects. */
+    int slot = -1;
+    for (size_t i = 0; i < p->c->rx_cap; i++)
+        if (p->c->rx_streams[i].active) slot = (int)i;
+    CHECK(slot >= 0);
+    if (slot < 0) return;
+    CHECK(p->c->rx_streams[slot].parse_state == MOQ_RX_AWAITING_OBJECT);
+    moq_stream_ref_t ref = p->c->rx_streams[slot].stream_ref;
+    bridge_stream_entry_t *e = bridge_find_by_ref(p->cb, ref);
+    CHECK(e != NULL);
+    if (!e) return;
+    uint64_t sid = e->transport_id;
+
+    if (teardown) {
+        /* The FETCH's request stream: the client's only non-control bidi. */
+        uint64_t req = UINT64_MAX;
+        for (uint32_t i = 0; i < p->cb->max_streams; i++)
+            if (p->cb->streams[i].active && is_bidi_id(p->cb->streams[i].transport_id) &&
+                p->cb->streams[i].transport_id != p->client_control_sid)
+                req = p->cb->streams[i].transport_id;
+        CHECK(req != UINT64_MAX);
+        if (req == UINT64_MAX) return;
+        CHECK(moq_transport_bridge_on_peer_stream_reset(p->cb, req, 0x1, ++p->now) == MOQ_OK);
+        CHECK(moq_session_fetch_cancel(p->c, fh, ++p->now) == MOQ_ERR_STALE_HANDLE);
+    } else {
+        CHECK(moq_session_fetch_cancel(p->c, fh, ++p->now) == MOQ_OK);
+    }
+    CHECK(session_owner(p->c, ref) == 2);              /* stopped with the cancel */
+    pump(p, 2);                                        /* the STOP is accepted */
+    CHECK(swallowed(p, sid));
+    CHECK(bridge_find_by_id(p->cb, sid) != NULL);      /* not final yet */
+    CHECK(session_owner(p->c, ref) == 2);
+    CHECK(moq_transport_bridge_on_peer_stream_terminal(p->cb, sid, p->now) == MOQ_OK);
+    moq_transport_bridge_service(p->cb, ++p->now);
+    CHECK(bridge_find_by_id(p->cb, sid) == NULL);
+    CHECK(session_owner(p->c, ref) == 0);
+    pump(p, 2);
+    while (moq_session_poll_events(p->c, &ev, 1) > 0) moq_event_cleanup(&ev);
+    CHECK(moq_session_state(p->c) == MOQ_SESS_ESTABLISHED);
+    CHECK(!moq_transport_bridge_is_fatal(p->cb));
+}
+
+/* Many FETCHes on one session, each cancelled after its first Object (after
+ * FETCH_HEADER, before FIN): every cycle must leave no receive entry and no
+ * bridge stream mapping behind (only the control streams stay mapped), so
+ * cancels cannot use up the session's receive slots. */
+static void run_fetch_cycles(pair_t *p)
+{
+    size_t control_mapped = moq_transport_bridge_stream_count(p->cb);
+    for (int cycle = 0; cycle < 64; cycle++) {
+        int before = failures;
+        /* The previous cycle's stream is final: forget it, since the pair
+         * records at most 16 stopped streams. */
+        p->n_swallowed = 0;
+        run_fetch_cancel(p, false);
+        size_t left = 0;
+        for (size_t i = 0; i < p->c->rx_cap; i++)
+            if (p->c->rx_streams[i].active) left++;
+        CHECK(left == 0);
+        CHECK(moq_transport_bridge_stream_count(p->cb) == control_mapped);
+        if (failures != before) {
+            fprintf(stderr, "  fetch-cycles: first failure in cycle %d\n", cycle);
+            return;
+        }
+    }
+}
+
 static void run(moq_version_t v, int which)
 {
     char label[64];
@@ -669,7 +792,7 @@ static void run(moq_version_t v, int which)
     opts_t o = { 0 };
     if (which == HELD) { o.client_max_data_streams = 1; o.client_hold_input = true; }
     if (which == FIN_FIRST) o.client_max_events = 2;
-    if (which == EXPIRY) o.done_wait_us = 50000;
+    if (which == EXPIRY || which == STOPPED_LATE) o.done_wait_us = 50000;
     if (!pair_open(p, v, &o)) { CHECK(!"pair open"); goto out; }
     if (which == FILL_RETIRE) {
         if (moq_session_supports_fill(p->c)) run_fill(p);
@@ -678,6 +801,14 @@ static void run(moq_version_t v, int which)
     }
     if (which == COUNT_SUB || which == COUNT_PUB) {
         run_count(p, which == COUNT_PUB);
+        goto out;
+    }
+    if (which == FETCH_CANCEL || which == FETCH_TEARDOWN || which == FETCH_CYCLES) {
+        /* Without request streams a cancel is a control message and stops
+         * no stream. */
+        if (!moq_session_uses_request_streams(p->c)) skipped = true;
+        else if (which == FETCH_CYCLES) run_fetch_cycles(p);
+        else run_fetch_cancel(p, which == FETCH_TEARDOWN);
         goto out;
     }
     track_t t;
@@ -754,7 +885,7 @@ static void run(moq_version_t v, int which)
         CHECK(seen.finished == 0 && seen.resets == 0);
         goto out;
     }
-    if (which == EXPIRY) {
+    if (which == EXPIRY || which == STOPPED_LATE) {
         /* Stream count 1: the done waits for this stream, whose FIN never
          * arrives. The wait expires (the done surfaces, the stream is
          * stopped); then the transport finishes the stream and its stopped
@@ -780,6 +911,35 @@ static void run(moq_version_t v, int which)
         CHECK(swallowed(p, sid));                 /* the expiry stopped it */
         e = bridge_find_by_id(p->cb, sid);
         CHECK(e != NULL && e->local_stop_accepted);
+        if (which == STOPPED_LATE) {
+            /* The session's entry is not marked stopped when the transport
+             * finishes the stream (forced here: the entry is parked in
+             * another state across one pass). The first try releases
+             * nothing. Both of the entry's triggers, the accepted STOP and
+             * the report, have fired by then, so the bridge itself must try
+             * again: once the entry is stopped, the next pass releases the
+             * mapping and the receive entry. */
+            int rs = -1;
+            for (size_t i = 0; i < p->c->rx_cap; i++)
+                if (p->c->rx_streams[i].active &&
+                    p->c->rx_streams[i].stream_ref._v == ref._v) rs = (int)i;
+            CHECK(rs >= 0 && p->c->rx_streams[rs].parse_state == MOQ_RX_STOPPED);
+            if (rs < 0) goto out;
+            p->c->rx_streams[rs].parse_state = MOQ_RX_AWAITING_OBJECT;
+            CHECK(moq_transport_bridge_on_peer_stream_terminal(p->cb, sid, p->now) == MOQ_OK);
+            moq_transport_bridge_service(p->cb, p->now);
+            e = bridge_find_by_id(p->cb, sid);
+            CHECK(e != NULL && e->active && e->transport_final);
+            CHECK(session_owner(p->c, ref) == 1);
+            CHECK(!moq_transport_bridge_is_fatal(p->cb));
+            p->c->rx_streams[rs].parse_state = MOQ_RX_STOPPED;
+            moq_transport_bridge_service(p->cb, p->now);
+            CHECK(bridge_find_by_id(p->cb, sid) == NULL);
+            CHECK(session_owner(p->c, ref) == 0);
+            CHECK(!peer_fin_noted(p->c, ref));
+            CHECK(!moq_transport_bridge_is_fatal(p->cb));
+            goto out;
+        }
         int done_before = seen.done;
         uint64_t processed1 = slot >= 0 ? p->c->subs[slot].processed_stream_count : 0;
         CHECK(moq_transport_bridge_on_peer_stream_terminal(p->cb, sid, p->now) == MOQ_OK);

@@ -1141,20 +1141,10 @@ static moq_result_t rx_finish_stream(moq_session_t *s, int slot)
 
 /* -- Receive helpers ----------------------------------------------- */
 
-/* Queue and commit a local STOP. A refused enqueue changes nothing; callers
- * that owe an unconditional STOP retain that debt in rx_try_stop below. */
-static moq_result_t rx_commit_stop(moq_session_t *s, int slot, uint64_t code)
+/* A STOP for the stream is queued: commit it on the receive entry. */
+static void rx_stop_queued(moq_session_t *s, int slot)
 {
     moq_rx_stream_t *rx = &s->rx_streams[slot];
-    moq_action_t a;
-    memset(&a, 0, sizeof(a));
-    a.kind = MOQ_ACTION_STOP_DATA;
-    a.detail_size = (uint32_t)sizeof(moq_stop_data_action_t);
-    a.borrow_epoch = s->borrow_epoch;
-    a.u.stop_data.stream_ref = rx->stream_ref;
-    a.u.stop_data.error_code = code;
-    moq_result_t rc = push_action(s, &a);
-    if (rc < 0) return rc;
     /* The STOP is now queued: if this stream was the late response to a
      * locally-cancelled fetch, release its cancel tombstone. Doing it here (not
      * at FETCH_HEADER decode) means a deferred/retried stop still consumes it. */
@@ -1175,14 +1165,39 @@ static moq_result_t rx_commit_stop(moq_session_t *s, int slot, uint64_t code)
         rx_record_terminal_processed(s, slot);
         rx_note_finished_ref(s, rx->stream_ref._v);
         rx_free_entry(s, (size_t)slot);
-        return MOQ_OK;
+        return;
     }
     rx->fetch = (moq_fetch_t){ 0 };
     rx->stop_consumes_cancel_tomb = false;
     rx->reset_owed = false;
     rx->parse_state = MOQ_RX_STOPPED;
     if (rx->binding_ended) rx_stopped_to_record(s, slot);
+}
+
+/* Queue and commit a local STOP. A refused enqueue changes nothing; callers
+ * that owe an unconditional STOP retain that debt in rx_try_stop below. */
+static moq_result_t rx_commit_stop(moq_session_t *s, int slot, uint64_t code)
+{
+    moq_rx_stream_t *rx = &s->rx_streams[slot];
+    moq_action_t a;
+    memset(&a, 0, sizeof(a));
+    a.kind = MOQ_ACTION_STOP_DATA;
+    a.detail_size = (uint32_t)sizeof(moq_stop_data_action_t);
+    a.borrow_epoch = s->borrow_epoch;
+    a.u.stop_data.stream_ref = rx->stream_ref;
+    a.u.stop_data.error_code = code;
+    moq_result_t rc = push_action(s, &a);
+    if (rc < 0) return rc;
+    rx_stop_queued(s, slot);
     return MOQ_OK;
+}
+
+/* The session queued a STOP for this data stream outside the receive path. */
+void rx_data_stopped(moq_session_t *s, moq_stream_ref_t ref)
+{
+    int slot = rx_find_by_ref(s, ref);
+    if (slot < 0 || s->rx_streams[slot].parse_state == MOQ_RX_STOPPED) return;
+    rx_stop_queued(s, slot);
 }
 
 static moq_result_t rx_try_stop(moq_session_t *s, int slot)

@@ -2601,6 +2601,7 @@ static moq_result_t request_stream_torn_down(moq_session_t *s,
                 a.u.reset_data.reliable_size = fe->data_header_len;
             }
             (void)push_action(s, &a);
+            if (fetcher) rx_data_stopped(s, fe->data_stream_ref);
         }
         /* The event names the role: the publisher learns its peer CANCELLED
          * the request; the fetcher learns its request was torn down by the
