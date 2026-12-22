@@ -1119,6 +1119,37 @@ if(MOQ_BUILD_PICO_WT_MANAGED)
             PROPERTIES TIMEOUT 60 LABELS "network;pico_wt;managed")
     endif()
 
+    # A client whose name lookup takes longer than the handshake timeout still
+    # connects: the timeout runs from the connection's start, not from before
+    # the lookup. The test supplies its own slow getaddrinfo, so the facade
+    # source is compiled in.
+    if(MOQ_BUILD_TESTS AND MOQ_PICOQUIC_SOURCE_DIR AND
+       EXISTS "${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem" AND
+       EXISTS "${MOQ_PICOQUIC_SOURCE_DIR}/certs/key.pem")
+        add_executable(test_pico_wt_managed_slow_lookup
+            tests/test_pico_wt_managed_slow_lookup.c
+            pico_wt_managed.c)
+        target_compile_definitions(test_pico_wt_managed_slow_lookup PRIVATE
+            MOQ_PICO_WT_TESTING)
+        target_include_directories(test_pico_wt_managed_slow_lookup PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests
+            "${MOQ_PICOQUIC_SOURCE_DIR}/picoquic")
+        target_link_libraries(test_pico_wt_managed_slow_lookup PRIVATE
+            moq::adapter-pico-wt-managed Threads::Threads)
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+            target_compile_options(test_pico_wt_managed_slow_lookup PRIVATE
+                -Wall -Wextra -Wpedantic
+                $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+        endif()
+        add_test(NAME pico_wt_managed_slow_lookup
+            COMMAND test_pico_wt_managed_slow_lookup
+                "${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem"
+                "${MOQ_PICOQUIC_SOURCE_DIR}/certs/key.pem")
+        set_tests_properties(pico_wt_managed_slow_lookup PROPERTIES
+            TIMEOUT 60 LABELS "network;pico_wt;managed")
+    endif()
+
     # Managed client pre-accept stream buffer: chunk order and FIN, the stream
     # and byte limits (WT_BUFFERED_STREAM_REJECTED), peer reset, early
     # datagrams, and a refused CONNECT (WT_SESSION_GONE). White-box: the

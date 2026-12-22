@@ -1757,6 +1757,9 @@ moq_result_t moq_pico_wt_managed_create(
         snprintf(port_str, sizeof(port_str), "%d", port);
         if (getaddrinfo(m->host, port_str, &hints, &res) != 0 || !res)
             goto fail_configure;
+        /* The lookup can block for seconds. The connection's start time
+         * anchors picoquic's handshake timer, so it is taken after it. */
+        now = picoquic_current_time();
         int prc = picowt_prepare_client_cnx(m->quic, res->ai_addr,
             &m->cnx, &m->h3_ctx, &m->ctrl_ctx, now, m->sni);
         freeaddrinfo(res);
