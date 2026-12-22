@@ -545,6 +545,9 @@ void sender_copy_cfg_tail(moq_media_sender_t *s,
     if (cfg->struct_size >= offsetof(moq_media_sender_cfg_t, publish_paused) +
                                 sizeof(cfg->publish_paused))
         s->publish_paused = cfg->publish_paused;
+    if (cfg->struct_size >= offsetof(moq_media_sender_cfg_t, publish_before_ok) +
+                                sizeof(cfg->publish_before_ok))
+        s->publish_before_ok = cfg->publish_before_ok;
     if (cfg->struct_size >= offsetof(moq_media_sender_cfg_t,
                                      drop_without_demand) +
                                 sizeof(cfg->drop_without_demand))

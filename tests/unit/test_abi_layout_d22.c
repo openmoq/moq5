@@ -1346,7 +1346,12 @@ PIN_AT(moq_media_sender_cfg_t, _reserved_catalog_revision, 212, 136, 148);
 PIN_AFTER(moq_media_sender_cfg_t, _reserved_catalog_revision, publish_paused);
 PIN_AT(moq_media_sender_cfg_t, publish_paused, 216, 140, 152);
 PIN_AT(moq_media_sender_cfg_t, _reserved_publish_paused, 217, 141, 153);
-PIN_SIZE(moq_media_sender_cfg_t, 224, 148, 160);
+/* publish_paused's reserved bytes end at that layout's sizeof on every
+ * target, so publish_before_ok starts exactly there. */
+PIN_AFTER(moq_media_sender_cfg_t, _reserved_publish_paused, publish_before_ok);
+PIN_AT(moq_media_sender_cfg_t, publish_before_ok, 224, 148, 160);
+PIN_AT(moq_media_sender_cfg_t, _reserved_publish_before_ok, 225, 149, 161);
+PIN_SIZE(moq_media_sender_cfg_t, 232, 156, 168);
 /* The media track's Track Properties start exactly at the sizeof of the
  * layout that ends at the MPEG2TS block (its enum members change that sizeof
  * under short enums, so the pin is relational), never in its tail padding.

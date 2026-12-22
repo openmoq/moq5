@@ -583,6 +583,13 @@ typedef struct moq_pub_publish_cfg {
     moq_bytes_t track_properties;   /* opaque track properties (e.g. DYNAMIC_GROUPS) */
     const moq_auth_token_t *auth_tokens;   /* borrowed for the call */
     size_t                  auth_token_count;
+    /* Appended: with Forward 1, objects written after this call reach the
+     * publication at once, before the peer answers the PUBLISH (draft-16 5.1,
+     * draft-18 5.1, draft-22 3.1). A refusal resets what is open, and an
+     * answer with Forward 0 stops delivery as an update to Forward 0 does.
+     * Ignored with Forward 0. Absent or false: delivery waits for the
+     * answer. */
+    bool                    send_before_publish_ok;
 } moq_pub_publish_cfg_t;
 
 /* MOQ_PUB_PUBLISH_CFG_V0_SIZE is the layout through `auth_token_count`. It is
@@ -614,8 +621,9 @@ MOQ_API void moq_pub_publish_cfg_init_sized(
  * MOQ_ERR_CLOSED if the publisher is closed.
  *
  * Objects are written with the same moq_pub_write_object[_ex] API -- the
- * facade routes them to the publication once it is established. Acceptance is
- * surfaced via moq_pub_track_is_published / on_publish_ok.
+ * facade routes them to the publication once it is established, or from this
+ * call on with send_before_publish_ok. Acceptance is surfaced via
+ * moq_pub_track_is_published / on_publish_ok.
  */
 MOQ_API moq_result_t moq_pub_publish_track(
     moq_publisher_t *pub,
@@ -670,8 +678,10 @@ MOQ_API bool moq_pub_track_is_published(
     const moq_publisher_t *pub,
     const moq_pub_track_t *track);
 
-/* True when the publication is established AND the peer's forward state is 1.
- * Objects written while this is false are still accepted by the facade*/
+/* True when objects written now go out on the publication: it is established
+ * with Forward State 1, or its PUBLISH, sent with send_before_publish_ok and
+ * Forward 1, still awaits the answer. Objects written while this is false are
+ * still accepted by the facade. */
 MOQ_API bool moq_pub_track_forward(
     const moq_publisher_t *pub,
     const moq_pub_track_t *track);

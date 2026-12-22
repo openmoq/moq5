@@ -857,6 +857,9 @@ typedef struct moq_pub_entry {
     /* Publisher role: the Forward state this side put on its PUBLISH, the
      * subscription's initial setting where the response carries none. */
     bool               publish_forward;
+    /* Publisher role: objects go out before the PUBLISH is answered
+     * (send_before_publish_ok with Forward 1). Cleared on PUBLISH_OK. */
+    bool               send_before_ok;
     uint8_t            subscriber_priority;
     uint8_t            group_order;
     /* Immutable peer D22 PUBLISH values, separate from acknowledged updates. */
@@ -5208,6 +5211,16 @@ static inline bool pub_control_reject_teardown(const moq_session_t *s,
 {
     return pe->update_failed && pe->role == MOQ_PUB_ROLE_PUBLISHER &&
            !moq_session_uses_request_streams(s);
+}
+
+/* Publisher role: the publication can carry objects -- established, or its
+ * PUBLISH still awaits the answer and was sent with send_before_publish_ok
+ * (draft-16 5.1, draft-18 5.1, draft-22 3.1). send_allowed still gates
+ * each object. */
+static inline bool pub_carries_objects(const moq_pub_entry_t *pe)
+{
+    return pe->state == MOQ_PUB_ESTABLISHED ||
+           (pe->state == MOQ_PUB_PENDING_PUBLISHER && pe->send_before_ok);
 }
 
 /*

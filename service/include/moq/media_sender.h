@@ -35,6 +35,9 @@ extern "C" {
  * libraries can tell. */
 #define MOQ_MEDIA_SENDER_HAS_PUBLISH_PAUSED 1
 
+/* Defined when this header has moq_media_sender_cfg_t.publish_before_ok. */
+#define MOQ_MEDIA_SENDER_HAS_PUBLISH_BEFORE_OK 1
+
 typedef struct moq_media_sender moq_media_sender_t;
 
 /* The opaque media-track handle, shared by name with the receiver; each
@@ -336,6 +339,18 @@ typedef struct moq_media_sender_cfg {
      * past this layout's sizeof on every target. */
     bool                                 publish_paused;
     uint8_t                              _reserved_publish_paused[7];
+    /* Appended after publish_paused. With publish_tracks, media goes out on
+     * each publication as soon as its PUBLISH (Forward 1) is sent, without
+     * waiting for the peer's answer (MOQT draft-16 5.1, draft-18 5.1,
+     * draft-22 3.1), and the sender is ready once the catalog's PUBLISH is
+     * sent rather than accepted. A refused PUBLISH is still fatal; an answer
+     * with Forward 0 stops that track until the peer resumes it. Ignored
+     * without publish_tracks or with publish_paused. Absent or partially
+     * covered: false. Use a sized initializer to set it.
+     * _reserved_publish_before_ok is never read: it keeps the next appended
+     * field past this layout's sizeof on every target. */
+    bool                                 publish_before_ok;
+    uint8_t                              _reserved_publish_before_ok[7];
 } moq_media_sender_cfg_t;
 
 /* Plain init leaves backpressure UNSET on purpose -- the choice is forced,
@@ -1407,7 +1422,8 @@ MOQ_API void moq_media_sender_destroy(moq_media_sender_t *s);
 
 /* is_ready (§7.2): the catalog is published AND the peer acknowledged the
  * announcement -- the namespace accepted (pull), or, in push mode
- * (publish_tracks), the catalog track's PUBLISH accepted. The publish path
+ * (publish_tracks), the catalog track's PUBLISH accepted; with
+ * publish_before_ok, the catalog track's PUBLISH sent. The publish path
  * is then ready to accept/send media. It does NOT
  * mean a subscriber exists (pure publish often has no downstream
  * visibility). To observe DEMAND -- whether a relay/player has actually
@@ -1482,7 +1498,8 @@ MOQ_API bool moq_media_sender_has_media_subscriber(const moq_media_sender_t *s);
 /* True if ANY app-visible media track has demand: a subscriber, counted as
  * moq_media_sender_has_media_subscriber() counts it (a SUBSCRIBE with Forward 0
  * included), or (publish_tracks) a publication the peer has accepted and that
- * forwards. A publication at Forward 0, from publish_paused or from the peer,
+ * forwards, or, with publish_before_ok, whose PUBLISH is sent and not yet
+ * answered. A publication at Forward 0, from publish_paused or from the peer,
  * is no demand. The "should I encode media?" helper for a publish_tracks
  * sender, whose peer may take every track by PUBLISH and send no SUBSCRIBE.
  * Same tracks and thread safety as moq_media_sender_has_media_subscriber();
