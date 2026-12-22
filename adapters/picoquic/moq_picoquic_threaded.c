@@ -1875,6 +1875,9 @@ static moq_result_t create_facade(const moq_pq_threaded_cfg_t *cfg,
         snprintf(port_str, sizeof(port_str), "%d", port);
         if (getaddrinfo(cfg->host, port_str, &hints, &res) != 0 || !res)
             goto fail_configure;
+        /* The lookup can block for seconds. The connection's start time
+         * anchors picoquic's handshake timer, so it is taken after it. */
+        now = picoquic_current_time();
 
         /* With an ALPN offer list the connection starts with a NULL ALPN
          * (picoquic asks client_callback for the proposal list) and the
