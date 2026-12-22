@@ -172,7 +172,7 @@ static moq_media_track_t *start(fix_t *f, moq_alloc_t *alloc,
     f->sp = pair(alloc, ver);
     f->version = ver;
 
-    static moq_bytes_t ns_parts[2] = {
+    moq_bytes_t ns_parts[2] = {
         MOQ_BYTES_LITERAL("svc"), MOQ_BYTES_LITERAL("demo") };
     moq_media_sender_cfg_t cfg;
     moq_media_sender_cfg_init_live_sized(&cfg, sizeof(cfg));

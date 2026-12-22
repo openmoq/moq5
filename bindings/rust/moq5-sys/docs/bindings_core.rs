@@ -9888,6 +9888,8 @@ pub struct moq_pub_publish_cfg {
     #[doc = " borrowed for the call"]
     pub auth_tokens: *const moq_auth_token_t,
     pub auth_token_count: usize,
+    #[doc = " Never read: keeps the next field past the sizeof through\n auth_token_count where that ends in tail padding."]
+    pub _reserved_send_before_publish_ok: u32,
     #[doc = " Appended: with Forward 1, objects written after this call reach the\n publication at once, before the peer answers the PUBLISH (draft-16 5.1,\n draft-18 5.1, draft-22 3.1). A refusal resets what is open, and an\n answer with Forward 0 stops delivery as an update to Forward 0 does.\n Ignored with Forward 0. Absent or false: delivery waits for the\n answer."]
     pub send_before_publish_ok: bool,
 }
@@ -9911,8 +9913,10 @@ const _: () = {
         [::std::mem::offset_of!(moq_pub_publish_cfg, auth_tokens) - 40usize];
     ["Offset of field: moq_pub_publish_cfg::auth_token_count"]
         [::std::mem::offset_of!(moq_pub_publish_cfg, auth_token_count) - 48usize];
+    ["Offset of field: moq_pub_publish_cfg::_reserved_send_before_publish_ok"]
+        [::std::mem::offset_of!(moq_pub_publish_cfg, _reserved_send_before_publish_ok) - 56usize];
     ["Offset of field: moq_pub_publish_cfg::send_before_publish_ok"]
-        [::std::mem::offset_of!(moq_pub_publish_cfg, send_before_publish_ok) - 56usize];
+        [::std::mem::offset_of!(moq_pub_publish_cfg, send_before_publish_ok) - 60usize];
 };
 impl Default for moq_pub_publish_cfg {
     fn default() -> Self {

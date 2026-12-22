@@ -583,6 +583,9 @@ typedef struct moq_pub_publish_cfg {
     moq_bytes_t track_properties;   /* opaque track properties (e.g. DYNAMIC_GROUPS) */
     const moq_auth_token_t *auth_tokens;   /* borrowed for the call */
     size_t                  auth_token_count;
+    /* Never read: keeps the next field past the sizeof through
+     * auth_token_count where that ends in tail padding. */
+    uint32_t                _reserved_send_before_publish_ok;
     /* Appended: with Forward 1, objects written after this call reach the
      * publication at once, before the peer answers the PUBLISH (draft-16 5.1,
      * draft-18 5.1, draft-22 3.1). A refusal resets what is open, and an

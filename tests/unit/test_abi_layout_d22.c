@@ -1451,6 +1451,10 @@ PIN_INIT(moq_begin_object_cfg_t,
          MOQ_BEGIN_OBJECT_CFG_V0_SIZE, properties);
 PIN_INIT(moq_pub_publish_cfg_t,
          MOQ_PUB_PUBLISH_CFG_V0_SIZE, auth_token_count);
+PIN_AFTER(moq_pub_publish_cfg_t, auth_token_count, send_before_publish_ok);
+PIN_AT(moq_pub_publish_cfg_t, _reserved_send_before_publish_ok, 56, 36, 36);
+PIN_AT(moq_pub_publish_cfg_t, send_before_publish_ok, 60, 40, 40);
+PIN_SIZE(moq_pub_publish_cfg_t, 64, 44, 48);
 PIN_INIT(moq_pub_retained_group_cfg_t,
          MOQ_PUB_RETAINED_GROUP_CFG_V0_SIZE, object_count);
 PIN_INIT(moq_sub_callbacks_t,
