@@ -443,6 +443,20 @@ struct moq_media_track {
     uint64_t              tl_pend_group, tl_pend_obj, tl_pend_lead;
     bool                  tl_pend_independent;
 
+    /* App-fed event timeline (moq_media_sender_add_event_track). The media
+     * track links to it through app_timeline; the timeline track has
+     * is_app_timeline set, its eventType (bytes in its own `strings`), and a
+     * FIFO of app records, each sent as Object 0 of a Group of its own. */
+    bool                  is_app_timeline;
+    moq_media_track_t    *app_timeline;
+    moq_bytes_t           app_event_type;
+    moq_rcbuf_t         **ev_q;
+    uint32_t              ev_head, ev_count, ev_cap;  /* ring; ev_cap = history */
+    uint64_t              ev_next_group;
+    bool                  ev_started;
+    bool                  ev_end_pending;  /* written Group not yet ended */
+    const moq_media_track_t *ev_media;   /* the track it depends on */
+
     /* MSF packaging-extension records, deep-copied at add_track into one
      * block (entries, then each record with its SI PIDs and names); the
      * catalog encode borrows them. */

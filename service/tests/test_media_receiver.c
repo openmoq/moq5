@@ -418,7 +418,7 @@ static int sap_server_pump(moq_pq_threaded_t *t, moq_pq_threaded_lane_t *lane,
         }
     }
     /* Publish one (well-formed JSON) object on the non-SAP timeline once it is
-     * subscribed; the receiver must drop it (not SAP, not media). */
+     * subscribed; the receiver surfaces it via poll_event (not SAP, not media). */
     if (st->scores_track && !atomic_load(&st->scores_published) &&
         moq_pub_has_subscriber(st->pub, st->scores_track)) {
         static const char scores_json[] =
@@ -2752,29 +2752,49 @@ int main(int argc, char **argv)
                 (int)moq_media_receiver_poll_object(r, &mo, sizeof(mo)),
                 (int)MOQ_DONE);
 
-            /* A non-SAP event timeline (scores) has no delivery path -- the
-             * receiver decodes no timeline of its kind -- so an explicit
-             * subscribe is refused and nothing is subscribed. A media timeline
-             * (history) never surfaces via poll_sap/poll_object -- it is
-             * parsed and surfaced via poll_media_timeline instead (checked
-             * below). */
+            /* A non-SAP event timeline (scores) is an application event
+             * timeline: an explicit subscribe is accepted and its Objects
+             * surface, unparsed, via poll_event (checked below). A media
+             * timeline (history) never surfaces via poll_sap/poll_object --
+             * it is parsed and surfaced via poll_media_timeline instead. */
             if (scores)
                 MOQ_TEST_CHECK_EQ_INT(
                     (int)moq_media_receiver_subscribe_track(r, scores, NULL),
-                    (int)MOQ_ERR_UNSUPPORTED);
+                    (int)MOQ_OK);
             if (history)
                 MOQ_TEST_CHECK_EQ_INT(
                     (int)moq_media_receiver_subscribe_track(r, history, NULL),
                     (int)MOQ_OK);
+            /* Drain poll_event while waiting: a queued event Object keeps
+             * wait() returning at once. */
+            moq_media_event_object_t evo;
+            int events = 0;
+            bool event_ok = false;
             for (int i = 0; i < 200 &&
-                 !atomic_load(&g_sap.history_published); i++) {
+                 (!atomic_load(&g_sap.history_published) || events == 0); i++) {
                 (void)moq_media_receiver_wait(r, 50000);
+                while (moq_media_receiver_poll_event(r, &evo, sizeof(evo)) ==
+                       MOQ_OK) {
+                    static const char want[] =
+                        "[{\"l\":[0,0],\"data\":{\"home\":1,\"away\":0}}]";
+                    events++;
+                    event_ok = evo.track == scores && evo.group_id == 0 &&
+                               evo.object_id == 0 &&
+                               evo.payload.len == strlen(want) &&
+                               memcmp(evo.payload.data, want, strlen(want)) == 0;
+                    moq_media_event_object_cleanup(&evo);
+                }
             }
-            MOQ_TEST_CHECK(!atomic_load(&g_sap.scores_published));
+            MOQ_TEST_CHECK(atomic_load(&g_sap.scores_published));
             MOQ_TEST_CHECK(atomic_load(&g_sap.history_published));
+            MOQ_TEST_CHECK_EQ_INT(events, 1);
+            MOQ_TEST_CHECK(event_ok);
             /* Give the delivered objects time to be processed. */
             for (int i = 0; i < 10; i++)
                 (void)moq_media_receiver_wait(r, 50000);
+            MOQ_TEST_CHECK_EQ_INT(
+                (int)moq_media_receiver_poll_event(r, &evo, sizeof(evo)),
+                (int)MOQ_DONE);
             moq_media_sap_record_t rec_extra;
             MOQ_TEST_CHECK_EQ_INT(
                 (int)moq_media_receiver_poll_sap(r, &rec_extra, sizeof(rec_extra)),

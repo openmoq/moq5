@@ -1009,6 +1009,42 @@ MOQ_API moq_result_t moq_media_sender_write(
     moq_media_sender_t *s, moq_media_track_t *track,
     const moq_media_send_object_t *obj);
 
+/* -- Application event timeline (MSF-02 8, packaging "eventtimeline") -- */
+
+/* An app-fed event timeline track: a generated sibling of one media track,
+ * advertised in the catalog with packaging "eventtimeline", the given
+ * eventType, mimeType "application/json" and 'depends' = [media track]. The
+ * app supplies each record (a JSON object, such as an MSF-02 8.2 record with
+ * an "M", "L" or "T" index and "data") through moq_media_sender_write_event().
+ * Each record goes out as an independent record (MSF-02 8.4): one Object 0 in
+ * a Group of its own, at consecutive Group IDs that start at the media track's
+ * open Group when the first record goes out.
+ * Records written with no demand on the track are kept, up to `history`
+ * (oldest dropped first), for a later subscriber. A sized input. */
+typedef struct moq_media_event_track_cfg {
+    uint32_t    struct_size;
+    moq_bytes_t name;        /* REQUIRED, unique track name; copied */
+    moq_bytes_t event_type;  /* REQUIRED catalog eventType; copied */
+    uint32_t    history;     /* records kept without demand; 0 = 16 */
+} moq_media_event_track_cfg_t;
+
+/* Add an event timeline for `media`, a track of this sender. The handle is
+ * valid until the sender is destroyed; it is removed with its media track and
+ * cannot be removed or written with moq_media_sender_write() on its own.
+ * MOQ_ERR_INVAL for a bad cfg, an unknown/generated media track, or a taken
+ * name; MOQ_ERR_WOULD_BLOCK while a removed same-name track tears down. */
+MOQ_API moq_result_t moq_media_sender_add_event_track(
+    moq_media_sender_t *s, moq_media_track_t *media,
+    const moq_media_event_track_cfg_t *cfg, moq_media_track_t **out);
+
+/* Queue one record (copied) on an event timeline track. Thread-safe; the
+ * network thread emits it when the track has demand. MOQ_ERR_INVAL for an
+ * empty record or a handle that is not an event timeline, MOQ_ERR_WRONG_STATE
+ * once the track is removed or the sender completes. */
+MOQ_API moq_result_t moq_media_sender_write_event(
+    moq_media_sender_t *s, moq_media_track_t *event_track,
+    const uint8_t *record, size_t len);
+
 /* -- MPEG-2 TS byte stream (draft-gregoire-moq-msfts) ----------------- */
 
 /* One write_mpeg2ts() input. A sized input: the library reads it only when

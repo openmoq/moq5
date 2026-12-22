@@ -814,6 +814,8 @@ void sender_drain(moq_media_sender_t *s, uint64_t now_us)
             sender_emit_sap_for(s, s->tracks[i], now_us);
         else if (s->tracks[i]->is_media_timeline)
             sender_emit_mt_for(s, s->tracks[i], now_us);
+        else if (s->tracks[i]->is_app_timeline)
+            sender_emit_ev_for(s, s->tracks[i], now_us);
     }
 
     if (!s->fatal) sender_drain_completion(s, now_us);

@@ -179,6 +179,15 @@ typedef struct {
     moq_subscription_t sub_tl;
     srv_sap_obj_t tls[SRV_MAX_OBJ];   /* captured "v.timeline" objects */
     int          tl_n;
+    bool         want_ev;         /* also subscribe the app event track
+                                     "v.events" (add_event_track) */
+    int          ev_subscribe_after; /* delay it until this many "v" objects
+                                        arrive (late subscriber) */
+    bool         ev_subscribed;
+    moq_subscription_t sub_ev;
+    srv_sap_obj_t evs[SRV_MAX_OBJ];   /* captured "v.events" objects */
+    int          ev_n;
+    int          ev_eog;          /* of those, how many ended their Group */
     uint8_t      cat_buf[4096];   /* captured catalog payload (JSON), latest */
     size_t       cat_len;         /* 0 until the catalog object is received */
     srv_cat_obj_t cats[SRV_MAX_OBJ];  /* catalog generation sequence */
@@ -345,6 +354,21 @@ static int server_pump(moq_pq_threaded_t *t, moq_pq_threaded_lane_t *lane,
                         memcpy(r->buf, moq_rcbuf_data(o->payload), pl);
                         r->len = pl;
                     }
+                }
+                pthread_mutex_unlock(&st->mu);
+            } else if (st->ev_subscribed &&
+                moq_subscription_eq(o->sub, st->sub_ev)) {
+                pthread_mutex_lock(&st->mu);
+                if (o->end_of_group) st->ev_eog++;
+                if (o->payload && st->ev_n < SRV_MAX_OBJ) {
+                    srv_sap_obj_t *r = &st->evs[st->ev_n++];
+                    memset(r, 0, sizeof(*r));
+                    r->group = o->group_id;
+                    r->object = o->object_id;
+                    size_t pl = moq_rcbuf_len(o->payload);
+                    if (pl > sizeof(r->buf)) pl = sizeof(r->buf);
+                    memcpy(r->buf, moq_rcbuf_data(o->payload), pl);
+                    r->len = pl;
                 }
                 pthread_mutex_unlock(&st->mu);
             } else if (st->tl_subscribed &&
@@ -644,6 +668,11 @@ static int server_pump(moq_pq_threaded_t *t, moq_pq_threaded_lane_t *lane,
             srv_count(st) >= st->timeline_subscribe_after &&
             srv_do_subscribe(session, "v.timeline", now_us, &st->sub_tl))
             st->tl_subscribed = true;
+        /* App event timeline (add_event_track), same late-join option. */
+        if (st->want_ev && !st->ev_subscribed &&
+            srv_count(st) >= st->ev_subscribe_after &&
+            srv_do_subscribe(session, "v.events", now_us, &st->sub_ev))
+            st->ev_subscribed = true;
     }
     return 0;
 }
@@ -847,6 +876,46 @@ static int srv_sap_count(srv_state_t *st)
     int n = st->sap_n;
     pthread_mutex_unlock(&st->mu);
     return n;
+}
+
+static int srv_ev_count(srv_state_t *st)
+{
+    pthread_mutex_lock(&st->mu);
+    int n = st->ev_n;
+    pthread_mutex_unlock(&st->mu);
+    return n;
+}
+
+/* Captured "v.events" Object i is Object 0 of Group `group` and carries
+ * exactly `rec`. */
+static bool srv_ev_is(srv_state_t *st, int i, uint64_t group, const char *rec)
+{
+    pthread_mutex_lock(&st->mu);
+    bool ok = i < st->ev_n && st->evs[i].object == 0 &&
+              st->evs[i].group == group && st->evs[i].len == strlen(rec) &&
+              memcmp(st->evs[i].buf, rec, strlen(rec)) == 0;
+    pthread_mutex_unlock(&st->mu);
+    return ok;
+}
+
+static void add_event_track(moq_media_sender_t *s, moq_media_track_t *v,
+                            uint32_t history, moq_media_track_t **out)
+{
+    moq_media_event_track_cfg_t ec;
+    memset(&ec, 0, sizeof(ec));
+    ec.struct_size = sizeof(ec);
+    ec.name = MOQ_BYTES_LITERAL("v.events");
+    ec.event_type = MOQ_BYTES_LITERAL("urn:example:events");
+    ec.history = history;
+    MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(s, v, &ec, out),
+                          (int)MOQ_OK);
+}
+
+static moq_result_t ev_write(moq_media_sender_t *s, moq_media_track_t *ev,
+                             const char *rec)
+{
+    return moq_media_sender_write_event(s, ev, (const uint8_t *)rec,
+                                        strlen(rec));
 }
 
 /* write() transfers payload ownership only on MOQ_OK; on any error the caller
@@ -6219,6 +6288,113 @@ int main(int argc, char **argv)
         moq_pq_threaded_stop(srv);
         moq_pq_threaded_destroy(srv);
         MOQ_TEST_PASS("media_sender.on_closed_connect_failure");
+    }
+
+    /* == App event timeline: one record per Group, verbatim (MSF 8) ===== *
+     * Each record of an add_event_track timeline is Object 0 of a Group of
+     * its own, the Group ended with it; the Groups are consecutive from the
+     * media track's open Group, and the payload is the app's bytes. */
+    {
+        static const char *recs[3] = {
+            "[{\"m\":1000,\"data\":{\"n\":1}}]",
+            "[{\"m\":2000,\"data\":{\"n\":2}}]",
+            "[{\"m\":3000,\"data\":{\"n\":3}}]",
+        };
+        int port = 0;
+        memset(&g_srv, 0, sizeof(g_srv));
+        g_srv.want_ev = true;
+        moq_pq_threaded_t *srv = start_server(cert, key, &g_srv, &port);
+        MOQ_TEST_CHECK(srv != NULL);
+        if (!srv) return 1;
+        char url[64];
+        moq_endpoint_cfg_t ec = ep_cfg(url, sizeof(url), port);
+        moq_bytes_t parts[2];
+        moq_media_sender_cfg_t cfg;
+        fill_cfg(&cfg, parts);
+        cfg.endpoint = &ec;
+        moq_media_sender_t *s = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_create(&cfg, &s), (int)MOQ_OK);
+        moq_media_track_t *v = NULL, *ev = NULL;
+        add_video_track(s, &v);
+        add_event_track(s, v, 0, &ev);
+        MOQ_TEST_CHECK(wait_ready(s, 300));
+
+        /* Media first, so the event Groups start at the open media Group. */
+        moq_rcbuf_t *b = mkbuf(16, 0);
+        moq_media_send_object_t o = mkobj(b, true, true, false);
+        MOQ_TEST_CHECK_EQ_INT((int)sap_write(s, v, &o), (int)MOQ_OK);
+        for (int i = 0; i < 200 && srv_count(&g_srv) < 1; i++) usleep(50000);
+        for (int i = 0; i < 3; i++)
+            MOQ_TEST_CHECK_EQ_INT((int)ev_write(s, ev, recs[i]), (int)MOQ_OK);
+
+        for (int i = 0; i < 200 && srv_ev_count(&g_srv) < 3; i++)
+            usleep(50000);
+        MOQ_TEST_CHECK_EQ_INT(srv_ev_count(&g_srv), 3);
+        pthread_mutex_lock(&g_srv.mu);
+        uint64_t g0 = g_srv.evs[0].group;
+        int eog = g_srv.ev_eog;
+        pthread_mutex_unlock(&g_srv.mu);
+        MOQ_TEST_CHECK_EQ_U64(g0, 0);   /* the media track's open Group */
+        for (int i = 0; i < 3; i++)
+            MOQ_TEST_CHECK(srv_ev_is(&g_srv, i, g0 + (uint64_t)i, recs[i]));
+        MOQ_TEST_CHECK_EQ_INT(eog, 3);
+        moq_media_sender_destroy(s);
+        moq_pq_threaded_stop(srv);
+        moq_pq_threaded_destroy(srv);
+        MOQ_TEST_PASS("media_sender.event_track_records");
+    }
+
+    /* == App event timeline: history for a late subscriber ============= *
+     * Records written with no demand are kept, the oldest dropped past
+     * `history`, and go out when the track is subscribed. */
+    {
+        static const char *recs[3] = {
+            "[{\"m\":1000,\"data\":{\"n\":1}}]",
+            "[{\"m\":2000,\"data\":{\"n\":2}}]",
+            "[{\"m\":3000,\"data\":{\"n\":3}}]",
+        };
+        int port = 0;
+        memset(&g_srv, 0, sizeof(g_srv));
+        g_srv.want_ev = true;
+        g_srv.ev_subscribe_after = 2;   /* after two "v" Objects */
+        moq_pq_threaded_t *srv = start_server(cert, key, &g_srv, &port);
+        MOQ_TEST_CHECK(srv != NULL);
+        if (!srv) return 1;
+        char url[64];
+        moq_endpoint_cfg_t ec = ep_cfg(url, sizeof(url), port);
+        moq_bytes_t parts[2];
+        moq_media_sender_cfg_t cfg;
+        fill_cfg(&cfg, parts);
+        cfg.endpoint = &ec;
+        moq_media_sender_t *s = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_create(&cfg, &s), (int)MOQ_OK);
+        moq_media_track_t *v = NULL, *ev = NULL;
+        add_video_track(s, &v);
+        add_event_track(s, v, 2, &ev);   /* keep two */
+        MOQ_TEST_CHECK(wait_ready(s, 300));
+
+        for (int i = 0; i < 3; i++)
+            MOQ_TEST_CHECK_EQ_INT((int)ev_write(s, ev, recs[i]), (int)MOQ_OK);
+        moq_rcbuf_t *b = mkbuf(16, 0);
+        moq_media_send_object_t o = mkobj(b, true, true, false);
+        MOQ_TEST_CHECK_EQ_INT((int)sap_write(s, v, &o), (int)MOQ_OK);
+        b = mkbuf(16, 1);
+        o = mkobj(b, false, false, false);
+        MOQ_TEST_CHECK_EQ_INT((int)sap_write(s, v, &o), (int)MOQ_OK);
+
+        for (int i = 0; i < 200 && srv_ev_count(&g_srv) < 2; i++)
+            usleep(50000);
+        for (int i = 0; i < 4; i++) usleep(50000);   /* nothing else comes */
+        MOQ_TEST_CHECK_EQ_INT(srv_ev_count(&g_srv), 2);
+        pthread_mutex_lock(&g_srv.mu);
+        uint64_t g0 = g_srv.evs[0].group;
+        pthread_mutex_unlock(&g_srv.mu);
+        MOQ_TEST_CHECK(srv_ev_is(&g_srv, 0, g0, recs[1]));
+        MOQ_TEST_CHECK(srv_ev_is(&g_srv, 1, g0 + 1, recs[2]));
+        moq_media_sender_destroy(s);
+        moq_pq_threaded_stop(srv);
+        moq_pq_threaded_destroy(srv);
+        MOQ_TEST_PASS("media_sender.event_track_history");
     }
 
     MOQ_TEST_PASS("media_sender");
