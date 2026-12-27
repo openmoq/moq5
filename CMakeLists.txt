@@ -571,6 +571,10 @@ if(MOQ_PICOQUIC_SOURCE_DIR)
     foreach(_moq_pq_target IN LISTS _moq_pq_install_targets)
         # Let CMake install versioned loader/linker names and apply the
         # target's install-name/RPATH rules, not merely copy its build file.
+        # Staged provider libraries depend on one another (for example
+        # picohttp-core on picoquic-log and picoquic-core), so they need the
+        # same sibling search path as libmoq5-* libraries.
+        moq_set_library_install_rpath(${_moq_pq_target})
         install(TARGETS ${_moq_pq_target}
             ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -39,11 +39,6 @@ set_target_properties(moq-adapter-msquic PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     OUTPUT_NAME moq5-adapter-msquic
 )
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # Own the sibling core lookup, not the external provider lookup.
-    # Normal CMAKE_SKIP_*RPATH controls still apply.
-    set_property(TARGET moq-adapter-msquic APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
-endif()
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(moq-adapter-msquic PRIVATE
         -Wall -Wextra -Wpedantic

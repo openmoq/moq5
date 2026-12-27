@@ -34,11 +34,6 @@ function(moqr_component target export_name export_set)
     set_target_properties(${target} PROPERTIES
         C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
         EXPORT_NAME ${export_name} OUTPUT_NAME moq5-${export_name})
-    if(APPLE)
-        set_target_properties(${target} PROPERTIES INSTALL_RPATH "@loader_path")
-    elseif(UNIX)
-        set_target_properties(${target} PROPERTIES INSTALL_RPATH "$ORIGIN")
-    endif()
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic
             $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)

@@ -87,6 +87,46 @@ function(moq_read_version header)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${header}")
 endfunction()
 
+# moq_set_library_install_rpath(<target>)
+#
+# Give an installed shared library a relative runtime search path pointing at
+# its own directory ($ORIGIN on ELF/UNIX, @loader_path on Apple) so sibling
+# shared libraries installed alongside it load without relying on the
+# consumer's DT_RUNPATH or host LC_RPATH. Static, interface, object and module
+# targets, platforms without this mechanism (Windows, Android, Emscripten),
+# and builds with CMAKE_SKIP_RPATH or CMAKE_SKIP_INSTALL_RPATH are left alone.
+# If INSTALL_RPATH already carries entries (such as from -DCMAKE_INSTALL_RPATH),
+# the sibling token is prepended so sibling lookups resolve first.
+function(moq_set_library_install_rpath target)
+    if(NOT TARGET "${target}")
+        message(FATAL_ERROR "moq_set_library_install_rpath: no target ${target}")
+    endif()
+    get_target_property(type "${target}" TYPE)
+    if(NOT type STREQUAL "SHARED_LIBRARY")
+        return()
+    endif()
+    if(CMAKE_SKIP_RPATH OR CMAKE_SKIP_INSTALL_RPATH)
+        return()
+    endif()
+    if(APPLE)
+        set(token "@loader_path")
+    elseif(UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)
+        set(token "$ORIGIN")
+    else()
+        return()
+    endif()
+    get_target_property(existing "${target}" INSTALL_RPATH)
+    if(NOT existing OR existing STREQUAL "existing-NOTFOUND")
+        set_target_properties("${target}" PROPERTIES INSTALL_RPATH "${token}")
+    else()
+        list(FIND existing "${token}" idx)
+        if(idx EQUAL -1)
+            list(PREPEND existing "${token}")
+            set_target_properties("${target}" PROPERTIES INSTALL_RPATH "${existing}")
+        endif()
+    endif()
+endfunction()
+
 # moq_set_library_version(<target> [RELEASE_SONAME])
 #
 # VERSION and SOVERSION on a shared library: on Linux the SONAME
@@ -123,6 +163,7 @@ function(moq_set_library_version target)
     set_target_properties("${target}" PROPERTIES
         VERSION "${MOQ_LIBRARY_VERSION}"
         SOVERSION "${soversion}")
+    moq_set_library_install_rpath("${target}")
 endfunction()
 
 get_filename_component(_moq_version_header

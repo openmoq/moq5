@@ -726,11 +726,11 @@ jobs:
       - name: Build shared shipping adapters
         run: cmake --build build/pico-wt-shared-ci
 
-      # Each installed library's version, SONAME and exports.
+      # Each installed library's version, SONAME, sibling-load RPATH and exports.
       - name: Test library versions and exports (release configuration)
         run: >
           ctest --test-dir build/pico-wt-shared-ci --output-on-failure --no-tests=error
-          -R '^(cmake_installed_library_versions|abi_exports_.*)$'
+          -R '^(cmake_installed_library_versions|cmake_installed_shared_load|abi_exports_.*)$'
 
       - name: Configure (mbedTLS-only)
         run: >
