@@ -62,6 +62,8 @@ static int g_set_cb_count = 0;   /* callbacks installed (fn non-NULL) */
 void picoquic_set_callback(picoquic_cnx_t *c,
     picoquic_stream_data_cb_fn fn, void *ctx)
     { (void)c; (void)ctx; if (fn) g_set_cb_count++; }
+void picoquic_set_app_wake_time(picoquic_cnx_t *c, uint64_t t)
+    { (void)c; (void)t; }
 int picoquic_add_to_stream(picoquic_cnx_t *c, uint64_t sid,
     const uint8_t *d, size_t len, int fin)
     { (void)c; (void)sid; (void)d; (void)fin;

@@ -999,6 +999,16 @@ int moq_pq_conn_create(const moq_pq_conn_cfg_t *cfg,
     return 0;
 }
 
+/* Detach the adapter from a cnx that lives on, to send its close for one. An
+ * app wake time left armed would reach picoquic's null callback when it comes
+ * due, and the error that returns ends the caller's packet loop: every
+ * connection on it stops, and the close is never sent. */
+static void pq_unbind_cnx(picoquic_cnx_t *cnx)
+{
+    picoquic_set_app_wake_time(cnx, 0);
+    picoquic_set_callback(cnx, NULL, NULL);
+}
+
 void moq_pq_conn_destroy(moq_pq_conn_t *conn)
 {
     if (!conn) return;
@@ -1009,7 +1019,7 @@ void moq_pq_conn_destroy(moq_pq_conn_t *conn)
      * outlives its adapter and MUST be unbound on destroy. */
     if (conn->cnx) {
         pq_rx_unbind_all(conn, conn->cnx);
-        picoquic_set_callback(conn->cnx, NULL, NULL);
+        pq_unbind_cnx(conn->cnx);
     }
     pq_rx_free_all(conn);
     moq_transport_bridge_destroy(conn->bridge);
@@ -1093,7 +1103,7 @@ static void pq_release_cnx(moq_pq_conn_t *c, picoquic_cnx_t *cnx)
 {
     if (!c || !c->cnx) return;          /* idempotent */
     pq_rx_unbind_all(c, cnx);
-    picoquic_set_callback(cnx, NULL, NULL);
+    pq_unbind_cnx(cnx);
     c->cnx = NULL;
     c->endpoint_ctx.cnx = NULL;         /* every endpoint op dereferences this */
 }

@@ -20,6 +20,9 @@
  *   prefix         retention set past an old struct_size is not read
  *   client         retention on a client facade is refused
  *   stop           stop/destroy reclaim an unacknowledged record
+ *   wake_due       the server app closes a connection whose wake time is due:
+ *                  the peer hears the close and the server goes on serving
+ *   wake_due_legacy  the same with retention off
  */
 
 #include <moq/picoquic_threaded.h>
@@ -560,6 +563,132 @@ static void row_stop(void)
     CHECK(ca.balance == 0);
 }
 
+/* -- A close with the connection's wake time already due ------------- */
+
+typedef struct {
+    _Atomic uint64_t deadline;      /* app_deadline_us; UINT64_MAX when none */
+    _Atomic int      step;          /* 1: wake time armed, 2: closed */
+    _Atomic int      accepted;
+    bool             retain;
+} wake_ctx_t;
+
+static uint64_t wake_deadline(void *vctx)
+{
+    return ((wake_ctx_t *)vctx)->deadline;
+}
+
+static int wake_pump(moq_pq_threaded_t *t, moq_pq_threaded_lane_t *lane,
+                     uint64_t now, void *vctx)
+{
+    (void)t;
+    wake_ctx_t *s = (wake_ctx_t *)vctx;
+    moq_pq_threaded_conn_t *c = NULL;
+    while ((c = moq_pq_threaded_lane_next_conn(lane, c)) != NULL) {
+        moq_session_t *sess = moq_pq_threaded_conn_session(c);
+        if (moq_picoquic_threaded_conn_user(c) == NULL) {
+            moq_picoquic_threaded_conn_set_user(c, &user_tags[0]);
+            s->accepted += 1;
+        }
+        if (s->step == 0 && moq_session_state(sess) == MOQ_SESS_ESTABLISHED) {
+            /* The pass arms the connection's wake time after this pump. */
+            s->deadline = now + 200000;
+            s->step = 1;
+        } else if (s->step == 1) {
+            /* Outlast it, then close: it is due before the close is sent. */
+            usleep(250000);
+            s->deadline = UINT64_MAX;
+            CHECK(moq_pq_threaded_conn_close(c, SERVER_CLOSE_CODE) == MOQ_OK);
+            s->step = 2;
+        }
+        moq_event_t ev[8];
+        size_t ne = 0;
+        bool closed = false;
+        moq_session_poll_events_ex(sess, ev, 8, sizeof(moq_event_t), &ne);
+        for (size_t i = 0; i < ne; i++) {
+            if (ev[i].kind == MOQ_EVENT_SESSION_CLOSED) closed = true;
+            moq_event_cleanup(&ev[i]);
+        }
+        if (closed && s->retain)
+            CHECK(moq_picoquic_threaded_conn_ack_terminal(c) == MOQ_OK);
+    }
+    return 0;
+}
+
+typedef struct { _Atomic int closed; _Atomic uint64_t code; } peer_ctx_t;
+
+static int peer_pump(moq_pq_threaded_t *t, moq_pq_threaded_lane_t *lane,
+                     uint64_t now, void *vctx)
+{
+    (void)lane; (void)now;
+    peer_ctx_t *p = (peer_ctx_t *)vctx;
+    moq_session_t *sess = moq_pq_threaded_session(t);
+    moq_event_t ev;
+    while (sess && moq_session_poll_events(sess, &ev, 1) == 1) {
+        if (ev.kind == MOQ_EVENT_SESSION_CLOSED) {
+            p->code = ev.u.closed.code;
+            p->closed = 1;
+        }
+        moq_event_cleanup(&ev);
+    }
+    return 0;
+}
+
+static void row_wake_due(bool retain)
+{
+    wake_ctx_t s;
+    memset(&s, 0, sizeof(s));
+    s.deadline = UINT64_MAX;
+    s.retain = retain;
+    srv_ctx_t unused;
+    memset(&unused, 0, sizeof(unused));
+    moq_pq_threaded_cfg_t cfg;
+    server_cfg(&cfg, &unused, moq_alloc_default(), retain);
+    cfg.on_lane_pump = wake_pump;
+    cfg.on_lane_pump_ctx = &s;
+    cfg.app_deadline_us = wake_deadline;
+    cfg.app_deadline_ctx = &s;
+    cfg.idle_timeout_ms = 30000;    /* only the close itself ends the peer */
+    moq_pq_threaded_t *srv = NULL;
+    int port = 0;
+    CHECK(create_server(&cfg, &srv, &port) == MOQ_OK);
+    if (!srv) return;
+
+    peer_ctx_t p = { 0, 0 };
+    moq_pq_threaded_cfg_t cc;
+    moq_pq_threaded_cfg_init_sized(&cc, sizeof(cc));
+    cc.alloc = moq_alloc_default();
+    cc.perspective = MOQ_PERSPECTIVE_CLIENT;
+    cc.host = "localhost";
+    cc.port = port;
+    cc.insecure_skip_verify = true;
+    cc.idle_timeout_ms = 30000;
+    cc.on_lane_pump = peer_pump;
+    cc.on_lane_pump_ctx = &p;
+    moq_pq_threaded_t *cli = NULL;
+    CHECK(moq_pq_threaded_create(&cc, &cli) == MOQ_OK);
+    for (struct timespec dl = deadline_in(5); time_before(&dl) && !p.closed;) {
+        moq_pq_threaded_wake(srv);
+        moq_pq_threaded_wait(srv, 10000);
+    }
+    CHECK(s.step == 2);
+    CHECK(p.closed);
+    CHECK(p.code == SERVER_CLOSE_CODE);
+
+    /* The loop outlived the close: another client is served. */
+    int before = s.accepted;
+    moq_pq_threaded_t *next = client_connect(port);
+    for (struct timespec dl = deadline_in(5);
+         time_before(&dl) && s.accepted == before;) {
+        moq_pq_threaded_wake(srv);
+        moq_pq_threaded_wait(srv, 10000);
+    }
+    CHECK(s.accepted == before + 1);
+    client_close(&next);
+    client_close(&cli);
+    moq_pq_threaded_stop(srv);
+    moq_pq_threaded_destroy(srv);
+}
+
 int main(int argc, char **argv)
 {
     const char *row = argc > 1 ? argv[1] : "peer_close";
@@ -573,6 +702,8 @@ int main(int argc, char **argv)
     else if (strcmp(row, "prefix") == 0) row_legacy(true);
     else if (strcmp(row, "client") == 0) row_client();
     else if (strcmp(row, "stop") == 0) row_stop();
+    else if (strcmp(row, "wake_due") == 0) row_wake_due(true);
+    else if (strcmp(row, "wake_due_legacy") == 0) row_wake_due(false);
     else {
         fprintf(stderr, "unknown row %s\n", row);
         return 2;

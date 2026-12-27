@@ -1069,7 +1069,7 @@ if(MOQ_BUILD_TESTS AND MOQ_BUILD_PQ_THREADED)
             -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
     endif()
     foreach(_row peer_close app_close service_fatal cap cap_legacy legacy prefix
-                 client stop)
+                 client stop wake_due wake_due_legacy)
         add_test(NAME threaded_retain_terminal_${_row}
                  COMMAND test_threaded_retain_terminal ${_row})
         set_tests_properties(threaded_retain_terminal_${_row}

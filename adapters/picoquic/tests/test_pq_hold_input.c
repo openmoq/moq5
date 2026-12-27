@@ -94,6 +94,11 @@ int picoquic_get_remote_stop_error(picoquic_cnx_t *c, uint64_t sid, uint64_t *ou
 #endif
 uint64_t picoquic_get_quic_time(picoquic_quic_t *q) { (void)q; return g_time; }
 static int g_set_cb_n = 0;   /* callbacks installed (fn non-NULL) */
+void picoquic_set_app_wake_time(picoquic_cnx_t *cnx, uint64_t t)
+{
+    (void)cnx; (void)t;
+}
+
 void picoquic_set_callback(picoquic_cnx_t *c, picoquic_stream_data_cb_fn fn, void *ctx)
     { (void)c; (void)ctx; if (fn) g_set_cb_n++; }
 int picoquic_add_to_stream(picoquic_cnx_t *c, uint64_t sid, const uint8_t *d, size_t len, int fin)
