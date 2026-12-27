@@ -332,6 +332,14 @@ static bool rx_fan_any_cur(const moq_rx_stream_t *rx, bool streaming)
     return false;
 }
 
+/* Some subscription has already been told how the stream ends. */
+static bool rx_fan_told(const moq_rx_stream_t *rx)
+{
+    for (uint32_t k = 0; k < rx->fan_count; k++)
+        if (rx->fan[k].closed || rx->fan[k].closure) return true;
+    return false;
+}
+
 /* A new event unit (chunk) of the current object is owed to each matching
  * subscription. */
 static void rx_fan_arm(moq_rx_stream_t *rx)
@@ -410,6 +418,8 @@ static moq_result_t rx_fan_closure(moq_session_t *s, moq_rx_stream_t *rx,
             e.u.subgroup_reset.end_of_group = rx->end_of_group;
             e.u.subgroup_reset.has_last_object = rx->has_last_complete;
             e.u.subgroup_reset.last_object_id = rx->last_complete_object_id;
+            e.u.subgroup_reset.cause = rx->local_stop != MOQ_RX_LOCAL_STOP_NONE
+                ? MOQ_SUBGROUP_RESET_LOCAL_STOP : MOQ_SUBGROUP_RESET_PEER_RESET;
         } else {
             e.kind = MOQ_EVENT_SUBGROUP_FINISHED;
             e.detail_size = (uint32_t)sizeof(moq_subgroup_finished_event_t);
@@ -612,7 +622,19 @@ static bool rx_objects_suppressed(moq_session_t *s,
     return false;
 }
 
+/* The subscription or publication ends: that is the end the application hears,
+ * and a report still owed for this stream has nobody left to go to. */
+static void rx_drop_owed_report(moq_rx_stream_t *rx)
+{
+    if (rx->local_stop == MOQ_RX_LOCAL_STOP_OWED)
+        rx->local_stop = MOQ_RX_LOCAL_STOP_REPORTED;
+}
+
 static moq_result_t rx_try_stop(moq_session_t *s, int slot);
+static bool rx_binding_alive(moq_session_t *s, const moq_rx_stream_t *rx);
+static moq_result_t rx_close_subgroup(moq_session_t *s, int slot,
+                                      moq_object_terminal_t terminal,
+                                      uint64_t code);
 
 /* Stop a stream whose subscription or publication is gone: its binding has
  * ended on this side, so the STOP carries CANCELLED and, once queued, only
@@ -620,6 +642,7 @@ static moq_result_t rx_try_stop(moq_session_t *s, int slot);
 static moq_result_t rx_stop_gone(moq_session_t *s, int slot)
 {
     s->rx_streams[slot].binding_ended = true;
+    rx_drop_owed_report(&s->rx_streams[slot]);
     return rx_try_stop(s, slot);
 }
 
@@ -705,6 +728,7 @@ moq_result_t session_stop_bound_streams_resumable(moq_session_t *s,
              * stream is cancelled (CANCELLED), and held stopped until the
              * peer's FIN or RESET like any stopped stream. */
             s->rx_streams[i].stop_cancels = true;
+            rx_drop_owed_report(&s->rx_streams[i]);
             moq_result_t rc = rx_try_stop(s, (int)i);
             if (rc < 0) return rc;
             RX_SCAN_ADVANCE();
@@ -833,6 +857,7 @@ void rx_end_bound_streams(moq_session_t *s, moq_subscription_t sub,
         /* Nothing parsed from here on: the buffers go now, whether the STOP
          * is queued at once or stays owed for want of action capacity. */
         rx_release_resources(s, (size_t)i);
+        rx_drop_owed_report(rx);
         rx->reset_owed = false;
         rx->resumed_deferred = false;
         if (action_queue_avail(s) > keep_free)
@@ -941,6 +966,8 @@ static moq_result_t rx_emit_subgroup_reset(moq_session_t *s, int slot,
     e.u.subgroup_reset.end_of_group = rx->end_of_group;
     e.u.subgroup_reset.has_last_object = rx->has_last_complete;
     e.u.subgroup_reset.last_object_id = rx->last_complete_object_id;
+    e.u.subgroup_reset.cause = rx->local_stop != MOQ_RX_LOCAL_STOP_NONE
+        ? MOQ_SUBGROUP_RESET_LOCAL_STOP : MOQ_SUBGROUP_RESET_PEER_RESET;
     moq_result_t rc = push_event(s, &e);
     if (rc < 0) {
         rx->reset_error_code = error_code;
@@ -1203,6 +1230,48 @@ void rx_data_stopped(moq_session_t *s, moq_stream_ref_t ref)
 static moq_result_t rx_try_stop(moq_session_t *s, int slot)
 {
     moq_rx_stream_t *rx = &s->rx_streams[slot];
+    if (rx->local_stop == MOQ_RX_LOCAL_STOP_OWED) {
+        if (rx->parse_state == MOQ_RX_NEED_STOP)
+            rx->parse_state = rx->local_stop_state;
+        moq_result_t erc = rx_binding_alive(s, rx)
+            ? rx_close_subgroup(s, slot, MOQ_OBJECT_TERMINAL_STOP,
+                                MOQ_STREAM_ERROR_CANCELLED)
+            : MOQ_OK;
+        if (erc < 0) {
+            rx->local_stop_state = (uint8_t)rx->parse_state;
+            rx->parse_state = MOQ_RX_NEED_STOP;
+            return erc;
+        }
+        /* A complete object delivered first may have ended the stream. */
+        if (!rx->active) return MOQ_OK;
+        rx->local_stop = MOQ_RX_LOCAL_STOP_REPORTED;
+        if (rx->reset_owed) {
+            /* The peer reset the stream meanwhile: no STOP is needed. */
+            rx_record_terminal_processed(s, slot);
+            rx_free_entry(s, (size_t)slot);
+            return MOQ_OK;
+        }
+    }
+    if (rx->fetch_cancel_owed) {
+        int fslot = fetch_resolve_handle(s, rx->fetch);
+        if (fslot >= 0) {
+            /* One event and two actions, reserved together: see the
+             * over-limit object in the FETCH decode below. */
+            moq_result_t crc = MOQ_ERR_WOULD_BLOCK;
+            if (!event_queue_full(s) && action_queue_avail(s) >= 2) {
+                s->output_room_releases = false;
+                crc = fetch_cancel_on_receive(s, fslot);
+                if (crc == MOQ_ERR_BUFFER && s->output_room_releases)
+                    crc = MOQ_ERR_WOULD_BLOCK;
+            }
+            if (crc < 0) {
+                rx->parse_state = MOQ_RX_NEED_STOP;
+                return crc;
+            }
+        }
+        rx->fetch_cancel_owed = false;
+        rx->stop_cancels = true;
+    }
     uint64_t code = (rx->binding_ended || rx->stop_cancels)
         ? 0x1 /* CANCELLED */ : 0;
     moq_result_t rc = rx_commit_stop(s, slot, code);
@@ -1298,7 +1367,7 @@ static moq_result_t rx_fan_push_chunk(moq_session_t *s, int slot)
             s->recv_payload_bytes += ext_len;
         }
         f->owed = false;
-        if (rx->pending_end && rx->pending_terminal == MOQ_OBJECT_TERMINAL_RESET)
+        if (rx->pending_end && rx->pending_terminal != MOQ_OBJECT_TERMINAL_NORMAL)
             f->closed = true;
     }
     if (rx->pending_chunk) {
@@ -1601,26 +1670,20 @@ moq_result_t moq_session_cancel_admitted_data(moq_session_t *s,
     moq_result_t rc = rx_pressure_eligible(s, rx, &sub_priority);
     if (rc != MOQ_OK) return rc;
     if (s->sweep_active) return MOQ_ERR_WOULD_BLOCK;
-    bool close_object = rx->parse_state == MOQ_RX_STREAMING_PAYLOAD &&
-                        !rx->suppress_cur_object;
-    if (action_queue_full(s) || (close_object && event_queue_full(s)))
+    if (action_queue_full(s) || event_queue_full(s))
         return MOQ_ERR_WOULD_BLOCK;
 
     /* Both rings are reserved on this serialized drive. Eligibility ruled
-     * out fanout, verdict changes and pending chunks; the empty terminal
-     * allocates nothing and cannot block. STOP never claims a peer code. */
-    if (close_object) {
-        assert(rx->pending_chunk == NULL);
-        rx->pending_begin = false;
-        rx->pending_end = true;
-        rx->pending_terminal = MOQ_OBJECT_TERMINAL_STOP;
-        rx->pending_reset_code = 0;
-        rx->pending_data_len = 0;
-        rx->pending_from_input = false;
-        rc = rx_push_pending_chunk(s, slot);
-        assert(rc == MOQ_OK);
-        if (rc != MOQ_OK) return rc;
-    }
+     * out fanout, verdict changes and pending chunks, so the closure is one
+     * event: the empty terminal of a streaming object in flight, or the
+     * subgroup's. It allocates nothing and cannot block. */
+    assert(rx->pending_chunk == NULL);
+    rx->local_stop = MOQ_RX_LOCAL_STOP_OWED;
+    rx->pending_from_input = false;
+    rc = rx_close_subgroup(s, slot, MOQ_OBJECT_TERMINAL_STOP, code);
+    assert(rc == MOQ_OK);
+    if (rc != MOQ_OK) return rc;
+    rx->local_stop = MOQ_RX_LOCAL_STOP_REPORTED;
     return rx_commit_stop(s, slot, code);
 }
 
@@ -1844,6 +1907,45 @@ static moq_result_t rx_emit_object(moq_session_t *s, int slot)
     return MOQ_OK;
 }
 
+/* Objects the application has not polled yet hold the receive budget too.
+ * Once they and the staged input pass half of it, a stream's next object
+ * waits for them to be polled and the transport holds what follows; the
+ * other half stages what still arrives meanwhile. With no event queued
+ * nothing would resume the stream, so nothing waits. */
+static bool rx_budget_holds(const moq_session_t *s, uint64_t bytes)
+{
+    size_t half = s->max_recv_buf / 2;
+    return s->recv_payload_bytes > 0 && s->event_head != s->event_tail &&
+           (s->recv_payload_bytes > half ||
+            s->recv_input_bytes > half - s->recv_payload_bytes ||
+            bytes > half - s->recv_payload_bytes - s->recv_input_bytes);
+}
+
+/* A receive limit cannot take more of this stream. The application learns
+ * of it: a FETCH response ends its fetch (FETCH_RESET), a fill its child, and
+ * a subgroup reports the stop as it reports a peer's reset. */
+static moq_result_t rx_stop_over_limit(moq_session_t *s, int slot)
+{
+    moq_rx_stream_t *rx = &s->rx_streams[slot];
+    rx->stop_cancels = true;
+    if (!rx->fill_bound && fetch_resolve_handle(s, rx->fetch) >= 0)
+        rx->fetch_cancel_owed = true;
+    else if (rx->stream_kind == MOQ_STREAM_KIND_SUBGROUP &&
+             rx->local_stop == MOQ_RX_LOCAL_STOP_NONE)
+        rx->local_stop = MOQ_RX_LOCAL_STOP_OWED;
+    return rx_try_stop(s, slot);
+}
+
+/* What the receive budget can still take. */
+static size_t rx_input_headroom(const moq_session_t *s)
+{
+    size_t budget = s->max_recv_buf;
+    if (s->recv_payload_bytes >= budget ||
+        s->recv_input_bytes >= budget - s->recv_payload_bytes)
+        return 0;
+    return budget - s->recv_payload_bytes - s->recv_input_bytes;
+}
+
 /* Reserve room in the rx-owned input_buf for `len` more bytes on `slot`,
  * enforcing the shared receive budget (max_recv_buf covers retained payload +
  * buffered input) and growing the buffer exactly as an append grows it. Writes
@@ -1859,9 +1961,8 @@ static moq_result_t rx_reserve_input(moq_session_t *s, int slot, size_t len,
     moq_rx_stream_t *rx = &s->rx_streams[slot];
     *out_reserved = false;
 
-    size_t budget = s->max_recv_buf;
     if (len > SIZE_MAX - rx->input_len)
-        return rx_try_stop(s, slot);
+        return rx_stop_over_limit(s, slot);
     size_t needed = rx->input_len + len;
     /* Only capacity growth beyond what this stream already holds consumes new
      * receive budget. The current input_cap is already charged to
@@ -1871,10 +1972,12 @@ static moq_result_t rx_reserve_input(moq_session_t *s, int slot, size_t len,
      * effective budget for the next object on the same stream. When input_cap
      * is 0 (no retained buffer) addl == len, matching the prior check. */
     size_t addl = needed > rx->input_cap ? needed - rx->input_cap : 0;
-    if (s->recv_payload_bytes >= budget ||
-        s->recv_input_bytes > budget - s->recv_payload_bytes ||
-        addl > budget - s->recv_payload_bytes - s->recv_input_bytes) {
-        return rx_try_stop(s, slot);
+    /* A stream's header is always taken: it says whose stream this is, and a
+     * refusal without it could tell no one. It is bounded per stream. */
+    bool header = rx->parse_state == MOQ_RX_AWAITING_HEADER &&
+                  needed <= MOQ_RX_HDR_BUF;
+    if (!header && addl > rx_input_headroom(s)) {
+        return rx_stop_over_limit(s, slot);
     }
     if (needed > rx->input_cap) {
         size_t old_cap = rx->input_cap;
@@ -1885,8 +1988,8 @@ static moq_result_t rx_reserve_input(moq_session_t *s, int slot, size_t len,
          * of recv_input_bytes) so it measures headroom against other consumers.
          * The budget check above proved `len` fits, which makes cap_ceiling
          * >= needed, so the clamp never drops below what this append requires. */
-        size_t cap_ceiling = budget - s->recv_payload_bytes
-                             - (s->recv_input_bytes - old_cap);
+        size_t cap_ceiling = rx_input_headroom(s) + old_cap;
+        if (cap_ceiling < needed) cap_ceiling = needed;
         size_t new_cap = old_cap ? old_cap : needed;
         while (new_cap < needed) {
             if (new_cap > SIZE_MAX / 2) { new_cap = needed; break; }
@@ -2751,9 +2854,11 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                 }
                 if (deliver) {
                     size_t obj_budget = (size_t)fobj.payload_len + fobj.properties_len;
-                    if (s->recv_payload_bytes + obj_budget > s->max_recv_buf)
-                        return rx_try_stop(s, slot);
-                    if (event_queue_full(s)) { loop_rc = MOQ_ERR_WOULD_BLOCK; goto compact; }
+                    bool budget_holds = rx_budget_holds(s, obj_budget);
+                    if (!budget_holds &&
+                        s->recv_payload_bytes + obj_budget > s->max_recv_buf)
+                        return rx_stop_over_limit(s, slot);
+                    if (event_queue_full(s) || budget_holds) { loop_rc = MOQ_ERR_WOULD_BLOCK; goto compact; }
                     moq_rcbuf_t *fpayload = NULL;
                     if (fobj.payload_len > 0) {
                         const uint8_t *pdata = fr.data + fr.pos - (size_t)fobj.payload_len;
@@ -2944,10 +3049,13 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                 }
 
                 size_t obj_budget = (size_t)fobj.payload_len + fobj.properties_len;
-                if (s->recv_payload_bytes + obj_budget > s->max_recv_buf)
-                    return rx_try_stop(s, slot);
+                bool budget_holds = rx_budget_holds(s, obj_budget);
+                if (!budget_holds &&
+                    s->recv_payload_bytes + obj_budget > s->max_recv_buf)
+                    return rx_stop_over_limit(s, slot);
 
-                if (event_queue_full(s) || rx_fetch_limit_holds(s, rx, obj_budget)) {
+                if (event_queue_full(s) || budget_holds ||
+                    rx_fetch_limit_holds(s, rx, obj_budget)) {
                     loop_rc = MOQ_ERR_WOULD_BLOCK;
                     goto compact;
                 }
@@ -3032,6 +3140,14 @@ static moq_result_t rx_drive_data(moq_session_t *s,
             if (orc < 0)
                 return close_with_error(s, 0x3, "object header decode error");
 
+            /* The object's header stays unread until there is room for it,
+             * and nothing is recorded of the object before then. One over the payload limit is refused below instead. */
+            if (obj.payload_len <= s->max_obj_payload &&
+                rx_budget_holds(s, obj.payload_len + obj.properties_len)) {
+                loop_rc = MOQ_ERR_WOULD_BLOCK;
+                goto compact;
+            }
+
             /* §12.1: an object that makes its Track malformed fails the
              * subscriptions carrying it, not the session, and is not
              * delivered. */
@@ -3102,7 +3218,7 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                     moq_rcbuf_decref(ext_rcbuf);
                 }
                 cursor += r.pos;
-                loop_rc = rx_try_stop(s, slot);
+                loop_rc = rx_stop_over_limit(s, slot);
                 goto compact;
             }
 
@@ -3116,7 +3232,7 @@ static moq_result_t rx_drive_data(moq_session_t *s,
                         moq_rcbuf_decref(ext_rcbuf);
                     }
                     cursor += r.pos;
-                    loop_rc = rx_try_stop(s, slot);
+                    loop_rc = rx_stop_over_limit(s, slot);
                     goto compact;
                 }
             }
@@ -3359,6 +3475,25 @@ static moq_result_t handle_data_bytes_impl(moq_session_t *s,
                                             bool fin,
                                             moq_rcbuf_t *input_rcbuf)
 {
+    /* A first delivery the receive budget will refuse: take its header alone
+     * first, so the refusal knows whose stream it ends. */
+    if (len > MOQ_RX_HDR_BUF && len > rx_input_headroom(s)) {
+        int slot = rx_find_by_ref(s, stream_ref);
+        if (slot < 0 ||
+            s->rx_streams[slot].parse_state == MOQ_RX_AWAITING_HEADER) {
+            size_t lead = MOQ_RX_HDR_BUF -
+                          (slot < 0 ? 0u : s->rx_streams[slot].hdr_len);
+            rx_in_place_t lead_ip = { 0 };
+            moq_result_t lrc = rx_drive_data(s, stream_ref, data, lead, false,
+                                             NULL, &lead_ip);
+            rx_in_place_settle(s, &lead_ip);
+            if (lrc < 0 && lrc != MOQ_ERR_WOULD_BLOCK) return lrc;
+            data += lead;
+            len -= lead;
+            input_rcbuf = NULL;
+        }
+    }
+
     rx_in_place_t ip = { 0 };
     moq_result_t rc = rx_drive_data(s, stream_ref, data, len, fin,
                                     input_rcbuf, &ip);
@@ -3496,35 +3631,18 @@ moq_result_t handle_data_bytes_rcbuf(moq_session_t *s,
     return handle_data_bytes_impl(s, stream_ref, data, len, fin, input_rcbuf);
 }
 
-/*
- * Complete the RESET obligation recorded on this stream. Every route that can
- * observe the reset -- a repeated on_data_reset, or the generic pending-chunk
- * path of on_data_bytes -- funnels here, so the terminal is emitted exactly
- * once with the ORIGINAL cause however the drive arrives.
- *
- * The two surfaces do not overlap, and the split is by VISIBILITY, not by
- * whether the parser has an object open: when a streaming object is in flight
- * AND its object events are surfaced, the closure is that object's
- * OBJECT_CHUNK(RESET). Otherwise no visible object terminal can carry it --
- * whole-object mode, a stream between objects or past its last one, or an
- * object suppressed by Forward State 0 -- so a bound subgroup with a resolved
- * ID reports SUBGROUP_RESET instead. A subgroup whose identity was never
- * resolved (FIRST_OBJECT header, no object) reports neither, rather than
- * fabricating subgroup 0.
- */
-static moq_result_t rx_drive_reset(moq_session_t *s, int slot)
+/* The one closure of a subgroup stream that ends early, by the peer's RESET
+ * or by this side's stop (`terminal`). Resumable at the point a full event
+ * queue refused; the split between the two surfaces is rx_drive_reset's. */
+static moq_result_t rx_close_subgroup(moq_session_t *s, int slot,
+                                      moq_object_terminal_t terminal,
+                                      uint64_t code)
 {
     moq_rx_stream_t *rx = &s->rx_streams[slot];
-    const uint64_t code = rx->reset_error_code;
 
     /* A parked subgroup-level terminal: retry that emit, nothing else. */
-    if (rx->parse_state == MOQ_RX_PENDING_RESET) {
-        moq_result_t prc = rx_emit_subgroup_reset(s, slot, code);
-        if (prc < 0) return prc;
-        rx_record_terminal_processed(s, slot);
-        rx_free_entry(s, (size_t)slot);
-        return MOQ_OK;
-    }
+    if (rx->parse_state == MOQ_RX_PENDING_RESET)
+        return rx_emit_subgroup_reset(s, slot, code);
 
     /* A COMPLETE whole-object payload already parsed off the wire, whose
      * OBJECT_RECEIVED was refused, is not a partial the reset may discard: it
@@ -3573,12 +3691,12 @@ static moq_result_t rx_drive_reset(moq_session_t *s, int slot)
          * served. */
         if (rx->fan_shared &&
             !(rx->parse_state == MOQ_RX_PENDING_CHUNK &&
-              rx->pending_terminal == MOQ_OBJECT_TERMINAL_RESET))
+              rx->pending_terminal == terminal))
             rx_fan_arm(rx);
         rx->pending_chunk = NULL;
         rx->pending_begin = false;
         rx->pending_end = true;
-        rx->pending_terminal = MOQ_OBJECT_TERMINAL_RESET;
+        rx->pending_terminal = terminal;
         rx->pending_reset_code = code;
         rx->pending_data_len = 0;
         rx->parse_state = MOQ_RX_PENDING_CHUNK;
@@ -3599,6 +3717,43 @@ static moq_result_t rx_drive_reset(moq_session_t *s, int slot)
         moq_result_t erc = rx_emit_subgroup_reset(s, slot, code);
         if (erc < 0) return erc;
     }
+    return MOQ_OK;
+}
+
+/*
+ * Complete the RESET obligation recorded on this stream. Every route that can
+ * observe the reset -- a repeated on_data_reset, or the generic pending-chunk
+ * path of on_data_bytes -- funnels here, so the terminal is emitted exactly
+ * once with the ORIGINAL cause however the drive arrives.
+ *
+ * The two surfaces do not overlap, and the split is by VISIBILITY, not by
+ * whether the parser has an object open: when a streaming object is in flight
+ * AND its object events are surfaced, the closure is that object's
+ * OBJECT_CHUNK(RESET). Otherwise no visible object terminal can carry it --
+ * whole-object mode, a stream between objects or past its last one, or an
+ * object suppressed by Forward State 0 -- so a bound subgroup with a resolved
+ * ID reports SUBGROUP_RESET instead. A subgroup whose identity was never
+ * resolved (FIRST_OBJECT header, no object) reports neither, rather than
+ * fabricating subgroup 0.
+ */
+static moq_result_t rx_drive_reset(moq_session_t *s, int slot)
+{
+    moq_rx_stream_t *rx = &s->rx_streams[slot];
+    const uint64_t code = rx->reset_error_code;
+
+    /* A parked subgroup-level terminal: retry that emit, nothing else. */
+    if (rx->parse_state == MOQ_RX_PENDING_RESET) {
+        moq_result_t prc = rx_emit_subgroup_reset(s, slot, code);
+        if (prc < 0) return prc;
+        rx_record_terminal_processed(s, slot);
+        rx_free_entry(s, (size_t)slot);
+        return MOQ_OK;
+    }
+
+    moq_result_t crc = rx_close_subgroup(s, slot, MOQ_OBJECT_TERMINAL_RESET,
+                                         code);
+    if (crc < 0) return crc;
+    if (!rx->active) return MOQ_OK;
 
     /* Counted only now: a refused terminal returned above and the retry
      * re-enters, so the count lands exactly once at the successful teardown. */
@@ -3642,6 +3797,28 @@ moq_result_t handle_data_reset(moq_session_t *s,
      * below must not lose the fact that a RESET is owed, nor its cause. The
      * FIRST peer code wins -- a later re-drive retries the stored obligation
      * and never overwrites it. */
+    if (rx->parse_state == MOQ_RX_NEED_STOP &&
+        rx->local_stop == MOQ_RX_LOCAL_STOP_REPORTED) {
+        /* The stop was reported and only its STOP was still owed: the RESET
+         * makes that moot, and the subgroup has had its one closure. */
+        rx_record_terminal_processed(s, slot);
+        rx_free_entry(s, (size_t)slot);
+        return MOQ_OK;
+    }
+    if (rx->local_stop == MOQ_RX_LOCAL_STOP_OWED &&
+        (rx_fan_told(rx) || rx->reset_owed)) {
+        /* One of the subscriptions sharing the stream has heard of the stop:
+         * the others hear the same, and the RESET only makes the STOP moot.
+         * A RESET retried here stays so once the one told has left. */
+        rx->reset_owed = true;
+        return rx_try_stop(s, slot);
+    }
+    if (rx->local_stop == MOQ_RX_LOCAL_STOP_OWED) {
+        /* Not reported yet: the peer's RESET is the closure instead. */
+        if (rx->parse_state == MOQ_RX_NEED_STOP)
+            rx->parse_state = rx->local_stop_state;
+        rx->local_stop = MOQ_RX_LOCAL_STOP_NONE;
+    }
     if (!rx->reset_owed) {
         rx->reset_owed = true;
         rx->reset_error_code = error_code;

@@ -11,8 +11,10 @@ moq_pq_conn_cnx_released
 moq_pq_conn_create
 moq_pq_conn_destroy
 moq_pq_conn_event_count
+moq_pq_conn_event_token
 moq_pq_conn_fatal_code
 moq_pq_conn_get_send_stats
+moq_pq_conn_has_events
 moq_pq_conn_is_closed
 moq_pq_conn_is_fatal
 moq_pq_conn_outbound_pending

@@ -1883,6 +1883,15 @@ typedef enum moq_rx_parse_state {
     MOQ_RX_STOPPED          = 10,
 } moq_rx_parse_state_t;
 
+/* A subgroup this side stops for a receive limit: whether the application has
+ * been told (moq_rx_stream_t.local_stop). REPORTED also covers a subscription
+ * that ended first, which leaves nobody to tell. */
+typedef enum {
+    MOQ_RX_LOCAL_STOP_NONE     = 0,
+    MOQ_RX_LOCAL_STOP_OWED     = 1,
+    MOQ_RX_LOCAL_STOP_REPORTED = 2
+} moq_rx_local_stop_t;
+
 /* One subscription a subgroup stream on a shared alias has delivered to
  * (see moq_rx_stream_t.fan). */
 typedef struct moq_rx_fan {
@@ -1950,6 +1959,15 @@ typedef struct moq_rx_stream {
      * to is being deleted while its state is kept (the Stream Count wait
      * expired): its STOP carries CANCELLED, as a binding_ended one does. */
     bool                   stop_cancels;
+    /* The receive budget refused more of this FETCH response: the fetch is
+     * cancelled, and the application told, before the STOP is queued. */
+    bool                   fetch_cancel_owed;
+    /* This side stops the subgroup for a receive limit, and the application
+     * is told before the STOP is queued. While that report is owed the entry
+     * waits in MOQ_RX_NEED_STOP and local_stop_state keeps the parse state
+     * the report depends on. */
+    uint8_t                local_stop;        /* moq_rx_local_stop_t */
+    uint8_t                local_stop_state;
     bool                   binding_ended;
     uint64_t               cancel_tomb_request_id;
     moq_fetch_prior_object_t fetch_prior;

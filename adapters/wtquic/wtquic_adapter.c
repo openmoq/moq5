@@ -735,6 +735,8 @@ static void conn_service(moq_wtquic_conn_t *c)
          * Feed them before invoking hooks or issuing further transport work. */
         conn_feed_terminals(c);
         conn_feed_close(c);
+        const uint64_t pre_token =
+            moq_transport_bridge_event_progress_token(c->bridge);
         if (c->hook != NULL) {
             c->hook(c, c->hook_user);
             /* the hook may have closed the WebTransport session (a
@@ -774,6 +776,14 @@ static void conn_service(moq_wtquic_conn_t *c)
                 c->service_pending = true;
             }
         }
+        /* Events moved and some remain: the hook is owed another pass. What
+         * the service after it took in may be the last the peer had to send,
+         * and then no callback would bring one. An application that polls
+         * nothing moves no events, so this settles. */
+        if (c->hook != NULL && !moq_transport_bridge_is_terminal(c->bridge) &&
+            moq_transport_bridge_event_progress_token(c->bridge) != pre_token &&
+            moq_transport_bridge_has_events(c->bridge))
+            c->service_pending = true;
     } while (c->service_pending || (c->close_pending && !c->close_fed) ||
              c->term_count > 0 || c->term_overflow);
     c->stream_close_context = false;

@@ -1246,12 +1246,37 @@ pub struct SubgroupEnded<'session> {
     pub subgroup_id: u64,
     /// The subgroup header's END_OF_GROUP bit.
     pub end_of_group: bool,
-    /// The reset's code (resets only).
+    /// The reset's code (resets only): the peer's RESET_STREAM code, or the
+    /// STOP_SENDING code this side sent for [`SubgroupResetCause::LocalStop`].
     pub error_code: Option<u64>,
     /// The last object the stream carried (completely, for a reset): outer
     /// `None` when not reported, inner `None` when there was none.
     pub last_object_id: Option<Option<u64>>,
+    /// Who ended the stream (resets only), when reported.
+    pub cause: Option<SubgroupResetCause>,
     _record: Record<'session>,
+}
+
+/// Who ended an incoming subgroup early (`moq_subgroup_reset_cause_t`).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SubgroupResetCause {
+    /// The peer reset the stream.
+    PeerReset,
+    /// This side stopped receiving it, for a receive limit.
+    LocalStop,
+    /// A cause this crate does not know.
+    Other(u32),
+}
+
+impl SubgroupResetCause {
+    pub(super) fn from_raw(raw: u32) -> SubgroupResetCause {
+        match raw {
+            sys::MOQ_SUBGROUP_RESET_PEER_RESET => SubgroupResetCause::PeerReset,
+            sys::MOQ_SUBGROUP_RESET_LOCAL_STOP => SubgroupResetCause::LocalStop,
+            other => SubgroupResetCause::Other(other),
+        }
+    }
 }
 
 /// The peer accepted an update this side sent
@@ -2728,6 +2753,7 @@ pub(super) unsafe fn decode<'session>(
                     end_of_group: d.end_of_group,
                     error_code: None,
                     last_object_id: covered.then(|| optional(d.has_last_object, d.last_object_id)),
+                    cause: None,
                     _record: rec(),
                 })
             }
@@ -2765,6 +2791,7 @@ pub(super) unsafe fn decode<'session>(
                     last_object_id,
                     u64
                 ));
+                let caused = rd.covers(field_end!(sys::moq_subgroup_reset_event_t, cause, u32));
                 Event::SubgroupReset(SubgroupEnded {
                     subscription: rd.subscription_if_valid(d.sub),
                     publication: rd.publication_if_valid(d.pub_),
@@ -2773,6 +2800,7 @@ pub(super) unsafe fn decode<'session>(
                     end_of_group: d.end_of_group,
                     error_code: Some(d.error_code),
                     last_object_id: covered.then(|| optional(d.has_last_object, d.last_object_id)),
+                    cause: caused.then(|| SubgroupResetCause::from_raw(d.cause)),
                     _record: rec(),
                 })
             }

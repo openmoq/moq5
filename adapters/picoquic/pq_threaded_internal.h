@@ -63,6 +63,7 @@ struct moq_pq_threaded_conn {
     bool            retired;
     bool            acked;
     uint64_t        events_seen;       /* moq_pq_conn_event_count, last read */
+    uint64_t        pump_pre_token;    /* moq_pq_conn_event_token before the pump */
 #ifdef MOQ_PQ_THREADED_TESTING
     bool            test_service_fatal; /* seam: next service pass fatals */
 #endif

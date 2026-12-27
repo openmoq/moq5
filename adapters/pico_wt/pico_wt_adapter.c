@@ -552,7 +552,7 @@ static void pw_rx_stopped(moq_pico_wt_conn_t *c, uint64_t sid)
     if (st->buf != NULL)
         c->alloc.free(st->buf, st->buf_cap, c->alloc.ctx);
     st->buf = NULL;
-    st->buf_len = st->buf_cap = st->held_len = 0;
+    st->buf_off = st->buf_len = st->buf_cap = st->held_len = 0;
     st->held_input = st->held_fin = st->buf_fin = st->fin_blocked = false;
     st->blocked = 0;
     st->paused = false;
@@ -676,7 +676,11 @@ static bool pw_rx_retain(moq_pico_wt_conn_t *c, pw_rx_stream_t *st,
         size_t need = st->buf_len + len;
         if (need < st->buf_len)
             return false;
-        if (need > st->buf_cap) {
+        if (st->buf_off > 0 && need > st->buf_cap - st->buf_off) {
+            memmove(st->buf, st->buf + st->buf_off, st->buf_len);
+            st->buf_off = 0;
+        }
+        if (need > st->buf_cap - st->buf_off) {
             size_t ncap = st->buf_cap ? st->buf_cap : 512;
             while (ncap < need) {
                 if (ncap > SIZE_MAX / 2) { ncap = need; break; }
@@ -689,11 +693,29 @@ static bool pw_rx_retain(moq_pico_wt_conn_t *c, pw_rx_stream_t *st,
             st->buf = n;
             st->buf_cap = ncap;
         }
-        memcpy(st->buf + st->buf_len, bytes, len);
+        memcpy(st->buf + st->buf_off + st->buf_len, bytes, len);
         st->buf_len = need;
     }
     if (fin) st->buf_fin = true;
     return true;
+}
+
+/* The most retained input one replay call hands the bridge. The session may
+ * keep all of a call's bytes, against its receive budget; what it has not
+ * been given stays here, inside the stream's window. */
+#define PW_RX_REPLAY_PIECE ((size_t)64u * 1024u)
+
+/* `len` retained bytes reached the bridge. */
+static void pw_rx_consume(moq_pico_wt_conn_t *c, pw_rx_stream_t *st, size_t len)
+{
+    st->buf_off += len;
+    st->buf_len -= len;
+    if (st->buf_len == 0) {
+        if (st->buf != NULL)
+            c->alloc.free(st->buf, st->buf_cap, c->alloc.ctx);
+        st->buf = NULL;
+        st->buf_off = st->buf_cap = 0;
+    }
 }
 
 /* Feed the bridge through the stream's original routing kind. */
@@ -941,21 +963,31 @@ static void pw_rx_sweep(moq_pico_wt_conn_t *c, uint64_t now)
             continue;
         }
 
-        if (st->held_input) {
-            /* Redeliver the refused chunk -- the same bytes and FIN flag, from
-             * the front of the retention buffer. Refused again (another stream
-             * took the entry first): keep the allocation, the accounting and
-             * the frozen window exactly as they are and wait for the next
-             * service pass. Accepted: the chunk leaves the buffer; whatever
-             * arrived behind it replays below through the ordinary path. */
-            size_t hl = st->held_len;
-            bool hfin = st->held_fin;
-            moq_result_t rc = pw_rx_feed(c, st, st->buf, hl, hfin, now);
-            if (rc == MOQ_ERR_INPUT_NOT_CONSUMED)
-                continue;
+        /* Replay in order. A chunk the bridge refused goes first, with its
+         * own bytes and FIN flag; refused again (another stream took the
+         * entry first), it stays owed for the next service pass. */
+        bool owed = false;                   /* still paused, or retired */
+        while (st->held_input || st->buf_len > 0 || st->buf_fin) {
+            size_t n = st->held_len;
+            bool fin = st->held_fin;
+            if (!st->held_input) {
+                n = st->buf_len < PW_RX_REPLAY_PIECE ? st->buf_len
+                                                     : PW_RX_REPLAY_PIECE;
+                fin = st->buf_fin && n == st->buf_len;
+            }
+            moq_result_t rc = pw_rx_feed(
+                c, st, n > 0 ? st->buf + st->buf_off : NULL, n, fin, now);
+            if (rc == MOQ_ERR_INPUT_NOT_CONSUMED) {
+                st->held_input = true;
+                st->held_len = n;
+                st->held_fin = fin;
+                owed = true;
+                break;
+            }
             if (rc == MOQ_BRIDGE_INGRESS_REFUSE_CANCEL) {
-                if (pw_rx_refuse(c, st, hfin, now) != 0) return;
-                continue;
+                if (pw_rx_refuse(c, st, fin, now) != 0) return;
+                owed = true;
+                break;
             }
             st->held_input = false;
             st->held_len = 0;
@@ -967,54 +999,22 @@ static void pw_rx_sweep(moq_pico_wt_conn_t *c, uint64_t now)
                     c->bridge, PICO_WT_INBOUND_FATAL_CODE, now);
                 return;
             }
-            if (st->buf_len > hl)
-                memmove(st->buf, st->buf + hl, st->buf_len - hl);
-            st->buf_len -= hl;
-            if (st->buf_len == 0) {
-                c->alloc.free(st->buf, st->buf_cap, c->alloc.ctx);
-                st->buf = NULL;
-                st->buf_cap = 0;
+            if (!st->active || st->admission_stopped) {
+                owed = true;                 /* stopped while it was fed */
+                break;
             }
+            pw_rx_consume(c, st, n);
+            if (fin) st->buf_fin = false;
             if (rc == MOQ_ERR_WOULD_BLOCK) {
-                /* the session took it and retains it: bridge-owned now; the
-                 * bytes (and any FIN) queued behind it wait for the drain */
-                st->blocked = hl;
-                if (hfin) st->fin_blocked = true;
-                continue;
+                /* The session took it and is still draining it; a FIN with it
+                 * is the bridge's. What is behind it waits for the drain. */
+                st->blocked = n;
+                if (fin) st->fin_blocked = true;
+                owed = true;
+                break;
             }
-            if (hfin) { pw_rx_retire(c, st->stream_id, now); continue; }  /* stream done */
-        }
-
-        if (st->buf_len > 0 || st->buf_fin) {
-            uint8_t *buf = st->buf; size_t blen = st->buf_len;
-            bool bfin = st->buf_fin; size_t bcap = st->buf_cap;
-            /* detach first: the bridge does not hold it past the call, and a
-             * re-block must re-track by byte count, not re-own this buffer */
-            st->buf = NULL; st->buf_len = 0; st->buf_cap = 0; st->buf_fin = false;
-            moq_result_t rc = pw_rx_feed(c, st, buf, blen, bfin, now);
-            if (rc == MOQ_ERR_INPUT_NOT_CONSUMED) {
-                st->buf = buf; st->buf_len = blen; st->buf_cap = bcap; st->buf_fin = bfin;
-                st->held_input = true; st->held_len = blen; st->held_fin = bfin;
-                continue;
-            }
-            if (buf != NULL) c->alloc.free(buf, bcap, c->alloc.ctx);
-            if (rc == MOQ_BRIDGE_INGRESS_REFUSE_CANCEL) {
-                if (pw_rx_refuse(c, st, bfin, now) != 0) return;
-                continue;
-            }
-            if (rc == MOQ_ERR_WOULD_BLOCK) {
-                st->blocked = blen;
-                if (bfin) st->fin_blocked = true;
-                continue;                    /* remain paused */
-            }
-            if (rc < 0) {
-                if (!moq_transport_bridge_is_terminal(c->bridge))
-                    moq_transport_bridge_on_transport_error(
-                        c->bridge, PICO_WT_INBOUND_FATAL_CODE, now);
-                return;
-            }
-            if (bfin) {
-                pw_rx_retire(c, st->stream_id, now);          /* stream done */
+            if (fin) {
+                pw_rx_retire(c, st->stream_id, now);         /* stream done */
                 /* A control FIN retained while paused is replayed HERE, inside
                  * the sweep. On the control stream that only sets the bridge's
                  * deferred close; without dispatching it now, a later stream in
@@ -1031,9 +1031,11 @@ static void pw_rx_sweep(moq_pico_wt_conn_t *c, uint64_t now)
                 }
                 if (moq_transport_bridge_is_terminal(c->bridge))
                     return;
-                continue;
+                owed = true;
+                break;
             }
         }
+        if (owed) continue;
 
         st->paused = false;
         if (st->released) {

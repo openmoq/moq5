@@ -1305,6 +1305,8 @@ static int loop_callback(picoquic_quic_t *quic,
         return loop_terminate(m);
     }
 
+    const uint64_t pre_token =
+        moq_transport_bridge_event_progress_token(conn->bridge);
     if (m->on_pump) {
         int prc = m->on_pump(m, now, m->on_pump_ctx);
         if (prc != 0) {
@@ -1331,6 +1333,16 @@ static int loop_callback(picoquic_quic_t *quic,
         mark_activity(m);
         return loop_terminate(m);
     }
+
+    /* Events moved and some remain: the application is owed another pump
+     * now. The peer may have nothing more to send, and every time check
+     * pumps, so not blocking after this one is enough. An application that
+     * polls nothing moves no events, so this settles. */
+    if (cb_mode == picoquic_packet_loop_time_check && callback_arg &&
+        m->on_pump &&
+        moq_transport_bridge_event_progress_token(conn->bridge) != pre_token &&
+        moq_transport_bridge_has_events(conn->bridge))
+        ((packet_loop_time_check_arg_t *)callback_arg)->delta_t = 0;
 
     /* Cache terminal state for thread-safe accessors. fatal wins over
      * closed if the bridge reports both. */

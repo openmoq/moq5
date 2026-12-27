@@ -38,6 +38,13 @@
  *            takes the reset and the new stream before it has room for
  *            object 4, which then goes out on that stream, with no further
  *            reset.
+ *   toolarge as idle, but the publisher resets nothing: its next object
+ *            declares more than the relay's session takes, so the session
+ *            stops the stream. One reset after both objects, with the relay's
+ *            own cause.
+ *   stopped  as unbegun, but the relay's session stops the stream partway
+ *            through object 1: the same end, with the relay's own cause
+ *            (static builds: the stop is not an exported operation).
  *
  * Local capacity loss. The relay's log holds SL_NODES chunk nodes, one per
  * retained chunk. Objects 0 and 2 hold four; object 1 takes the other three
@@ -56,16 +63,19 @@
  *                  starts a new stream, which ends with that FIN.
  */
 #include "relay_session_binding_harness.h"
+#include "../../core/src/session/session_transport.h"
 
 #define SR_CHUNK   32u   /* bytes in each written chunk */
 #define SR_OBJS    8u    /* object ids recorded per subgroup */
 #define SR_ACTIONS 2u    /* send queue of the held subscribers' sessions */
 #define SR_CODE    0x99u /* the publisher's reset code */
+#define SR_HUGE    (1u << 20) /* chunks: past any session's object limit */
 
 typedef enum { SR_UNBEGUN, SR_SIBLING, SR_LIVE, SR_IDLE, SR_REOPEN,
-               SR_ROWS } sr_row_t;
+               SR_TOOLARGE, SR_STOPPED, SR_ROWS } sr_row_t;
 static const char *const sr_row_names[SR_ROWS] = { "unbegun", "sibling", "live",
-                                                   "idle", "reopen" };
+                                                   "idle", "reopen",
+                                                   "toolarge", "stopped" };
 
 /* What one subscriber's session surfaced for one subgroup. */
 typedef struct sr_sg {
@@ -324,7 +334,7 @@ sr_settle(rig_t *r, conn_t *pub, peer_state_t *pub_ps, conn_t *const subs[4],
 /* Every subscriber's view at the end of a row. */
 static void
 sr_check_end(rig_t *r, sr_row_t row, const char *who, const sr_peer_t *p,
-             bool began)
+             bool began, uint64_t stopped_code)
 {
     R_CHECK(r, p->subscribe_ok && p->dones == 0 && !p->closed &&
                    !p->unexpected && !p->overflow);
@@ -344,10 +354,12 @@ sr_check_end(rig_t *r, sr_row_t row, const char *who, const sr_peer_t *p,
         R_CHECK(r, s0->fins == 1 && s0->chunk_resets == 0 && s0->sg_resets == 0);
         break;
     case SR_IDLE:
+    case SR_TOOLARGE:
         /* Both objects whole, then the reset on its own. */
         R_CHECK(r, s0->done == 3u && s0->chunks[1] == 4);
         R_CHECK(r, s0->fins == 0 && s0->chunk_resets == 0 && s0->sg_resets == 1);
-        R_CHECK(r, s0->reset_code == SR_CODE);
+        R_CHECK(r, s0->reset_code ==
+                       (row == SR_TOOLARGE ? stopped_code : SR_CODE));
         R_CHECK(r, s0->reset_has_last && s0->reset_last == 1);
         break;
     case SR_REOPEN:
@@ -364,8 +376,10 @@ sr_check_end(rig_t *r, sr_row_t row, const char *who, const sr_peer_t *p,
         break;
     case SR_UNBEGUN:
     case SR_SIBLING:
+    case SR_STOPPED:
         R_CHECK(r, s0->done == 1u && s0->fins == 0);
-        R_CHECK(r, s0->reset_code == SR_CODE);
+        R_CHECK(r, s0->reset_code ==
+                       (row == SR_STOPPED ? stopped_code : SR_CODE));
         if (began) {
             /* Object 1 as far as it came, then its own reset. */
             R_CHECK(r, (s0->begun & 2u) != 0 && s0->chunks[1] == 3);
@@ -402,6 +416,11 @@ sr_case(moq_version_t v, sr_row_t row)
     char label[64];
     snprintf(label, sizeof(label), "stream_reset_%s d%d", sr_row_names[row],
              v == MOQ_VERSION_DRAFT_16 ? 16 : v == MOQ_VERSION_DRAFT_18 ? 18 : 22);
+    moqr_reset_desc_t sd;
+    uint64_t stopped_code = 0;
+    bool code_ok = moqr_reset_desc_internal(MOQR_RESET_CODE_STOPPED, &sd) ==
+                       MOQR_OK &&
+                   moqr_reset_desc_emit(sd, v, &stopped_code) == MOQR_OK;
     ca_t a;
     relay_bind_test_ca_init(&a);
     relay_bind_test_server_streaming_objects = true;
@@ -523,6 +542,30 @@ sr_case(moq_version_t v, sr_row_t row)
                               MOQ_OK);
         }
         break;
+    case SR_TOOLARGE:
+        sr_write(&rig, pub, h0, 1, 0, 1, 0, 1);
+        R_CHECK(&rig, moq_session_end_object(pub->peer, h0, rig.now) == MOQ_OK);
+        relay_bind_test_rig_pump(&rig, 12);
+        sr_write(&rig, pub, h0, 1, 0, 4, SR_HUGE, 0);
+        break;
+    case SR_STOPPED:
+#ifdef MOQR_TEST_SESSION_STOP
+    {
+        /* Subgroup 0's stream is the older of the two of equal priority. */
+        moq_admitted_data_candidate_t w;
+        R_CHECK(&rig, moq_session_register_transport_owner(pub->rsess, &rig) ==
+                          MOQ_OK);
+        R_CHECK(&rig, moq_session_worst_admitted_data(pub->rsess, &rig, &w) ==
+                          MOQ_OK);
+        R_CHECK(&rig, moq_session_cancel_admitted_data(
+                          pub->rsess, &rig, w.stream_ref,
+                          v == MOQ_VERSION_DRAFT_16
+                              ? MOQ_STREAM_ERROR_CANCELLED
+                              : MOQ_STREAM_ERROR_EXCESSIVE_LOAD) == MOQ_OK);
+        moq_session_unregister_transport_owner(pub->rsess, &rig);
+    }
+#endif
+        break;
     case SR_UNBEGUN:
     case SR_SIBLING:
         R_CHECK(&rig, moq_session_reset_subgroup(pub->peer, h0, SR_CODE,
@@ -546,7 +589,7 @@ sr_case(moq_version_t v, sr_row_t row)
     }
     relay_bind_test_peer_drain(&rig, pub, &pub_ps, true, false, 0, 0);
 
-    if (row == SR_UNBEGUN || row == SR_SIBLING) {
+    if (row == SR_UNBEGUN || row == SR_SIBLING || row == SR_STOPPED) {
         /* A's reset was refused while its queue held the two chunks: they
          * arrive without it. Once the queue has room, one bind pump takes the
          * reset. */
@@ -570,10 +613,11 @@ sr_case(moq_version_t v, sr_row_t row)
     sr_settle(&rig, pub, &pub_ps, (conn_t *[]){ c, ah, bh, d },
               (sr_peer_t *[]){ &cp, &ap, &bp, &dp });
 
-    sr_check_end(&rig, row, "C", &cp, true);
-    sr_check_end(&rig, row, "A", &ap, true);
-    sr_check_end(&rig, row, "B", &bp, false);
-    sr_check_end(&rig, row, "D", &dp, false);
+    sr_check_end(&rig, row, "C", &cp, true, stopped_code);
+    sr_check_end(&rig, row, "A", &ap, true, stopped_code);
+    sr_check_end(&rig, row, "B", &bp, false, stopped_code);
+    sr_check_end(&rig, row, "D", &dp, false, stopped_code);
+    R_CHECK(&rig, code_ok);
     {
         /* B began the sibling's object, not object 1, before the reset. */
         const sr_sg_t *bs = sr_find(&bp, 1, 1);
@@ -843,6 +887,11 @@ main(int argc, char **argv)
                                             MOQ_VERSION_DRAFT_22 };
     int failures = 0;
     for (int row = 0; row < SR_ROWS; row++) {
+#ifndef MOQR_TEST_SESSION_STOP
+        if (row == SR_STOPPED) {
+            continue;
+        }
+#endif
         if (argc == 2 && strcmp(argv[1], sr_row_names[row]) != 0) {
             continue;
         }

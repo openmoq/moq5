@@ -762,7 +762,7 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                  * lost object or ends with a FIN, and a later object of the
                  * subgroup starts a new stream. Any other refusal (a chunk
                  * past the declared length, a record no longer OPEN) ends the
-                 * record alone, as a local STOP does. */
+                 * record alone. */
                 bool lost = arc == MOQR_ERR_CAPACITY;
                 moqr_reset_desc_t cause;
                 if (moqr_reset_desc_internal(lost ? MOQR_RESET_CODE_EVICTED
@@ -793,8 +793,10 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
          * subscription that never began this object is still closed with a
          * reset after the retained objects. Only the source whose OPEN record
          * this abandoned ends the list; a copy's terminal from another source
-         * finds no OPEN record of its own. STOP and a failed complete end the
-         * record alone. */
+         * finds no OPEN record of its own. A STOP -- this side's session
+         * stopped the stream for a receive limit -- ends it the same way,
+         * with the relay's own cause. A failed complete ends the record
+         * alone. */
         if (oc->end) {
             moqr_result_t erc = MOQR_OK;
             if (oc->terminal == MOQ_OBJECT_TERMINAL_NORMAL) {
@@ -816,7 +818,7 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                     moqr_core_abandon_record(b->core, track, oc->group_id,
                                              oc->subgroup_id, oc->object_id,
                                              rdesc) == MOQR_OK &&
-                    oc->terminal == MOQ_OBJECT_TERMINAL_RESET) {
+                    oc->terminal != MOQ_OBJECT_TERMINAL_NORMAL) {
                     (void)moqr_core_reset_subgroup(b->core, track,
                                                    oc->group_id,
                                                    oc->subgroup_id, rdesc);
@@ -857,8 +859,17 @@ bind_on_event(moqr_bind_t *b, b_conn_t *cn, moq_event_t *ev,
                                                     sr->subgroup_id,
                                                     bind_conn_slot(b, cn), rsrc) ||
              !bind_track_other_source(b, track, cn, rsrc))) {
-            moqr_reset_desc_t srd = bind_upstream_reset(b, cn,
-                                                        sr->error_code);
+            moqr_reset_desc_t srd;
+            /* Our own session stopped it: no publisher's code to pass on. */
+            if (ev->detail_size >= offsetof(moq_subgroup_reset_event_t, cause) +
+                                       sizeof(sr->cause) &&
+                sr->cause == MOQ_SUBGROUP_RESET_LOCAL_STOP) {
+                if (moqr_reset_desc_internal(MOQR_RESET_CODE_STOPPED, &srd) !=
+                    MOQR_OK)
+                    srd.tag = MOQR_CODE_NONE;
+            } else {
+                srd = bind_upstream_reset(b, cn, sr->error_code);
+            }
             if (srd.tag != MOQR_CODE_NONE) {
                 (void)moqr_core_reset_subgroup(b->core, track, sr->group_id,
                                                sr->subgroup_id, srd);

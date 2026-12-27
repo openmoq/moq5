@@ -951,6 +951,9 @@ struct moq_mvfst_managed {
      * callbacks schedule the server pump. Defined out-of-line (needs the
      * complete adapter::impl); the friend grant on adapter exposes impl_. */
     void wire_conn_server_pump(moq::mvfst::adapter *adp);
+    /* The event-progress tokens of every live connection, summed, and whether
+     * any still holds events. Network thread only. */
+    uint64_t event_progress(bool *has_events) const;
 
     /* Report a local close the owner has just completed (transport->close()
      * returned) to the adapter's session, on the owning thread and outside
@@ -1764,6 +1767,8 @@ moq_result_t moq_mvfst_managed_create(
                     h->negotiated.store((int)h->cfg_version);
             }
 
+            bool has_events = false;
+            const uint64_t pre_token = h->event_progress(&has_events);
             h->in_lane_pump = true;
             int pump_rc = h->on_lane_pump(h, &h->lane, now, h->user_ctx);
             h->in_lane_pump = false;
@@ -1787,6 +1792,16 @@ moq_result_t moq_mvfst_managed_create(
                 if ((crc < 0 && crc != MOQ_ERR_WOULD_BLOCK) || c->adp->is_fatal())
                     c->fatal = true;
                 else if (c->adp->is_closed()) c->close_requested = true;
+            }
+
+            /* Events moved and some remain: the application is owed another
+             * pump. What the service above took in may be the last the peer
+             * had to send, and then no callback would bring one. An
+             * application that polls nothing moves no events, so this
+             * settles. */
+            if (h->event_progress(&has_events) != pre_token && has_events) {
+                h->schedule_pump();
+                h->server_schedule_pump();
             }
 
             auto it = h->conns.begin();
@@ -2882,6 +2897,8 @@ struct __attribute__((visibility("hidden"))) adapter::impl
 
     /* -- ReadCallback -------------------------------------------------- */
 
+    static constexpr size_t kReadPiece = size_t{64} * 1024;
+
     void readAvailable(quic::StreamId id) noexcept override {
         try {
             if (is_terminal()) return;
@@ -2890,7 +2907,10 @@ struct __attribute__((visibility("hidden"))) adapter::impl
             if (moq_transport_bridge_stream_has_pending(shared_bridge, id))
                 return;
 
-            auto result = socket->read(id, 0);
+            /* Bounded: the session may keep all of one read, against its
+             * receive budget. What is left stays in the transport, inside the
+             * stream's window, and is offered again on the next loop turn. */
+            auto result = socket->read(id, kReadPiece);
             if (result.hasError()) return;
 
             on_read(id, std::move(result->first), result->second);
@@ -3261,6 +3281,22 @@ void moq_mvfst_managed::settle_local_close(moq::mvfst::adapter *adp,
                                            uint64_t now)
 {
     if (adp) adp->impl_->settle_local_close(now);
+}
+
+uint64_t moq_mvfst_managed::event_progress(bool *has_events) const
+{
+    uint64_t token = 0;
+    *has_events = false;
+    auto add = [&](const moq::mvfst::adapter &a) {
+        const moq_transport_bridge_t *b = a.impl_->shared_bridge;
+        if (!b) return;
+        token += moq_transport_bridge_event_progress_token(b);
+        *has_events = *has_events || moq_transport_bridge_has_events(b);
+    };
+    if (adapter_ptr) add(*adapter_ptr);
+    for (const auto &c : conns)
+        if (c->adp && !c->should_remove()) add(*c->adp);
+    return token;
 }
 
 void moq_mvfst_managed::wire_conn_server_pump(moq::mvfst::adapter *adp)

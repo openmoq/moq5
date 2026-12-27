@@ -204,6 +204,11 @@ if(TARGET moq::sim)
         add_test(NAME ${_test} COMMAND ${_exe})
         set_tests_properties(${_test} PROPERTIES TIMEOUT 120)
     endforeach()
+    if(NOT BUILD_SHARED_LIBS)
+        # The session's own stop is reachable only in a static core.
+        target_compile_definitions(test_relay_session_binding_reset PRIVATE
+            MOQR_TEST_SESSION_STOP)
+    endif()
     # Object Properties across drafts, by delivery family (same rig).
     add_executable(test_relay_props_delivery test_relay_props_delivery.c
         $<TARGET_OBJECTS:moq-relay-session-binding-harness>

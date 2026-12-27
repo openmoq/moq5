@@ -1882,6 +1882,10 @@ PIN_DETAIL_FLOOR(moq_subgroup_reset_event_t,
                  MOQ_SUBGROUP_RESET_EVENT_V0_SIZE, _pad);
 PIN_DETAIL_TAIL(moq_subgroup_reset_event_t,
                 MOQ_SUBGROUP_RESET_EVENT_V0_SIZE, has_last_object);
+_Static_assert(offsetof(moq_subgroup_reset_event_t, cause) ==
+                   offsetof(moq_subgroup_reset_event_t, last_object_id) +
+                       sizeof(uint64_t),
+               "cause is appended after last_object_id");
 PIN_DETAIL_FLOOR(moq_fetch_reset_event_t,
                  MOQ_FETCH_RESET_EVENT_V0_SIZE, _pad);
 PIN_DETAIL_TAIL(moq_fetch_reset_event_t,

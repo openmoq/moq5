@@ -366,6 +366,21 @@ static void streaming_atomic(moq_version_t version)
     close_rig(&r);
 }
 
+/* The subgroup's own end, this side's doing: no object event carries it. */
+static void expect_local_stop(rig_t *r, owner_t o, uint64_t group)
+{
+    moq_event_t e = {0}; size_t n = moq_session_poll_events(r->s, &e, 1);
+    CHECK(n == 1 && e.kind == MOQ_EVENT_SUBGROUP_RESET);
+    if (n && e.kind == MOQ_EVENT_SUBGROUP_RESET) {
+        const moq_subgroup_reset_event_t *x = &e.u.subgroup_reset;
+        CHECK(moq_subscription_eq(x->sub, o.sub) && moq_publication_eq(x->pub, o.pub));
+        CHECK(x->group_id == group && x->subgroup_id == 0 && !x->has_last_object);
+        CHECK(x->cause == MOQ_SUBGROUP_RESET_LOCAL_STOP);
+        CHECK(x->error_code == pressure_code(r));
+    }
+    moq_event_cleanup(&e);
+}
+
 static void event_pressure(void)
 {
     label = "d22.event-pressure";
@@ -391,9 +406,11 @@ static void invisible_object(bool streaming)
     owner_t o = subscribe(&r, "a", 7, 128, -1, !streaming);
     owner_t other = subscribe(&r, "b", 8, 128, -1, true);
     start_stream(&r, o, 0x5000, 10, 100, true); no_events(&r);
-    filler_event(&r, other); /* A full event ring is irrelevant: no begin surfaced. */
+    filler_event(&r, other); /* No begin surfaced, but the end is owed room. */
+    refusal(&r, r.owner, 0x5000, 9, MOQ_ERR_WOULD_BLOCK);
+    expect_filler(&r, other);
     CHECK(moq_session_cancel_admitted_data(r.s, r.owner, moq_stream_ref_from_u64(0x5000), 9) == MOQ_OK);
-    expect_stop(&r, 0x5000); expect_filler(&r, other); no_events(&r);
+    expect_local_stop(&r, o, 10); expect_stop(&r, 0x5000); no_events(&r);
     CHECK(rx_entry(&r, 0x5000) && rx_entry(&r, 0x5000)->payload_rcbuf == NULL &&
           rx_entry(&r, 0x5000)->input_buf == NULL);
     CHECK(moq_session_on_data_bytes(r.s, moq_stream_ref_from_u64(0x5000), NULL, 0, true, ++r.now) == MOQ_OK);
@@ -481,7 +498,7 @@ static void ranking_and_publication(void)
     ack_update(&r, b); expect_candidate(&r, 0x5003, 198, 10);
     /* Cancel an exact publication-bound stream independently of selection. */
     CHECK(moq_session_cancel_admitted_data(r.s, r.owner, moq_stream_ref_from_u64(0x5001), 9) == MOQ_OK);
-    expect_stop(&r, 0x5001); no_events(&r);
+    expect_local_stop(&r, b, 13); expect_stop(&r, 0x5001); no_events(&r);
     CHECK(bridge_session_on_data_retired(r.s, moq_stream_ref_from_u64(0x5001), ++r.now) == MOQ_OK);
     CHECK(pub_entry(&r, b.pub) && pub_entry(&r, b.pub)->processed_stream_count == 1);
     finish_sibling(&r, b, 0x5002, 12);
@@ -500,7 +517,7 @@ static void owner_and_generation(void)
     refusal(&r, r.owner, 0x5000, 1, MOQ_ERR_INVAL);
     refusal(&r, r.owner, 0xdead, 9, MOQ_ERR_INVAL);
     CHECK(moq_session_cancel_admitted_data(r.s, r.owner, moq_stream_ref_from_u64(0x5000), 9) == MOQ_OK);
-    expect_stop(&r, 0x5000);
+    expect_local_stop(&r, old, 10); expect_stop(&r, 0x5000);
     REQUIRE(moq_session_unsubscribe(r.s, old.sub, ++r.now) == MOQ_OK);
     drain_actions(&r); no_events(&r);
     CHECK(!moq_session_rx_entry_active(r.s, r.owner, moq_stream_ref_from_u64(0x5000)));
@@ -523,7 +540,7 @@ static void owner_and_generation(void)
     r.owner = &replacement_owner;
     expect_candidate(&r, 0x5001, 222, 90);
     CHECK(moq_session_cancel_admitted_data(r.s, r.owner, moq_stream_ref_from_u64(0x5001), 9) == MOQ_OK);
-    expect_stop(&r, 0x5001);
+    expect_local_stop(&r, fresh, 11); expect_stop(&r, 0x5001);
     CHECK(bridge_session_on_data_retired(r.s, moq_stream_ref_from_u64(0x5001), ++r.now) == MOQ_OK);
     CHECK(sub_entry(&r, fresh.sub) && sub_entry(&r, fresh.sub)->processed_stream_count == 1);
     no_events(&r); close_rig(&r);

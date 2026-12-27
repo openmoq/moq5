@@ -1835,6 +1835,12 @@ typedef struct moq_outgoing_subgroup_terminated_event {
 
 #define MOQ_OUTGOING_SUBGROUP_TERMINATED_EVENT_V0_SIZE 64u
 
+/* Who ended an incoming subgroup early. Fixed-width open set for ABI
+ * stability: values are never renumbered; unknown causes must be ignored. */
+typedef uint32_t moq_subgroup_reset_cause_t;
+#define MOQ_SUBGROUP_RESET_PEER_RESET 1u
+#define MOQ_SUBGROUP_RESET_LOCAL_STOP 2u
+
 /*
  * A subgroup data stream ended abnormally with a RESET_STREAM: the abnormal
  * counterpart of SUBGROUP_FINISHED, which a receiver/relay uses to close its
@@ -1863,6 +1869,15 @@ typedef struct moq_outgoing_subgroup_terminated_event {
  * backpressure so a re-driven terminal reports the original cause. Emitted at
  * most once per stream.
  *
+ * It also reports a subgroup THIS side stopped receiving, with cause
+ * MOQ_SUBGROUP_RESET_LOCAL_STOP: an object over max_object_payload_size, one
+ * the receive budget (max_receive_buffer_bytes) could not take, or a stream
+ * given up so that others can be received when every receive entry is in use.
+ * The peer reset nothing: error_code is then the STOP_SENDING code this side
+ * sends.
+ * The two surfaces split the same way, a streaming object in flight ending
+ * with terminal=MOQ_OBJECT_TERMINAL_STOP.
+ *
  * Not emitted for FETCH streams, for gracefully FINed streams (those emit
  * SUBGROUP_FINISHED), or for a stream reset before its subgroup ID was
  * resolved -- a FIRST_OBJECT-mode header that never carried an object has only
@@ -1886,6 +1901,10 @@ typedef struct moq_subgroup_reset_event {
     bool               has_last_object;
     uint8_t            _pad_last[7];
     uint64_t           last_object_id;
+    /* Appended: who ended the stream. Read only when detail_size covers it;
+     * a producer that does not report it reports only peer resets. */
+    moq_subgroup_reset_cause_t cause;
+    uint8_t            _pad_cause[4];
 } moq_subgroup_reset_event_t;
 
 /* -- Namespace event detail structs -------------------------------- */

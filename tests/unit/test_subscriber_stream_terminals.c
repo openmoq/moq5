@@ -17,6 +17,7 @@
 #include <moq/sim.h>
 #include <moq/publisher.h>
 #include "test_session_support.h"
+#include "../../core/src/session/session_transport.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -362,7 +363,7 @@ static void test_release_with_queued_terminal(moq_version_t ver)
 /* Streaming mode: a reset that cuts Object 1's payload short closes the
  * stream through that object's terminal chunk; the record follows the chunk
  * and names the cut Object. Raw sessions, so half a payload can be fed. */
-static void test_cut_object_record(void)
+static void test_cut_object_record(bool stopped)
 {
     int before = failures;
     test_alloc_state_t as = {0};
@@ -436,7 +437,17 @@ static void test_cut_object_record(void)
     MOQ_TEST_CHECK(moq_session_reset_subgroup(sv, sg, 0, 0) == MOQ_OK);
     while ((n = moq_session_poll_actions(sv, a, 16)) > 0)
         for (size_t i = 0; i < n; i++) moq_action_cleanup(&a[i]);
-    MOQ_TEST_CHECK(moq_session_on_data_reset(c, ref, 0x21, 0) == MOQ_OK);
+    const moq_object_terminal_t want = stopped ? MOQ_OBJECT_TERMINAL_STOP
+                                               : MOQ_OBJECT_TERMINAL_RESET;
+    if (stopped) {
+        int owner;
+        MOQ_TEST_CHECK(moq_session_register_transport_owner(c, &owner) == MOQ_OK);
+        MOQ_TEST_CHECK(moq_session_cancel_admitted_data(c, &owner, ref,
+                           MOQ_STREAM_ERROR_CANCELLED) == MOQ_OK);
+        moq_session_unregister_transport_owner(c, &owner);
+    } else {
+        MOQ_TEST_CHECK(moq_session_on_data_reset(c, ref, 0x21, 0) == MOQ_OK);
+    }
     MOQ_TEST_CHECK(moq_sub_tick(sub, 0) == MOQ_OK);
 
     /* Held until the cut Object's terminal chunk is polled. */
@@ -447,7 +458,7 @@ static void test_cut_object_record(void)
         MOQ_TEST_CHECK(moq_sub_poll_stream_terminal(sub, &st, sizeof(st)) ==
                        MOQ_DONE);
         if (moq_sub_poll_chunk(sub, &ck) != MOQ_OK) break;
-        if (ck.end && ck.terminal == MOQ_OBJECT_TERMINAL_RESET)
+        if (ck.end && ck.terminal == want)
             saw_cut = ck.object_id == 1;
         moq_sub_chunk_cleanup(&ck);
         if (saw_cut) break;
@@ -458,7 +469,8 @@ static void test_cut_object_record(void)
     MOQ_TEST_CHECK(st.kind == MOQ_SUB_STREAM_RESET);
     MOQ_TEST_CHECK(st.track == track);
     MOQ_TEST_CHECK_EQ_U64(st.group_id, 2);
-    MOQ_TEST_CHECK_EQ_U64(st.error_code, 0x21);
+    MOQ_TEST_CHECK_EQ_U64(st.error_code, stopped ? 0 : 0x21);
+    MOQ_TEST_CHECK(st.local_stop == stopped);
     MOQ_TEST_CHECK(st.has_cut_object && !st.has_last_object);
     MOQ_TEST_CHECK_EQ_U64(st.cut_object_id, 1);
     MOQ_TEST_CHECK(moq_sub_poll_stream_terminal(sub, &st, sizeof(st)) == MOQ_DONE);
@@ -468,7 +480,8 @@ static void test_cut_object_record(void)
     moq_session_destroy(sv);
     MOQ_TEST_CHECK(as.balance == 0);
     if (failures == before)
-        printf("PASS: stream_terminal_cut_object\n");
+        printf("PASS: stream_terminal_cut_object%s\n",
+               stopped ? "_stopped" : "");
 }
 
 int main(void)
@@ -486,7 +499,8 @@ int main(void)
         test_short_poll(ver);
         test_release_with_queued_terminal(ver);
     }
-    test_cut_object_record();
+    test_cut_object_record(false);
+    test_cut_object_record(true);
     if (failures == 0) {
         printf("PASS: all subscriber stream-terminal tests\n");
         return 0;

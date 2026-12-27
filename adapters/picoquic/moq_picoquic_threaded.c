@@ -323,6 +323,17 @@ static struct moq_pq_threaded_conn *server_accept(moq_pq_threaded_t *t,
 /* Service every live server connection; a per-conn failure marks it for prune
  * (does NOT terminate the whole threaded server). Network thread; conns[] is
  * mutated only on this thread, so no lock is needed to iterate. */
+/* Another pass for events the application has yet to poll. The service after
+ * the pump can take in input a full queue held back, and the peer may have
+ * nothing more to send: no packet would then bring the next pass. An
+ * application that polls nothing moves no events, so this settles. */
+static void request_event_pass(moq_pq_threaded_t *t)
+{
+    pthread_mutex_lock(&t->mutex);
+    (void)pq_wake_sched_on_wake(&t->sched);
+    pthread_mutex_unlock(&t->mutex);
+}
+
 static void server_service_all(moq_pq_threaded_t *t, uint64_t now)
 {
     if (t->stats_enabled) t->st_service_all++;
@@ -1200,6 +1211,9 @@ static int loop_callback_pump(picoquic_quic_t *quic,
         } else {
             server_service_all(t, snow);
         }
+        for (size_t i = 0; i < t->conn_count; i++)
+            t->conns[i]->pump_pre_token =
+                moq_pq_conn_event_token(t->conns[i]->conn);
 
         if (t->on_lane_pump) {
             t->in_lane_pump = true;
@@ -1221,6 +1235,15 @@ static int loop_callback_pump(picoquic_quic_t *quic,
         if (t->test_stage) t->test_stage(t, 1, t->test_stage_ctx);
 #endif
         server_service_all(t, snow);
+        bool events_progressed = false;
+        for (size_t i = 0; i < t->conn_count; i++) {
+            const moq_pq_conn_t *pc = t->conns[i]->conn;
+            if (moq_pq_conn_event_token(pc) != t->conns[i]->pump_pre_token &&
+                moq_pq_conn_has_events(pc))
+                events_progressed = true;
+        }
+        if (t->on_lane_pump && events_progressed)
+            request_event_pass(t);
 
         /* Terminal-conn observation window: a conn that turned dead in the
          * second service pass (peer close processed there, service/bridge
@@ -1336,6 +1359,7 @@ static int loop_callback_pump(picoquic_quic_t *quic,
         return local_close_step(t, quic);
     }
 
+    const uint64_t pre_token = moq_pq_conn_event_token(t->conn);
     if (t->on_lane_pump) {
         t->in_lane_pump = true;
         int prc = t->on_lane_pump(pq_threaded_pump_self(t), &t->lane, now,
@@ -1361,6 +1385,10 @@ static int loop_callback_pump(picoquic_quic_t *quic,
         mark_activity(t);
         return local_close_step(t, quic);
     }
+
+    if (t->on_lane_pump && moq_pq_conn_event_token(t->conn) != pre_token &&
+        moq_pq_conn_has_events(t->conn))
+        request_event_pass(t);
 
     /* Set app wake time for session deadlines. */
     if (t->active_cnx) {
