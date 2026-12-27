@@ -440,7 +440,7 @@ static void test_cut_object_record(bool stopped)
     const moq_object_terminal_t want = stopped ? MOQ_OBJECT_TERMINAL_STOP
                                                : MOQ_OBJECT_TERMINAL_RESET;
     if (stopped) {
-        int owner;
+        int owner = 0;
         MOQ_TEST_CHECK(moq_session_register_transport_owner(c, &owner) == MOQ_OK);
         MOQ_TEST_CHECK(moq_session_cancel_admitted_data(c, &owner, ref,
                            MOQ_STREAM_ERROR_CANCELLED) == MOQ_OK);
