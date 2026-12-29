@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: 0dd77b11efb9 (native headers modified in the worktree)
+// libmoq commit: f07e78665ed1 (native headers modified in the worktree)
 // SDK: libmoq5-core.pc Requires: (none)
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -1349,7 +1349,7 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     #[must_use]
-    #[doc = " Notify the session that the transport has closed externally.\n Queues SESSION_CLOSED event without queuing a CLOSE_SESSION action\n (the transport is already gone). Everything still queued is dropped\n first, and queued payload references are released. On an already-closed\n session it changes nothing. Returns MOQ_OK in both cases, and\n MOQ_ERR_INVAL for a NULL session. Advancing call."]
+    #[doc = " Notify the session that the transport has closed externally.\n Queues SESSION_CLOSED event without queuing a CLOSE_SESSION action\n (the transport is already gone). What this side had received before the\n close stays queued and is polled first, SESSION_CLOSED last: Objects and\n chunks, the ends of their streams, the answers to and ends of this side's\n own subscriptions, publications it accepted, fetches, fills and track\n status requests, and every GOAWAY and redirect.\n Everything else still queued is dropped, the peer's unanswered requests\n and all actions among it, and its payload references are released. A call\n that answers one of the remaining events returns MOQ_ERR_CLOSED. On an\n already-closed session it changes nothing. Returns MOQ_OK in both cases, and\n MOQ_ERR_INVAL for a NULL session. Advancing call."]
     pub fn moq_session_on_transport_close(
         s: *mut moq_session_t,
         code: u64,

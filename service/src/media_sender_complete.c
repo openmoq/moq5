@@ -387,6 +387,7 @@ moq_result_t moq_media_sender_unpublish(moq_media_sender_t *s)
     if (s->catalog_track && !s->catalog_track->auth_failed)
         s->catalog_track->unpublish_owed = true;
     pthread_mutex_unlock(&s->mu);
+    moq_endpoint_note_end(s->ep);
 
     moq_endpoint_wake(s->ep);
     return MOQ_OK;
@@ -436,6 +437,7 @@ moq_result_t moq_media_sender_complete(moq_media_sender_t *s)
     }
     pthread_mutex_unlock(&s->mu);
 
+    moq_endpoint_note_end(s->ep);
     moq_endpoint_wake(s->ep);
     return MOQ_OK;
 }

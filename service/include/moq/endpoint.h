@@ -658,6 +658,14 @@ MOQ_API void moq_endpoint_wake(moq_endpoint_t *ep);
  *     send, and not the packet backlog, which ACK-only packets keep non-empty
  *     on an idle connection.
  *   - It does NOT mean the peer application has consumed the media.
+ *   - Time to read an end: after a media sender has ended a track or its
+ *     broadcast (end_track, complete, unpublish), one success is held until
+ *     all of the above has been flushed for 250 ms. A peer that has the last
+ *     bytes may not have read them yet, and closing the connection discards
+ *     what it has not. A peer further behind than that can still lose its
+ *     end. A timeout_us that ends first returns MOQ_DONE, and the time already
+ *     held counts for the next call, unless there was output in between. A
+ *     peer that closes the connection meanwhile ends the wait with success.
  * A success is always observed after the services' output was handed over:
  * never a transport state that predates it.
  *
@@ -683,7 +691,8 @@ MOQ_API void moq_endpoint_wake(moq_endpoint_t *ep);
  * Returns:
  *   MOQ_OK              the services' owed output was handed over and flushed
  *                       (and acknowledged, where observed): stopping will not
- *                       truncate it.
+ *                       truncate what is sent. What the peer application has
+ *                       read is not known (see above).
  *   MOQ_DONE            timeout_us elapsed before the flush completed.
  *   MOQ_ERR_INTERRUPTED the interrupt latch is set.
  *   MOQ_ERR_CLOSED      the endpoint went terminal/fatal during the drain.

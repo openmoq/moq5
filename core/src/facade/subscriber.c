@@ -2145,7 +2145,8 @@ moq_result_t moq_sub_tick(moq_subscriber_t *sub, uint64_t now_us)
     /* Refusals already owed go first, in the order the requests came. One
      * the session rejects outright is reported once the rest has progressed. */
     moq_result_t owed_rc = sub_owed_drive(sub, now_us);
-    if (owed_rc == MOQ_ERR_CLOSED) return owed_rc;
+    /* On a closed session none can be sent; what it received is still read. */
+    if (owed_rc == MOQ_ERR_CLOSED) owed_rc = MOQ_OK;
     moq_result_t owed_err = owed_rc < 0 && owed_rc != MOQ_ERR_WOULD_BLOCK ? owed_rc : MOQ_OK;
 
     moq_event_t ev;

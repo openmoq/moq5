@@ -10141,13 +10141,27 @@ void moq_media_receiver_destroy(moq_media_receiver_t *r)
 
 /* -- App-thread surface --------------------------------------------------- */
 
+/* An empty queue, r->mu held. MOQ_DONE when more may come and MOQ_ERR_CLOSED
+ * on a fatal receiver, with r->mu released. MOQ_OK when the endpoint's last
+ * cycle has run, with r->mu held: it may have filled the queue since, so the
+ * caller looks once more, and a queue still empty is the end. */
+static moq_result_t receiver_empty_unlock(moq_media_receiver_t *r)
+{
+    bool fatal = r->fatal;
+    pthread_mutex_unlock(&r->mu);
+    if (fatal) return MOQ_ERR_CLOSED;
+    if (!moq_endpoint_reads_over(r->ep)) return MOQ_DONE;
+    pthread_mutex_lock(&r->mu);
+    return MOQ_OK;
+}
+
 static bool receiver_terminal(const moq_media_receiver_t *r)
 {
     moq_media_receiver_t *mr = (moq_media_receiver_t *)(uintptr_t)r;
     pthread_mutex_lock(&mr->mu);
     bool fatal = mr->fatal;
     pthread_mutex_unlock(&mr->mu);
-    return fatal || moq_endpoint_is_closed(r->ep);
+    return fatal || moq_endpoint_reads_over(r->ep);
 }
 
 bool moq_media_receiver_track_removed_by_completion_internal(
@@ -10202,29 +10216,13 @@ moq_result_t moq_media_receiver_wait(moq_media_receiver_t *r,
 {
     if (!r) return MOQ_ERR_INVAL;
 
-    pthread_mutex_lock(&r->mu);
-    bool have = (r->ev_tail != r->ev_head) ||
-                (r->obj_tail - r->obj_head != r->catalog_objects_queued) ||
-                (r->sap_tail != r->sap_head) || (r->mt_tail != r->mt_head) ||
-                (r->parse_drop_pending_count > 0) ||
-                (r->local_failure_pending_count > 0) ||
-                (r->fill_ready_count > 0) || st_head_pollable_locked(r);
-    pthread_mutex_unlock(&r->mu);
-    if (have) return MOQ_OK;
+    if (moq_media_receiver_has_input_internal(r)) return MOQ_OK;
     if (receiver_terminal(r)) return MOQ_ERR_CLOSED;
 
-    moq_result_t rc = moq_endpoint_wait(r->ep, timeout_us);
+    moq_result_t rc = moq_endpoint_wait_reads(r->ep, timeout_us);
     if (rc == MOQ_ERR_INTERRUPTED || rc == MOQ_DONE) return rc;
 
-    pthread_mutex_lock(&r->mu);
-    have = (r->ev_tail != r->ev_head) ||
-           (r->obj_tail - r->obj_head != r->catalog_objects_queued) ||
-           (r->sap_tail != r->sap_head) || (r->mt_tail != r->mt_head) ||
-           (r->parse_drop_pending_count > 0) ||
-           (r->local_failure_pending_count > 0) ||
-           (r->fill_ready_count > 0) || st_head_pollable_locked(r);
-    pthread_mutex_unlock(&r->mu);
-    if (have) return MOQ_OK;
+    if (moq_media_receiver_has_input_internal(r)) return MOQ_OK;
     if (receiver_terminal(r)) return MOQ_ERR_CLOSED;
     return rc < 0 ? rc : MOQ_OK;
 }
@@ -10246,7 +10244,7 @@ moq_result_t moq_media_receiver_poll_track(moq_media_receiver_t *r,
     return rc;
 }
 
-static moq_result_t receiver_poll_track(moq_media_receiver_t *r,
+static moq_result_t receiver_poll_track_once(moq_media_receiver_t *r,
                                         moq_media_track_event_t *ev,
                                         size_t ev_size)
 {
@@ -10425,9 +10423,18 @@ static moq_result_t receiver_poll_track(moq_media_receiver_t *r,
 
     bool fatal = r->fatal;
     pthread_mutex_unlock(&r->mu);
-    if (fatal || moq_endpoint_is_closed(r->ep))
-        return MOQ_ERR_CLOSED;
-    return MOQ_DONE;
+    return fatal ? MOQ_ERR_CLOSED : MOQ_DONE;
+}
+
+static moq_result_t receiver_poll_track(moq_media_receiver_t *r,
+                                        moq_media_track_event_t *ev,
+                                        size_t ev_size)
+{
+    moq_result_t rc = receiver_poll_track_once(r, ev, ev_size);
+    if (rc != MOQ_DONE || !moq_endpoint_reads_over(r->ep)) return rc;
+    /* The endpoint's last cycle may have queued events since. */
+    rc = receiver_poll_track_once(r, ev, ev_size);
+    return rc == MOQ_DONE ? MOQ_ERR_CLOSED : rc;
 }
 
 const moq_media_track_desc_t *moq_media_track_desc_get(
@@ -11203,11 +11210,12 @@ static moq_result_t receiver_poll_object(moq_media_receiver_t *r,
     }
 
     if (r->obj_tail - r->obj_head == r->catalog_objects_queued) {
-        bool fatal = r->fatal;
-        pthread_mutex_unlock(&r->mu);
-        if (fatal || moq_endpoint_is_closed(r->ep))
+        moq_result_t rc = receiver_empty_unlock(r);
+        if (rc != MOQ_OK) return rc;
+        if (r->obj_tail - r->obj_head == r->catalog_objects_queued) {
+            pthread_mutex_unlock(&r->mu);
             return MOQ_ERR_CLOSED;
-        return MOQ_DONE;
+        }
     }
     receiver_obj_entry_t *e = &r->objs[r->obj_head % r->ring_cap];
     uint64_t c = entry_charge(&e->obj);
@@ -11337,10 +11345,12 @@ moq_result_t moq_media_receiver_poll_sap(moq_media_receiver_t *r,
 
     pthread_mutex_lock(&r->mu);
     if (r->sap_tail == r->sap_head) {
-        bool fatal = r->fatal;
-        pthread_mutex_unlock(&r->mu);
-        if (fatal || moq_endpoint_is_closed(r->ep)) return MOQ_ERR_CLOSED;
-        return MOQ_DONE;
+        moq_result_t rc = receiver_empty_unlock(r);
+        if (rc != MOQ_OK) return rc;
+        if (r->sap_tail == r->sap_head) {
+            pthread_mutex_unlock(&r->mu);
+            return MOQ_ERR_CLOSED;
+        }
     }
     moq_media_sap_record_t rec = r->saps[r->sap_head % r->sap_cap];
     r->sap_head++;
@@ -11362,10 +11372,12 @@ moq_result_t moq_media_receiver_poll_media_timeline(
 
     pthread_mutex_lock(&r->mu);
     if (r->mt_tail == r->mt_head) {
-        bool fatal = r->fatal;
-        pthread_mutex_unlock(&r->mu);
-        if (fatal || moq_endpoint_is_closed(r->ep)) return MOQ_ERR_CLOSED;
-        return MOQ_DONE;
+        moq_result_t rc = receiver_empty_unlock(r);
+        if (rc != MOQ_OK) return rc;
+        if (r->mt_tail == r->mt_head) {
+            pthread_mutex_unlock(&r->mu);
+            return MOQ_ERR_CLOSED;
+        }
     }
     moq_media_timeline_record_t rec = r->mts[r->mt_head % r->mt_cap];
     r->mt_head++;

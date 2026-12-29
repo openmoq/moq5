@@ -635,89 +635,165 @@ void decref_queued_data_payloads(moq_session_t *s)
     }
 }
 
-void decref_queued_event_payloads(moq_session_t *s)
+/* Release what one queued event owns, and its charge to the receive budget. */
+static void queued_event_release(moq_session_t *s, moq_event_t *e)
 {
-    for (size_t i = s->event_head; i < s->event_tail; i++) {
-        moq_event_t *e = &s->events[i % s->event_cap];
 #ifdef MOQ_SESSION_SWEEP_TESTING
-        session_work_queued_event++;
+    session_work_queued_event++;
 #endif
-        if (e->kind == MOQ_EVENT_PUBLISH_STATE && e->u.publish_state.location) {
-            event_location_release(s, e->u.publish_state.location);
-            e->u.publish_state.location = NULL;
-        } else if (e->kind == MOQ_EVENT_OBJECT_RECEIVED) {
-            if (e->u.object_received.payload) {
-                size_t plen = moq_rcbuf_len(e->u.object_received.payload);
-                if (plen <= s->recv_payload_bytes)
-                    s->recv_payload_bytes -= plen;
-                else
-                    s->recv_payload_bytes = 0;
-                moq_rcbuf_decref(e->u.object_received.payload);
-                e->u.object_received.payload = NULL;
-            }
-            if (e->u.object_received.properties) {
-                size_t elen = moq_rcbuf_len(e->u.object_received.properties);
-                if (elen <= s->recv_payload_bytes)
-                    s->recv_payload_bytes -= elen;
-                else
-                    s->recv_payload_bytes = 0;
-                moq_rcbuf_decref(e->u.object_received.properties);
-                e->u.object_received.properties = NULL;
-            }
-        } else if (e->kind == MOQ_EVENT_FETCH_OBJECT) {
-            if (e->u.fetch_object.payload) {
-                size_t plen = moq_rcbuf_len(e->u.fetch_object.payload);
-                if (plen <= s->recv_payload_bytes)
-                    s->recv_payload_bytes -= plen;
-                else
-                    s->recv_payload_bytes = 0;
-                moq_rcbuf_decref(e->u.fetch_object.payload);
-                e->u.fetch_object.payload = NULL;
-            }
-            if (e->u.fetch_object.properties) {
-                size_t elen = moq_rcbuf_len(e->u.fetch_object.properties);
-                if (elen <= s->recv_payload_bytes)
-                    s->recv_payload_bytes -= elen;
-                else
-                    s->recv_payload_bytes = 0;
-                moq_rcbuf_decref(e->u.fetch_object.properties);
-                e->u.fetch_object.properties = NULL;
-            }
-        } else if (e->kind == MOQ_EVENT_FILL_OBJECT) {
-            if (e->u.fill_object.payload) {
-                size_t plen = moq_rcbuf_len(e->u.fill_object.payload);
-                if (plen <= s->recv_payload_bytes)
-                    s->recv_payload_bytes -= plen;
-                else
-                    s->recv_payload_bytes = 0;
-                moq_rcbuf_decref(e->u.fill_object.payload);
-                e->u.fill_object.payload = NULL;
-            }
-            if (e->u.fill_object.properties) {
-                size_t elen = moq_rcbuf_len(e->u.fill_object.properties);
-                if (elen <= s->recv_payload_bytes)
-                    s->recv_payload_bytes -= elen;
-                else
-                    s->recv_payload_bytes = 0;
-                moq_rcbuf_decref(e->u.fill_object.properties);
-                e->u.fill_object.properties = NULL;
-            }
-        } else if (e->kind == MOQ_EVENT_OBJECT_CHUNK) {
-            if (e->u.object_chunk.chunk) {
-                moq_rcbuf_decref(e->u.object_chunk.chunk);
-                e->u.object_chunk.chunk = NULL;
-            }
-            if (e->u.object_chunk.properties) {
-                size_t elen = moq_rcbuf_len(e->u.object_chunk.properties);
-                if (elen <= s->recv_payload_bytes)
-                    s->recv_payload_bytes -= elen;
-                else
-                    s->recv_payload_bytes = 0;
-                moq_rcbuf_decref(e->u.object_chunk.properties);
-                e->u.object_chunk.properties = NULL;
-            }
+    if (e->kind == MOQ_EVENT_PUBLISH_STATE && e->u.publish_state.location) {
+        event_location_release(s, e->u.publish_state.location);
+        e->u.publish_state.location = NULL;
+    } else if (e->kind == MOQ_EVENT_OBJECT_RECEIVED) {
+        if (e->u.object_received.payload) {
+            size_t plen = moq_rcbuf_len(e->u.object_received.payload);
+            if (plen <= s->recv_payload_bytes)
+                s->recv_payload_bytes -= plen;
+            else
+                s->recv_payload_bytes = 0;
+            moq_rcbuf_decref(e->u.object_received.payload);
+            e->u.object_received.payload = NULL;
+        }
+        if (e->u.object_received.properties) {
+            size_t elen = moq_rcbuf_len(e->u.object_received.properties);
+            if (elen <= s->recv_payload_bytes)
+                s->recv_payload_bytes -= elen;
+            else
+                s->recv_payload_bytes = 0;
+            moq_rcbuf_decref(e->u.object_received.properties);
+            e->u.object_received.properties = NULL;
+        }
+    } else if (e->kind == MOQ_EVENT_FETCH_OBJECT) {
+        if (e->u.fetch_object.payload) {
+            size_t plen = moq_rcbuf_len(e->u.fetch_object.payload);
+            if (plen <= s->recv_payload_bytes)
+                s->recv_payload_bytes -= plen;
+            else
+                s->recv_payload_bytes = 0;
+            moq_rcbuf_decref(e->u.fetch_object.payload);
+            e->u.fetch_object.payload = NULL;
+        }
+        if (e->u.fetch_object.properties) {
+            size_t elen = moq_rcbuf_len(e->u.fetch_object.properties);
+            if (elen <= s->recv_payload_bytes)
+                s->recv_payload_bytes -= elen;
+            else
+                s->recv_payload_bytes = 0;
+            moq_rcbuf_decref(e->u.fetch_object.properties);
+            e->u.fetch_object.properties = NULL;
+        }
+    } else if (e->kind == MOQ_EVENT_FILL_OBJECT) {
+        if (e->u.fill_object.payload) {
+            size_t plen = moq_rcbuf_len(e->u.fill_object.payload);
+            if (plen <= s->recv_payload_bytes)
+                s->recv_payload_bytes -= plen;
+            else
+                s->recv_payload_bytes = 0;
+            moq_rcbuf_decref(e->u.fill_object.payload);
+            e->u.fill_object.payload = NULL;
+        }
+        if (e->u.fill_object.properties) {
+            size_t elen = moq_rcbuf_len(e->u.fill_object.properties);
+            if (elen <= s->recv_payload_bytes)
+                s->recv_payload_bytes -= elen;
+            else
+                s->recv_payload_bytes = 0;
+            moq_rcbuf_decref(e->u.fill_object.properties);
+            e->u.fill_object.properties = NULL;
+        }
+    } else if (e->kind == MOQ_EVENT_OBJECT_CHUNK) {
+        if (e->u.object_chunk.chunk) {
+            moq_rcbuf_decref(e->u.object_chunk.chunk);
+            e->u.object_chunk.chunk = NULL;
+        }
+        if (e->u.object_chunk.properties) {
+            size_t elen = moq_rcbuf_len(e->u.object_chunk.properties);
+            if (elen <= s->recv_payload_bytes)
+                s->recv_payload_bytes -= elen;
+            else
+                s->recv_payload_bytes = 0;
+            moq_rcbuf_decref(e->u.object_chunk.properties);
+            e->u.object_chunk.properties = NULL;
         }
     }
+}
+
+void decref_queued_event_payloads(moq_session_t *s)
+{
+    for (size_t i = s->event_head; i < s->event_tail; i++)
+        queued_event_release(s, &s->events[i % s->event_cap]);
+}
+
+/* What a subscriber received, and how its own requests ended: still true, and
+ * still of use, once the transport is gone. */
+static bool event_outlives_transport(uint32_t kind)
+{
+    switch (kind) {
+    case MOQ_EVENT_OBJECT_RECEIVED:
+    case MOQ_EVENT_OBJECT_CHUNK:
+    case MOQ_EVENT_SUBGROUP_FINISHED:
+    case MOQ_EVENT_SUBGROUP_RESET:
+    case MOQ_EVENT_SUBSCRIBE_OK:
+    case MOQ_EVENT_SUBSCRIBE_ERROR:
+    case MOQ_EVENT_SUBSCRIBE_DONE:
+    case MOQ_EVENT_PUBLISH_FINISHED:
+    case MOQ_EVENT_FETCH_OK:
+    case MOQ_EVENT_FETCH_ERROR:
+    case MOQ_EVENT_FETCH_OBJECT:
+    case MOQ_EVENT_FETCH_GAP:
+    case MOQ_EVENT_FETCH_COMPLETE:
+    case MOQ_EVENT_FETCH_RESET:
+    case MOQ_EVENT_FILL_CREATED:
+    case MOQ_EVENT_FILL_OBJECT:
+    case MOQ_EVENT_FILL_GAP:
+    case MOQ_EVENT_FILL_TERMINAL:
+    case MOQ_EVENT_TRACK_STATUS_OK:
+    case MOQ_EVENT_TRACK_STATUS_ERROR:
+    case MOQ_EVENT_TRACK_STATUS_TERMINATED:
+    case MOQ_EVENT_REQUEST_REDIRECT:
+    /* Where to go next is told just before the transport closes. */
+    case MOQ_EVENT_REQUEST_GOAWAY:
+    case MOQ_EVENT_GOAWAY:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The transport closed: keep those events, in order, and release the rest.
+ * A request can no longer be answered, and the state it would change is gone. */
+static void queued_events_keep_received(moq_session_t *s)
+{
+    size_t keep = s->event_head;
+    for (size_t i = s->event_head; i < s->event_tail; i++) {
+        moq_event_t *e = &s->events[i % s->event_cap];
+        if (!event_outlives_transport(e->kind)) {
+            queued_event_release(s, e);
+            continue;
+        }
+        if (keep != i) s->events[keep % s->event_cap] = *e;
+        keep++;
+    }
+    s->event_tail = keep;
+}
+
+/* Queue the SESSION_CLOSED a transport close owes, behind the events it left,
+ * or hold it until a poll makes room. */
+static void session_queue_owed_close(moq_session_t *s)
+{
+    if (!s->close_event_owed) return;
+    moq_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.kind = MOQ_EVENT_SESSION_CLOSED;
+    e.detail_size = (uint32_t)sizeof(moq_session_closed_event_t);
+    e.borrow_epoch = s->borrow_epoch;
+    e.u.closed.code = s->close_event_code;
+    /* The session's terminal outranks a slot held for a request's own. */
+    size_t held = s->event_reserve;
+    s->event_reserve = 0;
+    if (push_event(s, &e) == MOQ_OK)
+        s->close_event_owed = false;
+    s->event_reserve = held;
 }
 
 void free_rx_stream_bufs(moq_session_t *s)
@@ -973,7 +1049,7 @@ bool moq_session_terminal_observed(const moq_session_t *s)
 
 bool moq_session_has_events(const moq_session_t *s)
 {
-    return s->event_head != s->event_tail;
+    return s->event_head != s->event_tail || s->close_event_owed;
 }
 
 moq_result_t moq_session_register_transport_owner(moq_session_t *s,
@@ -2745,6 +2821,7 @@ moq_result_t close_with_error(moq_session_t *s,
     s->action_paced = 0;
     s->send_len = 0;
     s->event_head = s->event_tail = 0;
+    s->close_event_owed = false;
 
     /* Invalidate all subgroup entries -- walking the occupancy list, so the
      * close's cost follows the live subgroups rather than `sg_cap`. */
@@ -4653,13 +4730,12 @@ moq_result_t moq_session_on_transport_close(moq_session_t *s,
     s->idle_deadline_us = UINT64_MAX;
     s->expiry_retry_deadline_us = UINT64_MAX;
     decref_queued_data_payloads(s);
-    decref_queued_event_payloads(s);
+    queued_events_keep_received(s);
     free_rx_stream_bufs(s);
     s->action_head = s->action_tail = 0;
     s->action_timed = s->action_nondata = 0;
     s->action_paced = 0;
     s->send_len = 0;
-    s->event_head = s->event_tail = 0;
 
     for (int32_t i = s->sg_occ_head, nxt; i >= 0; i = nxt) {
         nxt = s->subgroups[i].occ_next;
@@ -4667,18 +4743,12 @@ moq_result_t moq_session_on_transport_close(moq_session_t *s,
             sg_free_entry(s, (size_t)i);
     }
 
-    moq_event_t e;
-    memset(&e, 0, sizeof(e));
-    e.kind = MOQ_EVENT_SESSION_CLOSED;
-    e.detail_size = (uint32_t)sizeof(moq_session_closed_event_t);
-    e.borrow_epoch = s->borrow_epoch;
-    e.u.closed.code = code;
-    /* Same enqueued-fact rule as close_with_error: record it only when the
-     * event is actually queued. This path reaches terminal from the transport
-     * side, so it may run BEFORE or AFTER a local close enqueued the event --
-     * the fact is monotonic and idempotent either way. */
-    if (push_event(s, &e) == MOQ_OK)
-        s->terminal_enqueued = true;
+    /* The fact is the session's from here: the event is queued, or first in
+     * line for the room a poll makes. */
+    s->close_event_owed = true;
+    s->close_event_code = code;
+    s->terminal_enqueued = true;
+    session_queue_owed_close(s);
     return MOQ_OK;
 }
 
@@ -6334,8 +6404,10 @@ static moq_result_t session_poll_events_impl(moq_session_t *s,
      * fresh network input. Called unconditionally (not gated on staged
      * datagrams): a deferred subgroup/uni stream can be stranded with
      * staged_count == 0. Newly delivered objects surface on the next poll. */
-    if (n > 0)
+    if (n > 0 && s->state != MOQ_SESS_CLOSED)
         session_replay_staged(s);
+    if (n > 0)
+        session_queue_owed_close(s);
 
     /* Same freed-capacity rule for deferred early-arrival request bidis
      * (§3.3, buffered before establishment): their establishment-time refeed

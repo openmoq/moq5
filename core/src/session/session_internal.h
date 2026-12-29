@@ -2370,7 +2370,8 @@ struct moq_session {
      * and re-notifying either is a no-op.
      *
      *   terminal_enqueued  set only when SESSION_CLOSED was actually placed in
-     *                      the event queue (push_event returned MOQ_OK).
+     *                      the event queue (push_event returned MOQ_OK), or
+     *                      is owed to it (close_event_owed).
      *   terminal_observed  set only when poll_events_ex transferred that event
      *                      to a caller -- observation, not mere availability.
      *
@@ -2379,6 +2380,10 @@ struct moq_session {
      * public API. */
     bool          terminal_enqueued;
     bool          terminal_observed;
+    /* A transport close found the event queue full of received events:
+     * SESSION_CLOSED, with this code, takes the first room a poll makes. */
+    bool          close_event_owed;
+    uint64_t      close_event_code;
 
     /* A deferred early-arrival request bidi (§3.3, buffered before setup
      * completed) hit WOULD_BLOCK during its establishment-time refeed (e.g.

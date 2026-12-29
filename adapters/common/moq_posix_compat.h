@@ -20,6 +20,15 @@
 
 #include <pthread.h>
 
+/* A short sleep; an early return is allowed. */
+static inline void moq_compat_nap_ms(unsigned ms)
+{
+    struct timespec t;
+    t.tv_sec = (time_t)(ms / 1000u);
+    t.tv_nsec = (long)(ms % 1000u) * 1000000L;
+    (void)nanosleep(&t, NULL);
+}
+
 #else /* _WIN32 */
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -136,6 +145,8 @@ static __inline int clock_gettime(int clock_id, struct timespec *ts)
     }
     return timespec_get(ts, TIME_UTC) == TIME_UTC ? 0 : -1;
 }
+
+static __inline void moq_compat_nap_ms(unsigned ms) { Sleep((DWORD)ms); }
 
 #endif /* _WIN32 */
 

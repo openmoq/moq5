@@ -923,6 +923,10 @@ add_executable(test_receive_limit_stop unit/test_receive_limit_stop.c)
 target_link_libraries(test_receive_limit_stop PRIVATE moq-core-test-internals)
 add_test(NAME receive_limit_stop COMMAND test_receive_limit_stop)
 
+add_executable(test_transport_close_events unit/test_transport_close_events.c)
+target_link_libraries(test_transport_close_events PRIVATE moq-core-test-internals)
+add_test(NAME transport_close_events COMMAND test_transport_close_events)
+
 add_executable(test_session_namespace unit/test_session_namespace.c)
 target_link_libraries(test_session_namespace PRIVATE moq-core-test-internals)
 add_test(NAME session_namespace COMMAND test_session_namespace)

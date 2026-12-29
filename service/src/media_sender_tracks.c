@@ -1115,6 +1115,7 @@ moq_result_t moq_media_sender_end_track(moq_media_sender_t *s,
     bool wake = s->ready;
     pthread_mutex_unlock(&s->mu);
 
+    moq_endpoint_note_end(s->ep);
     if (wake)
         moq_endpoint_wake(s->ep);
     return MOQ_OK;

@@ -684,9 +684,9 @@ static void test_failed_track_allows_other_progress(moq_version_t version)
     fixture_destroy(&f);
 }
 
-static void test_close_discards_unobserved_ack(moq_version_t version)
+static void test_close_after_unread_ack(moq_version_t version)
 {
-    fprintf(stderr, "close before ACK observation version=%d\n", (int)version);
+    fprintf(stderr, "close after an unread ACK version=%d\n", (int)version);
     fixture_t f;
     fixture_init(&f, version, 0);
     moq_subscription_t peer;
@@ -697,18 +697,16 @@ static void test_close_discards_unobserved_ack(moq_version_t version)
         (moq_bytes_t){ properties_d16, sizeof(properties_d16) } :
         (moq_bytes_t){ properties, sizeof(properties) };
     accept(&f, peer, &ac);
-    /* Core transport close discards the unobserved ACK before queuing close.
-     * This is a no-copy control, not a retention-failure recovery schedule. */
+    /* The transport closes before the ACK is read: it is read first, with
+     * what it retains, and the close after it. */
     queue_terminal(&f, peer, true);
-    size_t calls = f.ledger.calls;
-    f.ledger.fail = true;
     MOQ_TEST_CHECK(moq_sub_tick(f.sub, 0) == MOQ_OK);
-    MOQ_TEST_CHECK(f.ledger.calls == calls);
-    MOQ_TEST_CHECK(f.subscribed == 0 && f.errors == 0 && f.done == 0 && f.closed == 1);
+    MOQ_TEST_CHECK(f.subscribed == 1 && f.errors == 0 && f.closed == 1);
     moq_sub_track_result_t out;
     MOQ_TEST_CHECK(moq_sub_get_track_result(f.sub, track, &out, sizeof(out)) == MOQ_OK);
-    MOQ_TEST_CHECK(out.state == MOQ_SUB_TRACK_DONE && out.flags == 0);
-    MOQ_TEST_CHECK(out.track_properties.data == NULL && out.track_properties.len == 0);
+    MOQ_TEST_CHECK(out.state == MOQ_SUB_TRACK_DONE);
+    MOQ_TEST_CHECK(out.flags & MOQ_SUB_TRACK_RESULT_RESPONSE_SEEN);
+    MOQ_TEST_CHECK(out.track_properties.len == ac.track_properties.len);
     MOQ_TEST_CHECK(moq_sub_release_track(f.sub, track) == MOQ_OK);
     fixture_destroy(&f);
 }
@@ -740,7 +738,7 @@ int main(void)
                     test_retention_terminal(versions[i], copy != 0,
                                             closed != 0, queued != 0);
         test_failed_track_allows_other_progress(versions[i]);
-        test_close_discards_unobserved_ack(versions[i]);
+        test_close_after_unread_ack(versions[i]);
     }
     MOQ_TEST_PASS("subscriber initial ACK result");
     return failures != 0;

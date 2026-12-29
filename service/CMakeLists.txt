@@ -1465,6 +1465,20 @@ if(MOQ_BUILD_TESTS)
                 ${PROJECT_SOURCE_DIR}/tests/unit)
             add_test(NAME media_receiver_teardown_retry
                 COMMAND test_media_receiver_teardown_retry)
+
+            # What an end is given before a close: a drain's settle time, and
+            # the last pump cycle a reader waits for.
+            add_executable(test_endpoint_end_settle tests/test_endpoint_end_settle.c)
+            target_link_libraries(test_endpoint_end_settle PRIVATE
+                moq-service-receiver-test-internals moq::sim)
+            target_include_directories(test_endpoint_end_settle PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests/unit)
+            if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+                target_compile_options(test_endpoint_end_settle PRIVATE -Wall -Wextra -Wpedantic
+                    $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+            endif()
+            add_test(NAME endpoint_end_settle COMMAND test_endpoint_end_settle)
+            set_tests_properties(endpoint_end_settle PROPERTIES TIMEOUT 60)
         endif()
 
         # White-box sender catalog-content test (no network): build the catalog

@@ -962,9 +962,15 @@ MOQ_API moq_result_t moq_session_on_datagram(moq_session_t *s,
 /*
  * Notify the session that the transport has closed externally.
  * Queues SESSION_CLOSED event without queuing a CLOSE_SESSION action
- * (the transport is already gone). Everything still queued is dropped
- * first, and queued payload references are released. On an already-closed
- * session it changes nothing. Returns MOQ_OK in both cases, and
+ * (the transport is already gone). What this side had received before the
+ * close stays queued and is polled first, SESSION_CLOSED last: Objects and
+ * chunks, the ends of their streams, the answers to and ends of this side's
+ * own subscriptions, publications it accepted, fetches, fills and track
+ * status requests, and every GOAWAY and redirect.
+ * Everything else still queued is dropped, the peer's unanswered requests
+ * and all actions among it, and its payload references are released. A call
+ * that answers one of the remaining events returns MOQ_ERR_CLOSED. On an
+ * already-closed session it changes nothing. Returns MOQ_OK in both cases, and
  * MOQ_ERR_INVAL for a NULL session. Advancing call.
  */
 MOQ_API moq_result_t moq_session_on_transport_close(moq_session_t *s,

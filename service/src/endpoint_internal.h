@@ -230,6 +230,20 @@ void moq_endpoint_classify_wtquic_network(bool fatal, uint64_t fatal_code,
  * (the design's poll contract returns MOQ_ERR_INTERRUPTED while latched). */
 bool moq_endpoint_interrupted_internal(const moq_endpoint_t *ep);
 
+/* A sender accepted the end of a track or of its broadcast: the next drain to
+ * find it flushed gives the peer time to read it before reporting success.
+ * Any thread; takes no lock. */
+void moq_endpoint_note_end(moq_endpoint_t *ep);
+
+/* The endpoint is closed and its attached services have been given all the
+ * session held: a reader whose queue is empty after this returned true has
+ * read everything. Takes ep->mu: call it without a service mutex held. */
+bool moq_endpoint_reads_over(moq_endpoint_t *ep);
+
+/* moq_endpoint_wait() for a reader: on a closed transport it waits on, inside
+ * the same timeout, until reads are over and only then returns MOQ_ERR_CLOSED. */
+moq_result_t moq_endpoint_wait_reads(moq_endpoint_t *ep, uint64_t timeout_us);
+
 /* "Endpoint closed" check that does NOT take ep->mu, for a thread that holds a
  * service mutex (the hook lock order is ep->mu -> service-mu, so a service-mu
  * holder MUST NOT take ep->mu via the public moq_endpoint_is_closed/state APIs).

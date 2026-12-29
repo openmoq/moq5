@@ -830,6 +830,16 @@ struct moq_endpoint {
      * the facade's cached drain observation was invalidated. */
     _Atomic uint64_t        drain_req;
     _Atomic uint64_t        drain_quiet;
+    /* Ends of tracks and broadcasts, counted (moq_endpoint_note_end), and the
+     * latest one a drain has settled. settle_from_us: since when end
+     * settle_gen has been flushed, 0 while it is not. */
+    _Atomic uint64_t        end_gen;
+    _Atomic uint64_t        settled_gen;
+    _Atomic uint64_t        settle_gen;
+    _Atomic uint64_t        settle_from_us;
+    /* When a reader first saw the facade terminal ahead of the pump cycle that
+     * brings what the session still holds; 0 before (moq_endpoint_reads_over). */
+    _Atomic uint64_t        terminal_seen_us;
 
     /* Sticky interrupt latch: lone atomic, settable from any thread. */
     atomic_bool interrupted;
@@ -2774,6 +2784,42 @@ void moq_endpoint_set_interrupted(moq_endpoint_t *ep, bool interrupted)
 
 #define EP_DRAIN_POLL_SLICE_US 10000u   /* 10 ms re-check cadence */
 
+/* How long a drain holds its success once an end is flushed. An acknowledgment
+ * says the peer's transport has the bytes, not that its application has read
+ * them, and a CONNECTION_CLOSE discards what is unread (RFC 9000 section 10.2).
+ * No draft has a message that says the end was read, so this is a time: long
+ * against a reader's scheduling delay, short against a person's patience. */
+#define EP_DRAIN_SETTLE_US 250000u
+
+void moq_endpoint_note_end(moq_endpoint_t *ep)
+{
+    if (ep) atomic_fetch_add(&ep->end_gen, 1);
+}
+
+static void ep_drain_mark_settled(moq_endpoint_t *ep, uint64_t end)
+{
+    uint64_t was = atomic_load(&ep->settled_gen);
+    while (was < end &&
+           !atomic_compare_exchange_weak(&ep->settled_gen, &was, end)) {}
+}
+
+/* `end`, and every end before it, is flushed: true once the peer has had its
+ * time with it. The time counts across calls, so a caller draining in slices
+ * has it once. */
+static bool ep_drain_settled(moq_endpoint_t *ep, uint64_t end, uint64_t now_us)
+{
+    if (atomic_load(&ep->settled_gen) >= end) return true;
+    uint64_t from = atomic_load(&ep->settle_from_us);
+    if (from == 0 || atomic_load(&ep->settle_gen) != end) {
+        atomic_store(&ep->settle_gen, end);
+        atomic_store(&ep->settle_from_us, now_us);
+        return false;
+    }
+    if (now_us - from < EP_DRAIN_SETTLE_US) return false;
+    ep_drain_mark_settled(ep, end);
+    return true;
+}
+
 static uint64_t ep_mono_now_us(void)
 {
     struct timespec ts;
@@ -2805,6 +2851,12 @@ moq_result_t moq_endpoint_drain(moq_endpoint_t *ep, uint64_t timeout_us)
     if (ds == EP_DRAIN_CLOSED) return MOQ_ERR_CLOSED;
     if (ds == EP_DRAIN_FAILED) return MOQ_ERR_INTERNAL;
 
+    /* The ends this call covers; a later one is the next call's. */
+    const uint64_t end = atomic_load(&ep->end_gen);
+    /* An end an earlier call was settling keeps the time it has had, unless
+     * there has been output since. */
+    if (ds != EP_DRAIN_DONE) atomic_store(&ep->settle_from_us, 0);
+
     /* This request: success needs a pump cycle begun after it with every hook
      * quiet, and the facade's flush/ACK observation from a pass begun after
      * the wake below (a wake invalidates the facade's cached state), so a
@@ -2814,6 +2866,7 @@ moq_result_t moq_endpoint_drain(moq_endpoint_t *ep, uint64_t timeout_us)
     ep_facade_wake(ep);
 
     uint64_t start = ep_mono_now_us();
+    bool flushed = false;   /* all of it was, on the last turn: settling */
     for (;;) {
         if (atomic_load(&ep->interrupted)) return MOQ_ERR_INTERRUPTED;
 
@@ -2821,7 +2874,7 @@ moq_result_t moq_endpoint_drain(moq_endpoint_t *ep, uint64_t timeout_us)
          * caller asked to flush BEFORE stopping, so a close mid-drain means the
          * tail may have been truncated -- report CLOSED even if a (possibly
          * stale) backlog snapshot now reads empty. */
-        if (moq_endpoint_is_closed(ep)) return MOQ_ERR_CLOSED;
+        if (moq_endpoint_is_closed(ep)) goto closed;
 #if defined(MOQ_MEDIA_SENDER_TESTING) || defined(MOQ_MEDIA_RECEIVER_TESTING)
         test_drain_checked(ep);
 #endif
@@ -2833,12 +2886,18 @@ moq_result_t moq_endpoint_drain(moq_endpoint_t *ep, uint64_t timeout_us)
         ds = ep_facade_drain_state(ep);
         if (ds == EP_DRAIN_UNSUPPORTED) return MOQ_ERR_UNSUPPORTED;
         if (ds == EP_DRAIN_WRONG_THREAD) return MOQ_ERR_WRONG_STATE;
-        if (ds == EP_DRAIN_CLOSED) return MOQ_ERR_CLOSED;
+        if (ds == EP_DRAIN_CLOSED) goto closed;
         if (ds == EP_DRAIN_FAILED) return MOQ_ERR_INTERNAL;
-        if (quiet && ds == EP_DRAIN_DONE)
-            return MOQ_OK;
+        uint64_t now = ep_mono_now_us();
+        bool was_flushed = flushed;
+        flushed = quiet && ds == EP_DRAIN_DONE;
+        if (flushed) {
+            if (ep_drain_settled(ep, end, now)) return MOQ_OK;
+        } else if (was_flushed) {   /* new output: its reader has as long */
+            atomic_store(&ep->settle_from_us, 0);
+        }
 
-        uint64_t elapsed = ep_mono_now_us() - start;
+        uint64_t elapsed = now - start;
         if (elapsed >= timeout_us) return MOQ_DONE;
         uint64_t remaining = timeout_us - elapsed;
         uint64_t slice = remaining < EP_DRAIN_POLL_SLICE_US
@@ -2846,12 +2905,19 @@ moq_result_t moq_endpoint_drain(moq_endpoint_t *ep, uint64_t timeout_us)
         /* Actively kick the managed context so it makes send progress and
          * re-evaluates the drain state -- do not rely on autonomous packet-loop
          * wakeups alone (an idle loop with a pending FIN would never re-probe).
+         * Not while settling: a wake would void the observation that all is
+         * flushed, which stands until a pass finds new output.
          * Then wait a bounded slice and re-check at the top. */
-        ep_facade_wake(ep);
+        if (!flushed) ep_facade_wake(ep);
         moq_result_t wr = moq_endpoint_wait(ep, slice);
         if (wr == MOQ_ERR_INTERRUPTED) return MOQ_ERR_INTERRUPTED;
         /* MOQ_OK/MOQ_DONE/MOQ_ERR_CLOSED: loop; closed is handled at the top. */
     }
+closed:
+    /* While settling, the peer's close is its answer: nothing was cut off. */
+    if (!flushed) return MOQ_ERR_CLOSED;
+    ep_drain_mark_settled(ep, end);
+    return MOQ_OK;
 }
 
 /* -- State -------------------------------------------------------------- */
@@ -2911,6 +2977,44 @@ moq_endpoint_state_t moq_endpoint_state(const moq_endpoint_t *ep)
         (ep_facade_is_fatal(ep) || ep_facade_clean_closed(ep)))
         st = MOQ_ENDPOINT_CLOSED;
     return st;
+}
+
+/* A managed loop reports its transport's end from its own thread, and the pump
+ * cycle that hands the attached services what the session still held follows
+ * it. That cycle publishes MOQ_ENDPOINT_CLOSED under ep->mu together with its
+ * hooks' work, so a reader that sees it has all there is. A facade that ends
+ * without another cycle is waited for no longer than this. */
+#define EP_LAST_CYCLE_WAIT_US 1000000u
+
+bool moq_endpoint_reads_over(moq_endpoint_t *ep)
+{
+    if (!ep) return true;
+    if (!moq_endpoint_is_closed(ep)) return false;
+    pthread_mutex_lock(&ep->mu);
+    bool live = !ep->stopped && (ep->pump_state == MOQ_ENDPOINT_ESTABLISHED ||
+                                 ep->pump_state == MOQ_ENDPOINT_DRAINING);
+    pthread_mutex_unlock(&ep->mu);
+    if (!live) return true;
+    uint64_t now = ep_mono_now_us(), seen = 0;
+    if (atomic_compare_exchange_strong(&ep->terminal_seen_us, &seen, now))
+        return false;
+    return now - seen >= EP_LAST_CYCLE_WAIT_US;
+}
+
+moq_result_t moq_endpoint_wait_reads(moq_endpoint_t *ep, uint64_t timeout_us)
+{
+    if (!ep) return MOQ_ERR_INVAL;
+    const uint64_t start = ep_mono_now_us();
+    moq_result_t rc = moq_endpoint_wait(ep, timeout_us);
+    if (rc != MOQ_ERR_CLOSED) return rc;
+    /* The facade's own wait returns at once from here on, and the cycle
+     * awaited is a pass or two away: short naps, not a spin. */
+    while (!moq_endpoint_reads_over(ep)) {
+        if (moq_endpoint_interrupted_internal(ep)) return MOQ_ERR_INTERRUPTED;
+        if (ep_mono_now_us() - start >= timeout_us) return MOQ_DONE;
+        moq_compat_nap_ms(1);
+    }
+    return MOQ_ERR_CLOSED;
 }
 
 bool moq_endpoint_is_closed(const moq_endpoint_t *ep)
@@ -3548,6 +3652,7 @@ static moq_result_t ep_probe_wait(void *f, uint64_t timeout_us)
 {
     struct ep_test_probe *p = (struct ep_test_probe *)f;
     (void)timeout_us;
+    if (p->fatal || p->clean) return MOQ_ERR_CLOSED;   /* as every facade does */
     if (p->service && p->serviced < p->wakes) {
         p->serviced++;
         p->service(p->service_ctx);
@@ -3615,6 +3720,12 @@ void moq_endpoint_test_probe_set_negotiated(void *probe, moq_version_t v)
 }
 
 /* Fatal with `code` (0: a transport failure), never cleanly closed. */
+void moq_endpoint_test_probe_set_report(void *probe, int report);
+void moq_endpoint_test_probe_set_report(void *probe, int report)
+{
+    if (probe) ((struct ep_test_probe *)probe)->report = report;
+}
+
 void moq_endpoint_test_probe_set_terminal(void *probe, bool fatal, uint64_t code);
 void moq_endpoint_test_probe_set_terminal(void *probe, bool fatal, uint64_t code)
 {
