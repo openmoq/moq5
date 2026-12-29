@@ -518,7 +518,6 @@ static void retained_first_cause(void)
     row_name = "d22.retained-reset-zero-delivery";
     fixture_t f; create(&f, MOQ_VERSION_DRAFT_22, 1, 2, 8, 3);
     start(&f, 9000, 10, 200, true); start(&f, 8000, 11, 50, false);
-    moq_stream_ref_t idle_ref = rx(&f, 8000)->stream_ref;
     held_t h = wait_data(&f, 9100, 12, 'W');
     const uint8_t next = 'B';
     NEED(moq_transport_bridge_on_peer_uni_bytes(f.p.cb, 9000, &next, 1,
@@ -528,31 +527,26 @@ static void retained_first_cause(void)
     NEED(map(&f, 9000)->pending_reset && map(&f, 9000)->pending_reset_code == 0);
     NEED(moq_transport_bridge_on_peer_stream_reset(f.p.cb, 9000, 9, ++f.p.now) == MOQ_ERR_WOULD_BLOCK);
     for (unsigned i = 0; i < 3; ++i) step(&f);
-    /* Prior work excludes 9000 before selection; it does not freeze pressure
-     * on eligible idle 8000. stops() also checks the accepted operation's
-     * D22 EXCESSIVE_LOAD code (9). */
-    CHECK(stops(&f, 9000) == 0 && stops(&f, 8000) == 1);
-    CHECK(stop_attempts == 1 && fake_endpoint_count_kind(&f.p.cep, FAKE_OP_STOP) == 1);
-    stopped(&f, 8000, idle_ref);
-    CHECK(map(&f, 8000) && map(&f, 8000)->local_stop_accepted && !map(&f, 8000)->transport_final);
+    /* Prior work excludes 9000 before selection, and stopping idle 8000 is
+     * owed an event the full queue has no room for: nothing is stopped. */
+    CHECK(stops(&f, 9000) == 0 && stops(&f, 8000) == 0 && stop_attempts == 0);
     CHECK(processed(&f) == 0 && occupied(&f) == 2);
     CHECK(map(&f, 9000) && map(&f, 9000)->pending_reset && map(&f, 9000)->pending_reset_code == 0);
     if (!chunk(&f, 10, true, false, MOQ_OBJECT_TERMINAL_NORMAL, 'A')) goto out;
     step(&f);
     if (!chunk(&f, 10, false, false, MOQ_OBJECT_TERMINAL_NORMAL, 'B')) goto out;
-    CHECK(stops(&f, 9000) == 0 && stops(&f, 8000) == 1);
-    stopped(&f, 8000, idle_ref); CHECK(processed(&f) == 0);
+    CHECK(processed(&f) == 0);
     step(&f);
     if (!chunk(&f, 10, false, true, MOQ_OBJECT_TERMINAL_RESET, -1)) goto out;
     step(&f);
-    CHECK(stops(&f, 9000) == 0 && stops(&f, 8000) == 1);
+    /* The peer's own reset freed 9000's entry: 9100 needs no victim. */
     CHECK(rx(&f, 9000) == NULL && processed(&f) == 1);
-    stopped(&f, 8000, idle_ref); CHECK(occupied(&f) == 1);
+    CHECK(rx(&f, 8000) && rx(&f, 8000)->parse_state == MOQ_RX_AWAITING_OBJECT);
+    CHECK(occupied(&f) == 1);
     no_events(&f);
     if (!replay(&f, &h, 12, 'W')) goto out;
-    CHECK(stops(&f, 9000) == 0 && stops(&f, 8000) == 1);
-    CHECK(stop_attempts == 1 && processed(&f) == 2);
-    stopped(&f, 8000, idle_ref); CHECK(occupied(&f) == 1);
+    CHECK(stops(&f, 9000) == 0 && stops(&f, 8000) == 0 && stop_attempts == 0);
+    CHECK(processed(&f) == 2 && occupied(&f) == 1);
     live(&f); no_events(&f);
 out:
     destroy(&f);

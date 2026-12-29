@@ -21,11 +21,6 @@ set_target_properties(moq-cmaf-packager PROPERTIES
     OUTPUT_NAME moq5-cmaf-packager
     EXPORT_NAME cmaf-packager
 )
-if(APPLE)
-    set_target_properties(moq-cmaf-packager PROPERTIES INSTALL_RPATH "@loader_path")
-elseif(UNIX)
-    set_target_properties(moq-cmaf-packager PROPERTIES INSTALL_RPATH "$ORIGIN")
-endif()
 
 moq_set_library_version(moq-cmaf-packager)
 install(TARGETS moq-cmaf-packager

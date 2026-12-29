@@ -157,10 +157,10 @@ pub use event::{
     ObjectReceived, ObjectTerminal, OutgoingSubgroupTerminated, PublishBlocked, PublishOk,
     PublishRequest, PublishState, RequestEnded, RequestGoaway, RequestHandle, RequestReady,
     RequestRedirect, RequestRefused, SessionClosed, SetupComplete, StreamTerminated, SubgroupEnded,
-    SubgroupTerminalCause, SubscribeFilter, SubscribeOk, SubscribeRequest, SubscribeTracksOptions,
-    SubscribeTracksRequest, TrackDone, TrackStatusCause, TrackStatusOk, TrackStatusRequestEvent,
-    TrackUpdated, UnknownEvent, UpdateAccepted, UpdateOptions, UpdateOutcome, UpdateResolution,
-    UpdatedFilter,
+    SubgroupResetCause, SubgroupTerminalCause, SubscribeFilter, SubscribeOk, SubscribeRequest,
+    SubscribeTracksOptions, SubscribeTracksRequest, TrackDone, TrackStatusCause, TrackStatusOk,
+    TrackStatusRequestEvent, TrackUpdated, UnknownEvent, UpdateAccepted, UpdateOptions,
+    UpdateOutcome, UpdateResolution, UpdatedFilter,
 };
 pub use family::{
     AcceptTrackStatus, FetchUpdate, NamespaceUpdateConfig, PublishNamespaceConfig,

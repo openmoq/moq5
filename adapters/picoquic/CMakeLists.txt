@@ -1069,7 +1069,7 @@ if(MOQ_BUILD_TESTS AND MOQ_BUILD_PQ_THREADED)
             -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
     endif()
     foreach(_row peer_close app_close service_fatal cap cap_legacy legacy prefix
-                 client stop)
+                 client stop wake_due wake_due_legacy)
         add_test(NAME threaded_retain_terminal_${_row}
                  COMMAND test_threaded_retain_terminal ${_row})
         set_tests_properties(threaded_retain_terminal_${_row}
@@ -1241,6 +1241,25 @@ if(MOQ_BUILD_TESTS AND MOQ_BUILD_PQ_THREADED)
     endif()
     add_test(NAME threaded_setup_tokens COMMAND test_threaded_setup_tokens)
     set_tests_properties(threaded_setup_tokens PROPERTIES
+        TIMEOUT 120 LABELS "network")
+
+    # A client whose name lookup takes longer than the handshake timeout still
+    # connects: the timeout runs from the connection's start, not from before
+    # the lookup. The test supplies its own slow getaddrinfo.
+    add_executable(test_threaded_slow_lookup tests/test_threaded_slow_lookup.c)
+    target_link_libraries(test_threaded_slow_lookup PRIVATE
+        moq-adapter-picoquic-threaded-test-internals)
+    if(MOQ_PICOQUIC_SOURCE_DIR AND EXISTS "${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem")
+        target_compile_definitions(test_threaded_slow_lookup PRIVATE
+            MOQ_TEST_CERT_PATH="${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem"
+            MOQ_TEST_KEY_PATH="${MOQ_PICOQUIC_SOURCE_DIR}/certs/key.pem")
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(test_threaded_slow_lookup PRIVATE
+            -Wall -Wextra -Wpedantic $<$<BOOL:${MOQ_WARNINGS_AS_ERRORS}>:-Werror>)
+    endif()
+    add_test(NAME threaded_slow_lookup COMMAND test_threaded_slow_lookup)
+    set_tests_properties(threaded_slow_lookup PROPERTIES
         TIMEOUT 120 LABELS "network")
 
     # TLS test fixtures are REQUIRED for the threaded TLS gates, not optional.

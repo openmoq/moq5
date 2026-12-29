@@ -59,9 +59,10 @@ it is a field of the session struct and does.
 Beyond the single session allocation, the receive path makes per-stream
 dynamic allocations:
 
-- **input_buf**: per-rx-stream buffer for incoming data bytes. Allocated
-  on first data arrival, grown via realloc on demand, freed when the
-  stream completes or is reset. Exact-size allocation (no minimum).
+- **input_buf**: per-rx-stream staging buffer for incoming data bytes.
+  Allocated on first data arrival, grown geometrically up to remaining
+  receive-budget headroom, retained across drained objects for reuse,
+  and freed when the stream completes, is reset, or is stopped.
 - **payload_buf**: per-object payload accumulation buffer. Allocated when
   an object header is decoded, freed after rcbuf creation.
 - **ns_id_buf**: per-announcement canonical namespace blob for duplicate
@@ -72,18 +73,47 @@ dynamic allocations:
 
 `max_receive_buffer_bytes` is a retained-byte budget covering:
 
-- `recv_input_bytes`: allocated capacity of per-stream input_buf
-  across all rx streams.
-- `recv_payload_bytes`: in-progress payload_buf allocations + queued
-  OBJECT_RECEIVED rcbuf payloads + queued properties rcbufs.
+- `recv_input_bytes`: allocated capacity of per-stream `input_buf`
+  across all active rx streams.
+- `recv_payload_bytes`: in-progress whole-object `payload_buf`
+  allocations, queued `OBJECT_RECEIVED` / `FETCH_OBJECT` / `FILL_OBJECT`
+  payload rcbufs, and queued properties rcbufs.
 
 Budget checks use subtraction-form arithmetic to avoid overflow.
-When the budget is exceeded, the session emits STOP_DATA for the
-offending stream. Idle input_buf allocations are freed on compact
-(when all buffered bytes are consumed).
+
+**Holding back slow consumers.** While events wait in the session event
+queue and queued payloads hold budget, once `recv_payload_bytes` +
+`recv_input_bytes` plus the next object's payload and properties would
+exceed half of `max_receive_buffer_bytes`, the session leaves that
+object unread and returns `MOQ_ERR_WOULD_BLOCK`. Transport adapters keep
+unread stream bytes in transport flow control and hand over at most
+64 KiB per call once the application polls events, so a temporarily slow
+application does not lose streams.
+
+**Hard limits and local stops.** When no queued events can free room —
+or a single object exceeds `max_object_payload_size`, or staged input
+exceeds the remaining `max_receive_buffer_bytes` headroom — the session
+stops only the offending stream with `STOP_DATA` (code `CANCELLED`, or
+the profile's resource-limit code for admission-pressure cancellation)
+and reports the stop to the application:
+
+- Subgroups emit `MOQ_EVENT_SUBGROUP_RESET` with
+  `cause == MOQ_SUBGROUP_RESET_LOCAL_STOP` (or `MOQ_EVENT_OBJECT_CHUNK`
+  with `terminal == MOQ_OBJECT_TERMINAL_STOP` if a streaming object is
+  in flight). The subscriber facade surfaces this on
+  `moq_sub_stream_terminal_t` with `local_stop = true`.
+- FETCH streams cancel the fetch and emit `MOQ_EVENT_FETCH_RESET`
+  (`MOQ_REQUEST_TERMINAL_LOCAL_CANCEL`); fill streams settle their child
+  fill.
+- A stream refused before its stream header is read (for example, when
+  an adapter's admission hold table is full) has no bound subscription
+  or fetch to notify and is stopped without an application event.
 
 Note: this is a retained-byte budget, not a strict allocator peak.
-Transient rcbuf copies during payload/properties handoff can briefly
+`MOQ_EVENT_OBJECT_CHUNK` payloads are not charged to
+`recv_payload_bytes` (each chunk is capped at `MOQ_STREAM_CHUNK_MAX`,
+16 KiB, bounding queued chunk bytes by `max_events × 16 KiB`), and
+transient rcbuf copies during payload/properties handoff can briefly
 exceed the configured limit.
 
 ## Borrowed Inputs

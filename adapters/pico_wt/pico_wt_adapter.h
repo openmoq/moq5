@@ -51,7 +51,8 @@ typedef enum pw_rx_kind {
 typedef struct pw_rx_stream {
     uint64_t stream_id;
     uint8_t *buf;          /* bytes retained while paused, awaiting replay */
-    size_t   buf_len;
+    size_t   buf_off;     /* first byte still owed; the ones before are replayed */
+    size_t   buf_len;     /* bytes still owed, from buf_off */
     size_t   buf_cap;
     uint64_t delivered;    /* callback-delivered bytes == consumed_offset;
                             * NOT application progress (see above) */

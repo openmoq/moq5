@@ -1346,7 +1346,12 @@ PIN_AT(moq_media_sender_cfg_t, _reserved_catalog_revision, 212, 136, 148);
 PIN_AFTER(moq_media_sender_cfg_t, _reserved_catalog_revision, publish_paused);
 PIN_AT(moq_media_sender_cfg_t, publish_paused, 216, 140, 152);
 PIN_AT(moq_media_sender_cfg_t, _reserved_publish_paused, 217, 141, 153);
-PIN_SIZE(moq_media_sender_cfg_t, 224, 148, 160);
+/* publish_paused's reserved bytes end at that layout's sizeof on every
+ * target, so publish_before_ok starts exactly there. */
+PIN_AFTER(moq_media_sender_cfg_t, _reserved_publish_paused, publish_before_ok);
+PIN_AT(moq_media_sender_cfg_t, publish_before_ok, 224, 148, 160);
+PIN_AT(moq_media_sender_cfg_t, _reserved_publish_before_ok, 225, 149, 161);
+PIN_SIZE(moq_media_sender_cfg_t, 232, 156, 168);
 /* The media track's Track Properties start exactly at the sizeof of the
  * layout that ends at the MPEG2TS block (its enum members change that sizeof
  * under short enums, so the pin is relational), never in its tail padding.
@@ -1446,6 +1451,10 @@ PIN_INIT(moq_begin_object_cfg_t,
          MOQ_BEGIN_OBJECT_CFG_V0_SIZE, properties);
 PIN_INIT(moq_pub_publish_cfg_t,
          MOQ_PUB_PUBLISH_CFG_V0_SIZE, auth_token_count);
+PIN_AFTER(moq_pub_publish_cfg_t, auth_token_count, send_before_publish_ok);
+PIN_AT(moq_pub_publish_cfg_t, _reserved_send_before_publish_ok, 56, 36, 36);
+PIN_AT(moq_pub_publish_cfg_t, send_before_publish_ok, 60, 40, 40);
+PIN_SIZE(moq_pub_publish_cfg_t, 64, 44, 48);
 PIN_INIT(moq_pub_retained_group_cfg_t,
          MOQ_PUB_RETAINED_GROUP_CFG_V0_SIZE, object_count);
 PIN_INIT(moq_sub_callbacks_t,
@@ -1873,6 +1882,10 @@ PIN_DETAIL_FLOOR(moq_subgroup_reset_event_t,
                  MOQ_SUBGROUP_RESET_EVENT_V0_SIZE, _pad);
 PIN_DETAIL_TAIL(moq_subgroup_reset_event_t,
                 MOQ_SUBGROUP_RESET_EVENT_V0_SIZE, has_last_object);
+_Static_assert(offsetof(moq_subgroup_reset_event_t, cause) ==
+                   offsetof(moq_subgroup_reset_event_t, last_object_id) +
+                       sizeof(uint64_t),
+               "cause is appended after last_object_id");
 PIN_DETAIL_FLOOR(moq_fetch_reset_event_t,
                  MOQ_FETCH_RESET_EVENT_V0_SIZE, _pad);
 PIN_DETAIL_TAIL(moq_fetch_reset_event_t,

@@ -2236,7 +2236,7 @@ moq_result_t moq_sub_tick(moq_subscriber_t *sub, uint64_t now_us)
             moq_sub_track_t *t = find_track_by_handle(sub, ck->sub);
             if (t && t->state == SUB_TRACK_ACTIVE) {
                 sub->stats.chunks_received++;
-                if (ck->end && ck->terminal == MOQ_OBJECT_TERMINAL_RESET)
+                if (ck->end && ck->terminal != MOQ_OBJECT_TERMINAL_NORMAL)
                     sub->stats.subgroup_resets++;
                 moq_sub_chunk_t sc;
                 memset(&sc, 0, sizeof(sc));
@@ -2254,13 +2254,15 @@ moq_result_t moq_sub_tick(moq_subscriber_t *sub, uint64_t now_us)
                 sc.chunk = ck->chunk;
                 sc.properties = ck->properties;
                 /* A reset that cut this object short is the stream's
-                 * terminal, queued behind the chunk. */
+                 * terminal, queued behind the chunk; so is this side's own
+                 * stop. */
                 bool cut = sub->surface_stream_terminals && ck->end &&
-                           ck->terminal == MOQ_OBJECT_TERMINAL_RESET;
+                           ck->terminal != MOQ_OBJECT_TERMINAL_NORMAL;
                 moq_sub_stream_terminal_t st;
                 if (cut) {
                     st_record(&st, t, MOQ_SUB_STREAM_RESET,
                               ck->group_id, ck->subgroup_id);
+                    st.local_stop = ck->terminal == MOQ_OBJECT_TERMINAL_STOP;
                     st.error_code = ck->error_code;
                     st.has_cut_object = true;
                     st.cut_object_id = ck->object_id;
@@ -2787,6 +2789,11 @@ moq_result_t moq_sub_tick(moq_subscriber_t *sub, uint64_t now_us)
                         st.has_last_object = true;
                         st.last_object_id = r->last_object_id;
                     }
+                    st.local_stop =
+                        ev.detail_size >= offsetof(moq_subgroup_reset_event_t,
+                                                   cause) +
+                                              sizeof(r->cause) &&
+                        r->cause == MOQ_SUBGROUP_RESET_LOCAL_STOP;
                     if (st_offer(sub, &st)) {
                         moq_event_cleanup(&ev);
                         return sub_would_block(sub);

@@ -857,6 +857,9 @@ typedef struct moq_pub_entry {
     /* Publisher role: the Forward state this side put on its PUBLISH, the
      * subscription's initial setting where the response carries none. */
     bool               publish_forward;
+    /* Publisher role: objects go out before the PUBLISH is answered
+     * (send_before_publish_ok with Forward 1). Cleared on PUBLISH_OK. */
+    bool               send_before_ok;
     uint8_t            subscriber_priority;
     uint8_t            group_order;
     /* Immutable peer D22 PUBLISH values, separate from acknowledged updates. */
@@ -1880,6 +1883,15 @@ typedef enum moq_rx_parse_state {
     MOQ_RX_STOPPED          = 10,
 } moq_rx_parse_state_t;
 
+/* A subgroup this side stops for a receive limit: whether the application has
+ * been told (moq_rx_stream_t.local_stop). REPORTED also covers a subscription
+ * that ended first, which leaves nobody to tell. */
+typedef enum {
+    MOQ_RX_LOCAL_STOP_NONE     = 0,
+    MOQ_RX_LOCAL_STOP_OWED     = 1,
+    MOQ_RX_LOCAL_STOP_REPORTED = 2
+} moq_rx_local_stop_t;
+
 /* One subscription a subgroup stream on a shared alias has delivered to
  * (see moq_rx_stream_t.fan). */
 typedef struct moq_rx_fan {
@@ -1947,6 +1959,15 @@ typedef struct moq_rx_stream {
      * to is being deleted while its state is kept (the Stream Count wait
      * expired): its STOP carries CANCELLED, as a binding_ended one does. */
     bool                   stop_cancels;
+    /* The receive budget refused more of this FETCH response: the fetch is
+     * cancelled, and the application told, before the STOP is queued. */
+    bool                   fetch_cancel_owed;
+    /* This side stops the subgroup for a receive limit, and the application
+     * is told before the STOP is queued. While that report is owed the entry
+     * waits in MOQ_RX_NEED_STOP and local_stop_state keeps the parse state
+     * the report depends on. */
+    uint8_t                local_stop;        /* moq_rx_local_stop_t */
+    uint8_t                local_stop_state;
     bool                   binding_ended;
     uint64_t               cancel_tomb_request_id;
     moq_fetch_prior_object_t fetch_prior;
@@ -4206,6 +4227,10 @@ moq_result_t fill_on_data_stop(moq_session_t *s, moq_stream_ref_t ref, uint64_t 
 /* Receive-side helper (session_receive.c): put a bound fill stream into the
  * stopped/discard state after its STOP_DATA was queued. */
 void rx_fill_stopped(moq_session_t *s, moq_stream_ref_t ref);
+/* Receive-side helper (session_receive.c): put a data stream into the
+ * stopped/discard state after a STOP_DATA for it was queued outside the
+ * receive path (a cancelled or torn-down FETCH). */
+void rx_data_stopped(moq_session_t *s, moq_stream_ref_t ref);
 
 /* Fetcher-role completion: the FETCH holds both its FETCH_OK and its data
  * stream's FIN. `_fits` reports whether the commit can run now -- one event,
@@ -5204,6 +5229,16 @@ static inline bool pub_control_reject_teardown(const moq_session_t *s,
 {
     return pe->update_failed && pe->role == MOQ_PUB_ROLE_PUBLISHER &&
            !moq_session_uses_request_streams(s);
+}
+
+/* Publisher role: the publication can carry objects -- established, or its
+ * PUBLISH still awaits the answer and was sent with send_before_publish_ok
+ * (draft-16 5.1, draft-18 5.1, draft-22 3.1). send_allowed still gates
+ * each object. */
+static inline bool pub_carries_objects(const moq_pub_entry_t *pe)
+{
+    return pe->state == MOQ_PUB_ESTABLISHED ||
+           (pe->state == MOQ_PUB_PENDING_PUBLISHER && pe->send_before_ok);
 }
 
 /*

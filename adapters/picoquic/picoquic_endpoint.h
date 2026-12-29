@@ -104,6 +104,12 @@ bool moq_pq_conn_cnx_released(const moq_pq_conn_t *conn);
  */
 bool moq_pq_conn_outbound_pending(const moq_pq_conn_t *conn);
 
+/* The threaded facade's re-drive predicate: it snapshots the token before the
+ * application pump and, after the service that follows, owes another pump when
+ * the token moved (events queued or polled) and events remain. */
+uint64_t moq_pq_conn_event_token(const moq_pq_conn_t *conn);
+bool moq_pq_conn_has_events(const moq_pq_conn_t *conn);
+
 /*
  * How many picoquic callbacks other than prepare_to_send the connection has
  * received: stream data, terminals, datagrams, closes. A count unchanged

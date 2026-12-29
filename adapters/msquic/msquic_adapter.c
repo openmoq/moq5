@@ -390,6 +390,9 @@ static void conn_feed_terminals(moq_msquic_conn_t *c)
     }
 }
 
+/* The most a RECEIVE hands the bridge in one call. */
+#define MSQ_RECV_PIECE (64u * 1024u)
+
 /*
  * A stream whose bridge state has drained may take bytes again. Re-enable
  * MsQuic delivery for any receive we rejected while paused, then clear the
@@ -1043,22 +1046,34 @@ static QUIC_STATUS stream_event_locked(HQUIC stream, void *ctx,
         for (uint32_t i = 0; i < ev->RECEIVE.BufferCount; i++) {
             const QUIC_BUFFER *b = &ev->RECEIVE.Buffers[i];
             bool last = (i + 1 == ev->RECEIVE.BufferCount);
-            moq_result_t frc = feed_stream_bytes(c, ms, b->Buffer,
-                                                 b->Length, fin && last);
+            uint32_t off = 0;
+            do {
+                /* One buffer can hold everything that arrived while the
+                 * stream was paused, up to its whole receive window. Feed it
+                 * in bounded pieces, so the session can deliver from each one
+                 * before it stages the next, and push back between them. */
+                uint32_t n = b->Length - off;
+                if (n > MSQ_RECV_PIECE) n = MSQ_RECV_PIECE;
+                bool end = off + n == b->Length;
+                moq_result_t frc = feed_stream_bytes(
+                    c, ms, b->Buffer + off, n, fin && last && end);
 
-            if (frc == MOQ_ERR_INPUT_NOT_CONSUMED) {
-                /* the bridge took none of this buffer: it contributes
-                 * nothing to the accepted prefix and stays with MsQuic,
-                 * together with every buffer after it (and the FIN) */
-                now_pending = true;
-                break;
-            }
-            accepted += b->Length;
-            if (moq_transport_bridge_stream_has_pending(c->bridge,
-                                                        ms->id)) {
-                now_pending = true;
-                break; /* leave buffers i+1.. with MsQuic */
-            }
+                if (frc == MOQ_ERR_INPUT_NOT_CONSUMED) {
+                    /* the bridge took none of this piece: it contributes
+                     * nothing to the accepted prefix and stays with MsQuic,
+                     * together with everything after it (and the FIN) */
+                    now_pending = true;
+                    break;
+                }
+                accepted += n;
+                off += n;
+                if (moq_transport_bridge_stream_has_pending(c->bridge,
+                                                            ms->id)) {
+                    now_pending = true;
+                    break; /* leave the rest with MsQuic */
+                }
+            } while (off < b->Length);
+            if (now_pending) break;
         }
         if (ev->RECEIVE.BufferCount == 0 && fin)
             (void)feed_stream_bytes(c, ms, NULL, 0, true);

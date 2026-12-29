@@ -96,6 +96,26 @@ if(BUILD_SHARED_LIBS AND NOT CMAKE_CROSSCOMPILING AND
             "-DMOQ_EXPECTED=${_library_versions_expected}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckInstalledLibraryVersions.cmake")
     set_tests_properties(cmake_installed_library_versions PROPERTIES TIMEOUT 300)
+
+    set(_shared_load_skip FALSE)
+    if(CMAKE_SKIP_RPATH OR CMAKE_SKIP_INSTALL_RPATH)
+        set(_shared_load_skip TRUE)
+    endif()
+    add_test(NAME cmake_installed_shared_load
+        COMMAND ${CMAKE_COMMAND}
+            "-DMOQ_BUILD=${PROJECT_BINARY_DIR}"
+            "-DMOQ_SOURCE=${PROJECT_SOURCE_DIR}"
+            "-DMOQ_WORK=${CMAKE_CURRENT_BINARY_DIR}/installed-shared-load"
+            "-DMOQ_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+            "-DMOQ_CONFIG=$<CONFIG>"
+            "-DMOQ_PLATFORM=${_library_versions_platform}"
+            "-DMOQ_CC=${CMAKE_C_COMPILER}"
+            "-DMOQ_GENERATOR=${CMAKE_GENERATOR}"
+            "-DMOQ_PKG_CONFIG=${PKG_CONFIG_EXECUTABLE}"
+            "-DREADELF=${CMAKE_READELF}"
+            "-DMOQ_SKIP_INSTALL_RPATH=${_shared_load_skip}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckInstalledSharedLoad.cmake")
+    set_tests_properties(cmake_installed_shared_load PROPERTIES TIMEOUT 300)
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ConsumerBuildContext.cmake")
@@ -899,6 +919,10 @@ add_executable(test_subgroup_terminal_last_object unit/test_subgroup_terminal_la
 target_link_libraries(test_subgroup_terminal_last_object PRIVATE moq-core-test-internals)
 add_test(NAME subgroup_terminal_last_object COMMAND test_subgroup_terminal_last_object)
 
+add_executable(test_receive_limit_stop unit/test_receive_limit_stop.c)
+target_link_libraries(test_receive_limit_stop PRIVATE moq-core-test-internals)
+add_test(NAME receive_limit_stop COMMAND test_receive_limit_stop)
+
 add_executable(test_session_namespace unit/test_session_namespace.c)
 target_link_libraries(test_session_namespace PRIVATE moq-core-test-internals)
 add_test(NAME session_namespace COMMAND test_session_namespace)
@@ -1206,6 +1230,9 @@ if(TARGET moq::sim)
     add_executable(test_d22_publish_response unit/test_d22_publish_response.c)
     target_link_libraries(test_d22_publish_response PRIVATE moq-core-test-internals moq::sim)
     add_test(NAME d22_publish_response COMMAND test_d22_publish_response)
+    add_executable(test_publish_before_ok unit/test_publish_before_ok.c)
+    target_link_libraries(test_publish_before_ok PRIVATE moq-core-test-internals moq::sim)
+    add_test(NAME publish_before_ok COMMAND test_publish_before_ok)
     add_executable(test_d22_publish_parameters unit/test_d22_publish_parameters.c)
     target_link_libraries(test_d22_publish_parameters PRIVATE moq-core-test-internals moq::sim)
     add_test(NAME d22_publish_parameters COMMAND test_d22_publish_parameters)

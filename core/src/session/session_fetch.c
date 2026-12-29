@@ -2608,6 +2608,7 @@ static moq_result_t fetch_request_bidi_cancel_ex(moq_session_t *s, int slot,
         a.u.stop_data.error_code = error_code;
         arc = push_action(s, &a);
         if (arc < 0) return arc;
+        rx_data_stopped(s, e->data_stream_ref);
     }
     if (e->rs.ref._v != 0) {
         request_registry_remove_by_streamref(s, e->rs.ref);

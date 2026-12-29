@@ -19,6 +19,9 @@
  * - each subscription's subgroup closure and Stream Count are its own: a
  *   stream attributable to exactly one subscription counts toward it, so its
  *   PUBLISH_DONE completes; ending one subscription leaves the others intact;
+ * - a stream this side stops for a receive limit ends once for each of them,
+ *   the same way, whatever the peer does before all of them have heard; one
+ *   whose subscription or publication ends first adds nothing to that end;
  * - a filter update or a Forward change on one subscription changes only its
  *   own attribution; a fill on one is that subscription's alone;
  * - a shared alias naming a different track is still DUPLICATE_TRACK_ALIAS.
@@ -643,6 +646,203 @@ static int test_reset_shared(bool streaming)
         MOQ_TEST_CHECK_EQ_SIZE(a.resets, 1);
     }
     MOQ_TEST_CHECK_EQ_SIZE(a.finished + b.finished, 0);
+    MOQ_TEST_CHECK_EQ_SIZE(r.c->recv_payload_bytes, 0);
+    MOQ_TEST_CHECK(established(&r));
+    moq_simpair_destroy(r.sp);
+    return failures;
+}
+
+/* An object that waits for the application to read has reached nobody: B, whose
+ * filter it alone matches, hears nothing of a reset that arrives meanwhile. */
+static int test_reset_shared_waiting(void)
+{
+    int failures = 0;
+    rig_t r;
+    MOQ_TEST_CHECK(rig_open(&r, MOQ_VERSION_DRAFT_22, false, 0));
+    moq_location_filter_cfg_t loc; moq_location_filter_cfg_init(&loc);
+    loc.kind = MOQ_LOCATION_FILTER_OBJECT_END;
+    loc.start_group = 1; loc.start_object = 1;
+    loc.end_group = 1; loc.end_object = 1;
+    subrec_t a, b;
+    MOQ_TEST_CHECK(sub_accept(&r, &a, "t", START, 1, 0, false, 0, NULL));
+    MOQ_TEST_CHECK(sub_accept_ex(&r, &b, "t", START, 0, 0, &loc, true, a.alias, NULL));
+    r.c->max_recv_buf = 40; /* one unread payload, and no room for a second */
+    moq_subgroup_handle_t sg;
+    MOQ_TEST_CHECK(send_stream(&r, &a, 1, 0, 2, &sg));
+    MOQ_TEST_CHECK_EQ_SIZE(r.c->recv_payload_bytes, strlen("payload-bytes"));
+    MOQ_TEST_CHECK(moq_session_reset_subgroup(r.sv, sg, 0x2, ++r.now) == MOQ_OK);
+    pump(&r);
+    subrec_t *recs[] = { &a, &b };
+    drain_client(&r, recs, 2);
+    MOQ_TEST_CHECK_EQ_SIZE(a.objs, 1);
+    MOQ_TEST_CHECK_EQ_SIZE(a.resets, 1);
+    MOQ_TEST_CHECK_EQ_SIZE(b.objs, 0);
+    MOQ_TEST_CHECK_EQ_SIZE(b.resets, 0);
+    MOQ_TEST_CHECK_EQ_SIZE(r.c->recv_payload_bytes, 0);
+    MOQ_TEST_CHECK(established(&r));
+    moq_simpair_destroy(r.sp);
+    return failures;
+}
+
+/* How one subscription saw a stream end early. */
+typedef struct {
+    size_t objs, stops, resets, other;
+    uint64_t code;
+} end_t;
+
+/* Poll at most one event into the two subscriptions' records. */
+static bool poll_end(rig_t *r, const subrec_t *a, end_t *ea, end_t *eb)
+{
+    moq_event_t ev;
+    if (moq_session_poll_events(r->c, &ev, 1) == 0) return false;
+    if (ev.kind == MOQ_EVENT_OBJECT_RECEIVED) {
+        (moq_subscription_eq(ev.u.object_received.sub, a->csub) ? ea : eb)->objs++;
+    } else if (ev.kind == MOQ_EVENT_OBJECT_CHUNK) {
+        const moq_object_chunk_event_t *oc = &ev.u.object_chunk;
+        end_t *e = moq_subscription_eq(oc->sub, a->csub) ? ea : eb;
+        if (oc->end) {
+            if (oc->terminal == MOQ_OBJECT_TERMINAL_NORMAL) e->objs++;
+            else if (oc->terminal == MOQ_OBJECT_TERMINAL_STOP) e->stops++;
+            else e->resets++;
+            e->code = oc->error_code;
+        }
+    } else if (ev.kind == MOQ_EVENT_SUBGROUP_RESET) {
+        const moq_subgroup_reset_event_t *x = &ev.u.subgroup_reset;
+        end_t *e = moq_subscription_eq(x->sub, a->csub) ? ea : eb;
+        if (x->cause == MOQ_SUBGROUP_RESET_LOCAL_STOP) e->stops++;
+        else e->resets++;
+        e->code = x->error_code;
+    } else {
+        ea->other++;
+    }
+    moq_event_cleanup(&ev);
+    return true;
+}
+
+/* The bytes the publisher queued, appended to `buf`. */
+static size_t take_wire(rig_t *r, uint8_t *buf, size_t cap)
+{
+    size_t len = 0;
+    moq_action_t act;
+    while (moq_session_poll_actions(r->sv, &act, 1) > 0) {
+        if (act.kind == MOQ_ACTION_SEND_DATA) {
+            const moq_send_data_action_t *d = &act.u.send_data;
+            size_t pl = d->payload ? moq_rcbuf_len(d->payload) : 0;
+            if (len + d->header_len + pl <= cap) {
+                memcpy(buf + len, d->header, d->header_len);
+                len += d->header_len;
+                if (pl) memcpy(buf + len, moq_rcbuf_data(d->payload), pl);
+                len += pl;
+            }
+        }
+        moq_action_cleanup(&act);
+    }
+    return len;
+}
+
+/* Two subscriptions share a stream this side stops, and the event queue has
+ * room to tell one of them. With `reset`, the peer resets the stream before
+ * the other has heard: both still learn of one end each, the same one. With
+ * `leave` too, the one that has heard unsubscribes before the RESET is
+ * retried: the other still hears that same end, never a code of ours as the
+ * peer's. */
+static int test_local_stop_shared(bool streaming, bool reset, bool leave)
+{
+    int failures = 0;
+    rig_t r;
+    MOQ_TEST_CHECK(rig_open(&r, MOQ_VERSION_DRAFT_22, streaming, 1));
+    subrec_t a, b;
+    MOQ_TEST_CHECK(sub_accept(&r, &a, "t", START, 1, 0, false, 0, NULL));
+    MOQ_TEST_CHECK(sub_accept(&r, &b, "t", START, 1, 0, true, a.alias, NULL));
+    const moq_stream_ref_t ref = moq_stream_ref_from_u64(0x7100);
+    moq_subgroup_cfg_t sc; moq_subgroup_cfg_init(&sc);
+    sc.group_id = 1;
+    moq_subgroup_handle_t sg;
+    MOQ_TEST_CHECK(moq_session_open_subgroup(r.sv, a.ssub, &sc, ++r.now, &sg) == MOQ_OK);
+    uint8_t wire[2][128];
+    size_t len[2];
+    for (uint64_t i = 0; i < 2; i++) {
+        moq_rcbuf_t *pl = mk_payload(i ? "a payload cut short" : "whole");
+        MOQ_TEST_CHECK(moq_session_write_object(r.sv, sg, i, pl, ++r.now) == MOQ_OK);
+        moq_rcbuf_decref(pl);
+        len[i] = take_wire(&r, wire[i], sizeof(wire[i]));
+        MOQ_TEST_CHECK(len[i] > 10);
+    }
+
+    /* Object 0 reaches both. */
+    end_t ea = {0}, eb = {0};
+    (void)moq_session_on_data_bytes(r.c, ref, wire[0], len[0], false, ++r.now);
+    for (int i = 0; i < 16; i++) {
+        (void)poll_end(&r, &a, &ea, &eb);
+        (void)moq_session_on_data_bytes(r.c, ref, NULL, 0, false, ++r.now);
+    }
+    MOQ_TEST_CHECK(ea.objs == 1 && eb.objs == 1);
+
+    /* Object 1 runs into a receive limit: between Objects, or partway. */
+    if (streaming) {
+        MOQ_TEST_CHECK(moq_session_on_data_bytes(r.c, ref, wire[1], 10, false,
+                                                 ++r.now) == MOQ_ERR_WOULD_BLOCK);
+        r.c->max_recv_buf = 1;
+        MOQ_TEST_CHECK(moq_session_on_data_bytes(r.c, ref, wire[1] + 10,
+                                                 len[1] - 10, false, ++r.now) ==
+                       MOQ_ERR_WOULD_BLOCK);
+    } else {
+        r.c->max_obj_payload = 4;
+        MOQ_TEST_CHECK(moq_session_on_data_bytes(r.c, ref, wire[1], len[1], false,
+                                                 ++r.now) == MOQ_ERR_WOULD_BLOCK);
+    }
+    int slot = moq_index_find(r.c->idx_rx_by_ref, r.c->idx_rx_mask, ref._v);
+    MOQ_TEST_CHECK(slot >= 0);
+    if (slot < 0) { moq_simpair_destroy(r.sp); return failures; }
+    const moq_rx_stream_t *rx = &r.c->rx_streams[slot];
+    /* Until exactly one of them has been told. */
+    bool told = false;
+    for (int i = 0; i < 16 && !told; i++) {
+        size_t n = 0;
+        for (uint32_t k = 0; k < rx->fan_count; k++)
+            n += rx->fan[k].closed || rx->fan[k].closure;
+        told = n == 1;
+        if (told) break;
+        (void)poll_end(&r, &a, &ea, &eb);
+        (void)moq_session_on_data_bytes(r.c, ref, NULL, 0, false, ++r.now);
+    }
+    MOQ_TEST_CHECK(told);
+    if (reset)
+        MOQ_TEST_CHECK(moq_session_on_data_reset(r.c, ref, 0x5, ++r.now) ==
+                       MOQ_ERR_WOULD_BLOCK);
+    if (leave) {
+        bool a_told = false;
+        for (uint32_t k = 0; k < rx->fan_count; k++)
+            if (moq_subscription_eq(rx->fan[k].sub, a.csub))
+                a_told = rx->fan[k].closed || rx->fan[k].closure;
+        MOQ_TEST_CHECK(moq_session_unsubscribe(r.c, a_told ? a.csub : b.csub,
+                                               ++r.now) == MOQ_OK);
+        MOQ_TEST_CHECK(poll_end(&r, &a, &ea, &eb));
+        MOQ_TEST_CHECK(ea.stops + eb.stops == 1);
+        MOQ_TEST_CHECK(moq_session_on_data_reset(r.c, ref, 0x5, ++r.now) == MOQ_OK);
+    }
+    for (int i = 0; i < 16; i++) {
+        (void)poll_end(&r, &a, &ea, &eb);
+        (void)moq_session_on_data_bytes(r.c, ref, NULL, 0, false, ++r.now);
+    }
+    MOQ_TEST_CHECK_EQ_SIZE(ea.stops, 1);
+    MOQ_TEST_CHECK_EQ_SIZE(eb.stops, 1);
+    MOQ_TEST_CHECK_EQ_SIZE(ea.resets + eb.resets + ea.other, 0);
+    MOQ_TEST_CHECK(ea.code == eb.code);
+    MOQ_TEST_CHECK(ea.objs == 1 && eb.objs == 1);
+
+    /* The STOP goes out unless the peer had already ended the stream. */
+    size_t stops = 0;
+    moq_action_t act;
+    while (moq_session_poll_actions(r.c, &act, 1) > 0) {
+        stops += act.kind == MOQ_ACTION_STOP_DATA;
+        moq_action_cleanup(&act);
+    }
+    MOQ_TEST_CHECK_EQ_SIZE(stops, reset ? 0 : 1);
+    if (!reset)
+        MOQ_TEST_CHECK(moq_session_on_data_reset(r.c, ref, 0x5, ++r.now) == MOQ_OK);
+    MOQ_TEST_CHECK(moq_index_find(r.c->idx_rx_by_ref, r.c->idx_rx_mask, ref._v) < 0);
+    MOQ_TEST_CHECK(!poll_end(&r, &a, &ea, &eb));
     MOQ_TEST_CHECK_EQ_SIZE(r.c->recv_payload_bytes, 0);
     MOQ_TEST_CHECK(established(&r));
     moq_simpair_destroy(r.sp);
@@ -1461,6 +1661,105 @@ static int test_single_subscription_drafts(moq_version_t v)
     return failures;
 }
 
+typedef enum { END_UNSUBSCRIBE, END_PUBLICATION, END_EXPIRED } bind_end_t;
+
+/* A stream this side stopped waits for event room to say so, room comes, and
+ * its subscription or publication ends first. That end is all the application
+ * hears; the stream is still stopped. */
+static int test_local_stop_binding_ends(bind_end_t how, bool streaming)
+{
+    int failures = 0;
+    rig_t r;
+    MOQ_TEST_CHECK(rig_open(&r, MOQ_VERSION_DRAFT_22, streaming, 1));
+    subrec_t a;
+    moq_subgroup_cfg_t sc; moq_subgroup_cfg_init(&sc);
+    sc.group_id = 1;
+    moq_subgroup_handle_t sg;
+    if (how == END_PUBLICATION) {
+        MOQ_TEST_CHECK(publish_accept(&r, &a, "t", false, 0));
+        MOQ_TEST_CHECK(moq_session_open_pub_subgroup(r.sv, a.spub, &sc, ++r.now, &sg) == MOQ_OK);
+    } else {
+        MOQ_TEST_CHECK(sub_accept(&r, &a, "t", START, 1, 0, false, 0, NULL));
+        MOQ_TEST_CHECK(moq_session_open_subgroup(r.sv, a.ssub, &sc, ++r.now, &sg) == MOQ_OK);
+    }
+    /* A whole Object holds the one event slot; streaming, its second one is
+     * begun first and refused with a chunk parked. */
+    const moq_stream_ref_t ref = moq_stream_ref_from_u64(0x7200);
+    uint8_t wire[2][128];
+    size_t len[2];
+    for (uint64_t i = 0; i < 2; i++) {
+        moq_rcbuf_t *pl = mk_payload(i ? "a payload cut short" : "ok");
+        MOQ_TEST_CHECK(moq_session_write_object(r.sv, sg, i, pl, ++r.now) == MOQ_OK);
+        moq_rcbuf_decref(pl);
+        len[i] = take_wire(&r, wire[i], sizeof(wire[i]));
+        MOQ_TEST_CHECK(len[i] > 2);
+    }
+    (void)moq_session_on_data_bytes(r.c, ref, wire[0], len[0], false, ++r.now);
+    if (streaming) {
+        (void)moq_session_on_data_bytes(r.c, ref, wire[1], 10, false, ++r.now);
+        r.c->max_recv_buf = 1;
+        (void)moq_session_on_data_bytes(r.c, ref, wire[1] + 10, len[1] - 10,
+                                        false, ++r.now);
+    } else {
+        r.c->max_obj_payload = 4;
+        (void)moq_session_on_data_bytes(r.c, ref, wire[1], len[1], false, ++r.now);
+    }
+    int slot = moq_index_find(r.c->idx_rx_by_ref, r.c->idx_rx_mask, ref._v);
+    MOQ_TEST_CHECK(slot >= 0);
+    if (slot < 0) { moq_simpair_destroy(r.sp); return failures; }
+    MOQ_TEST_CHECK(r.c->rx_streams[slot].local_stop == MOQ_RX_LOCAL_STOP_OWED);
+    if (how == END_EXPIRED) {
+        /* PUBLISH_DONE counts a stream whose end never arrives here. */
+        MOQ_TEST_CHECK(moq_session_reset_subgroup(r.sv, sg, 0, ++r.now) == MOQ_OK);
+        (void)take_wire(&r, wire[0], sizeof(wire[0]));
+        MOQ_TEST_CHECK(done_sub(&r, &a, 1));
+        MOQ_TEST_CHECK(r.c->rx_streams[slot].local_stop == MOQ_RX_LOCAL_STOP_OWED);
+    }
+    moq_event_t ev;
+    MOQ_TEST_CHECK(moq_session_poll_events(r.c, &ev, 1) == 1);
+    moq_event_cleanup(&ev);
+
+    uint32_t want = 0;
+    if (how == END_UNSUBSCRIBE) {
+        MOQ_TEST_CHECK(moq_session_unsubscribe(r.c, a.csub, ++r.now) == MOQ_OK);
+    } else if (how == END_PUBLICATION) {
+        int ps = pub_resolve_handle(r.c, a.cpub);
+        MOQ_TEST_CHECK(ps >= 0);
+        if (ps >= 0)
+            MOQ_TEST_CHECK(moq_session_on_bidi_stream_reset(r.c,
+                r.c->publishes[ps].rs.ref, 0x1, ++r.now) == MOQ_OK);
+        want = MOQ_EVENT_PUBLISH_FINISHED;
+    } else {
+        int ss = sub_resolve_handle(r.c, a.csub);
+        MOQ_TEST_CHECK(ss >= 0);
+        if (ss >= 0) r.now = r.c->subs[ss].done_deadline_us + 1;
+        (void)moq_session_tick(r.c, r.now);
+        want = MOQ_EVENT_SUBSCRIBE_DONE;
+    }
+    size_t events = 0;
+    while (moq_session_poll_events(r.c, &ev, 1) > 0) {
+        events++;
+        MOQ_TEST_CHECK_EQ_INT((int)ev.kind, (int)want);
+        moq_event_cleanup(&ev);
+        (void)moq_session_tick(r.c, ++r.now);
+    }
+    MOQ_TEST_CHECK_EQ_SIZE(events, want ? 1 : 0);
+    size_t stops = 0;
+    moq_action_t act;
+    while (moq_session_poll_actions(r.c, &act, 1) > 0) {
+        if (act.kind == MOQ_ACTION_STOP_DATA) {
+            stops++;
+            MOQ_TEST_CHECK_EQ_U64(act.u.stop_data.error_code, MOQ_STREAM_ERROR_CANCELLED);
+        }
+        moq_action_cleanup(&act);
+    }
+    MOQ_TEST_CHECK_EQ_SIZE(stops, 1);
+    MOQ_TEST_CHECK_EQ_SIZE(r.c->recv_payload_bytes, 0);
+    MOQ_TEST_CHECK(moq_session_state(r.c) == MOQ_SESS_ESTABLISHED);
+    moq_simpair_destroy(r.sp);
+    return failures;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -1480,6 +1779,19 @@ int main(void)
     RUN(test_datagrams_shared());
     RUN(test_reset_shared(false));
     RUN(test_reset_shared(true));
+    RUN(test_reset_shared_waiting());
+    RUN(test_local_stop_shared(false, false, false));
+    RUN(test_local_stop_shared(false, true, false));
+    RUN(test_local_stop_shared(false, true, true));
+    RUN(test_local_stop_shared(true, false, false));
+    RUN(test_local_stop_shared(true, true, false));
+    RUN(test_local_stop_shared(true, true, true));
+    RUN(test_local_stop_binding_ends(END_UNSUBSCRIBE, false));
+    RUN(test_local_stop_binding_ends(END_UNSUBSCRIBE, true));
+    RUN(test_local_stop_binding_ends(END_PUBLICATION, false));
+    RUN(test_local_stop_binding_ends(END_PUBLICATION, true));
+    RUN(test_local_stop_binding_ends(END_EXPIRED, false));
+    RUN(test_local_stop_binding_ends(END_EXPIRED, true));
     RUN(test_unsubscribe_one(false));
     RUN(test_unsubscribe_one(true));
     RUN(test_stream_count(false));

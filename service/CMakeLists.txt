@@ -1782,6 +1782,18 @@ if(MOQ_BUILD_TESTS)
                 COMMAND test_media_sender_publish_paused)
         endif()
 
+        # publish_before_ok: media before the peer answers each PUBLISH.
+        if(TARGET moq::sim)
+            add_executable(test_media_sender_publish_before_ok
+                tests/test_media_sender_publish_before_ok.c)
+            target_link_libraries(test_media_sender_publish_before_ok PRIVATE
+                moq-service-sender-test-internals moq::sim)
+            target_include_directories(test_media_sender_publish_before_ok PRIVATE
+                ${PROJECT_SOURCE_DIR}/tests/unit)
+            add_test(NAME media_sender_publish_before_ok
+                COMMAND test_media_sender_publish_before_ok)
+        endif()
+
         # TRACK_STATUS, unserved requests, Track Properties and new-group
         # requests through the production sender hook.
         if(TARGET moq::sim)

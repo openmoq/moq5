@@ -2790,6 +2790,8 @@ pub struct Seen {
     pub payload: Vec<u8>,
     pub text: Vec<u8>,
     pub code: u64,
+    /// Who ended a subgroup early, for its reset.
+    pub reset_cause: Option<moq5_core::SubgroupResetCause>,
     pub count: u64,
     pub track_status: Option<moq5_core::TrackStatusRequest>,
     pub track_subscription: Option<moq5_core::TrackSubscription>,
@@ -2901,6 +2903,7 @@ impl From<&Event<'_>> for Seen {
                 seen.publication = e.publication;
                 seen.group = e.group_id;
                 seen.code = e.error_code.unwrap_or(0);
+                seen.reset_cause = e.cause;
             }
             Event::SubscribeDone(e) => {
                 seen.subscription = Some(e.handle);

@@ -57,6 +57,7 @@ mergeInto(LibraryManager.library, {
     // page stops reading (moq_wasm_wt_js_stop) nothing more is delivered: the
     // cancelled reader ends as if the peer had sent a FIN, but the peer sent
     // none.
+    var PIECE = 65536;
     async function readLoop(id, readable, kind) {
       var e = c.streams[id];
       var r = readable.getReader();
@@ -67,7 +68,11 @@ mergeInto(LibraryManager.library, {
           var res = await r.read();
           if (c.dead || e.stopped) return;
           if (res.done) { await deliver(id, kind, new Uint8Array(0), true); return; }
-          await deliver(id, kind, res.value, false);
+          // In pieces: libmoq may keep all of one, against its receive budget.
+          for (var at = 0; at < res.value.length; at += PIECE) {
+            await deliver(id, kind, res.value.subarray(at, at + PIECE), false);
+            if (c.dead || e.stopped) return;
+          }
         }
       } catch (err) {
         if (!c.dead) M._moq_wasm_wt_on_stream_reset(m, id, errCode(err));

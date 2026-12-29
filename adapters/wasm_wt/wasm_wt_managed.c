@@ -299,6 +299,7 @@ void moq_wasm_wt_managed_service(moq_wasm_wt_managed_t *m)
         if (m->bridge && !m->fatal && !m->closed) {
             if (moq_transport_bridge_service(m->bridge, now) < 0) wwm_note_terminal(m);
         }
+        uint64_t pre_token = m->bridge ? moq_transport_bridge_event_progress_token(m->bridge) : 0;
         if (m->on_pump && !m->pump_ended && m->on_pump(m, now, m->on_pump_ctx) != 0) {
             /* The application ended the pump: close the session, as stop does. */
             m->pump_ended = true;
@@ -309,6 +310,14 @@ void moq_wasm_wt_managed_service(moq_wasm_wt_managed_t *m)
             if (moq_transport_bridge_service(m->bridge, now) < 0) wwm_note_terminal(m);
         }
         wwm_note_terminal(m);
+        /* Events moved and some remain: the application is owed another pump.
+         * The peer may have nothing more to send, and then nothing else would
+         * bring one. An application that polls nothing moves no events, so
+         * this settles. */
+        if (m->on_pump && !m->pump_ended && m->bridge && !m->fatal && !m->closed &&
+            moq_transport_bridge_event_progress_token(m->bridge) != pre_token &&
+            moq_transport_bridge_has_events(m->bridge))
+            m->again = true;
     } while (m->again);
     m->in_service = false;
     wwm_arm_timer(m);

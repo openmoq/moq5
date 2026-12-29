@@ -571,6 +571,12 @@ static size_t collect(ph_pair_t *p, int side, recs_t *out)
                     sizeof(moq_request_terminal_cause_t))
                     x->cause = ev.u.publish_finished.cause;
                 break;
+            case MOQ_EVENT_SUBGROUP_RESET:
+                x->sub = ev.u.subgroup_reset.sub;
+                x->pub = ev.u.subgroup_reset.pub;
+                x->cause = ev.u.subgroup_reset.cause;
+                x->code = ev.u.subgroup_reset.error_code;
+                break;
             case MOQ_EVENT_FILL_CREATED:
                 x->fill = ev.u.fill_created.fill;
                 break;
@@ -881,8 +887,20 @@ static void done_waits_for_retired(moq_version_t version, bool publication,
     const char token = 0;
     size_t fin_count = c->rx_fin_count;
     REQUIRE(moq_session_register_transport_owner(c, &token) == MOQ_OK);
-    moq_result_t crc = moq_session_cancel_admitted_data(c, &token, data,
-                                                        c->profile->resource_limit_stream_error);
+    const uint64_t stop_code = c->profile->resource_limit_stream_error;
+    moq_result_t crc;
+    if (pressure) {
+        /* The stop owes the subgroup's end an event. With no room for it
+         * nothing is stopped; once the application polls, it is. */
+        crc = moq_session_cancel_admitted_data(c, &token, data, stop_code);
+        CHECK(crc == MOQ_ERR_WOULD_BLOCK);
+        CHECK(moq_session_has_transport_stream(c, data));
+        cl.n = 0;
+        collect(p, CLIENT, &cl);
+        CHECK(cl.n == 1 && kinds(&cl, MOQ_EVENT_SUBSCRIBE_OK) == 1);
+        if (cl.n == 1) CHECK(moq_subscription_eq(cl.e[0].sub, other));
+    }
+    crc = moq_session_cancel_admitted_data(c, &token, data, stop_code);
     moq_session_unregister_transport_owner(c, &token);
     REQUIRE(crc == MOQ_OK);
     (void)ph_run(p, 400);
@@ -892,13 +910,11 @@ static void done_waits_for_retired(moq_version_t version, bool publication,
 
     cl.n = 0;
     if (pressure) {
-        /* The release counted the stream; the event queue was full, so the
-         * done is still owed and nothing else was queued. */
+        /* The release counted the stream; the report of the stop fills the
+         * event queue, so the done is still owed. */
         collect(p, CLIENT, &cl);
-        CHECK(cl.n == 1 && kinds(&cl, MOQ_EVENT_SUBSCRIBE_OK) == 1);
-        if (cl.n == 1) CHECK(moq_subscription_eq(cl.e[0].sub, other));
+        CHECK(cl.n == 1 && kinds(&cl, MOQ_EVENT_SUBGROUP_RESET) == 1);
         CHECK(*done_pending && *processed == 2);
-        cl.n = 0;
         CHECK(moq_session_tick(c, ph_now(p)) == MOQ_OK);
     }
     collect(p, CLIENT, &cl);
@@ -907,8 +923,17 @@ static void done_waits_for_retired(moq_version_t version, bool publication,
     CHECK(kinds(&cl, done_kind) == 1);
     CHECK(kinds(&cl, MOQ_EVENT_SUBSCRIBE_DONE) + kinds(&cl, MOQ_EVENT_PUBLISH_FINISHED) == 1);
     CHECK(kinds(&cl, MOQ_EVENT_SUBGROUP_FINISHED) == 0);
-    CHECK(kinds(&cl, MOQ_EVENT_SUBGROUP_RESET) == 0);
+    /* The stop is reported once, ahead of the done. */
+    CHECK(kinds(&cl, MOQ_EVENT_SUBGROUP_RESET) == 1);
     int at = first_kind(&cl, done_kind);
+    int stop_at = first_kind(&cl, MOQ_EVENT_SUBGROUP_RESET);
+    if (stop_at >= 0) {
+        const rec_t *x = &cl.e[stop_at];
+        CHECK(stop_at < at);
+        CHECK(x->cause == MOQ_SUBGROUP_RESET_LOCAL_STOP && x->code == stop_code);
+        if (publication) CHECK(moq_publication_eq(x->pub, cpub));
+        else CHECK(moq_subscription_eq(x->sub, csub));
+    }
     if (at >= 0) {
         const rec_t *x = &cl.e[at];
         if (publication) {

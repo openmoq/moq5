@@ -94,6 +94,11 @@ int picoquic_get_remote_stop_error(picoquic_cnx_t *c, uint64_t sid, uint64_t *ou
 #endif
 uint64_t picoquic_get_quic_time(picoquic_quic_t *q) { (void)q; return g_time; }
 static int g_set_cb_n = 0;   /* callbacks installed (fn non-NULL) */
+void picoquic_set_app_wake_time(picoquic_cnx_t *cnx, uint64_t t)
+{
+    (void)cnx; (void)t;
+}
+
 void picoquic_set_callback(picoquic_cnx_t *c, picoquic_stream_data_cb_fn fn, void *ctx)
     { (void)c; (void)ctx; if (fn) g_set_cb_n++; }
 int picoquic_add_to_stream(picoquic_cnx_t *c, uint64_t sid, const uint8_t *d, size_t len, int fin)
@@ -613,6 +618,7 @@ static uint64_t capture_response(rig_t *r, moq_fetch_t sfh, bool end)
 
 typedef struct production_obs {
     int ok, goaway, objects[PRODUCTION_STREAMS][2], fins[PRODUCTION_STREAMS];
+    int stops[PRODUCTION_STREAMS];      /* groups reported as stopped here */
     uint64_t order[4 * PRODUCTION_STREAMS];
     size_t n;
 } production_obs_t;
@@ -668,6 +674,20 @@ static void production_drain(rig_t *r, moq_subscription_t sub,
                 CHECK(++o->fins[e->group_id] == 1);
             }
             identity = 4 * e->group_id + 2;
+        } else if (ev.kind == MOQ_EVENT_SUBGROUP_RESET) {
+            /* A pressure victim: this side stopped it, after its first
+             * object was delivered and before any FIN. */
+            const moq_subgroup_reset_event_t *e = &ev.u.subgroup_reset;
+            CHECK(e->sub._opaque == sub._opaque && !moq_publication_is_valid(e->pub));
+            CHECK(e->group_id < PRODUCTION_STREAMS && e->subgroup_id == 0);
+            CHECK(e->cause == MOQ_SUBGROUP_RESET_LOCAL_STOP);
+            CHECK(e->error_code == (r->version == MOQ_VERSION_DRAFT_16
+                                        ? MOQ_STREAM_ERROR_CANCELLED
+                                        : MOQ_STREAM_ERROR_EXCESSIVE_LOAD));
+            if (e->group_id < PRODUCTION_STREAMS) {
+                CHECK(o->objects[e->group_id][0] == 1 && o->fins[e->group_id] == 0);
+                CHECK(++o->stops[e->group_id] == 1);
+            }
         } else if (ev.kind == MOQ_EVENT_GOAWAY) {
             o->goaway++;
         } else {
@@ -807,6 +827,7 @@ static int row_production_bounded_admission(moq_version_t v)
     }
     production_drain(&r, client, &o);
     CHECK(o.n == 2 && o.order[0] == 0 && o.order[1] == 4);
+    CHECK(o.stops[0] == 1 && o.stops[1] == 1);
 
     const int rejected = PRODUCTION_STREAMS - 1;
     for (int n = 0; n < 3; n++) CHECK(moq_pq_service(r.ad, g_time) == 0);
@@ -900,6 +921,9 @@ static int row_production_bounded_admission(moq_version_t v)
     pump(&r, 3);
     production_drain(&r, client, &o);
     CHECK(o.ok == 1 && o.goaway == 1 && o.n == 5);
+    /* Each admitted victim is reported once, and no other stream is. */
+    for (int i = 0; i < PRODUCTION_STREAMS; i++)
+        CHECK(o.stops[i] == (i == 0 || i == 1 || i == 3));
     CHECK(moq_session_state(r.c) == MOQ_SESS_DRAINING && !moq_pq_conn_is_fatal(r.ad));
     CHECK(g_stop_n == 4 && g_reset_n == 0);
     check_stop(sid[0], code, 1, true);
@@ -1041,6 +1065,7 @@ static int row_deferred_admission(moq_version_t v, bool split, int stop_rc, bool
         if (moq_pq_conn_is_fatal(r.ad)) break;
         production_drain(&r, client, &o);
     }
+    CHECK(o.stops[0] == 1 && o.stops[1] == 1 && o.stops[last] == 0);
     /* Clearing control permits exactly two pressure STOPs. Acceptance does
      * not release either RX entry; the held input remains adapter-owned. */
     CHECK(g_stop_n == (refuse ? 3 : 2) && g_reset_n == 0);

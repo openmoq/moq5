@@ -2150,19 +2150,35 @@ int main(void)
         moq_session_accept_subscribe(sv, ssub, &acfg, 0);
         pump_actions_to_peer(sv, c, 0);
         moq_session_poll_events(c, &ev, 1);
+        uint64_t alias = ev.u.subscribe_ok.track_alias;
         moq_event_cleanup(&ev);
 
-        /* Feed 100 bytes on a new stream. Budget is 30 so it must be
-         * rejected with STOP_DATA, not allocated. */
+        /* Feed 100 bytes on a new stream: a subgroup header and most of a
+         * 128-byte object. Budget is 30 so it must be rejected with
+         * STOP_DATA, not allocated. */
         uint8_t big[100];
         memset(big, 'X', 100);
+        moq_d16_subgroup_header_t shdr;
+        memset(&shdr, 0, sizeof(shdr));
+        shdr.type = 0x14;
+        shdr.subgroup_id_mode = MOQ_SUBGROUP_ID_MODE_PRESENT;
+        shdr.track_alias = alias;
+        moq_buf_writer_t w;
+        moq_buf_writer_init(&w, big, sizeof(big));
+        moq_d16_encode_subgroup_header(&w, &shdr);
+        moq_buf_write_varint(&w, 0);     /* object_id delta */
+        moq_buf_write_varint(&w, 128);   /* payload length */
         moq_stream_ref_t rx_ref = moq_stream_ref_from_u64(700);
         moq_result_t rc = moq_session_on_data_bytes(c, rx_ref,
             big, 100, false, 0);
         MOQ_TEST_CHECK(rc == MOQ_OK || rc == MOQ_ERR_WOULD_BLOCK);
         MOQ_TEST_CHECK(moq_session_state(c) == MOQ_SESS_ESTABLISHED);
 
-        /* No OBJECT_RECEIVED should have been emitted. */
+        /* No OBJECT_RECEIVED should have been emitted: only the report that
+         * this side stopped the subgroup. */
+        MOQ_TEST_CHECK(moq_session_poll_events(c, &ev, 1) == 1);
+        MOQ_TEST_CHECK(ev.kind == MOQ_EVENT_SUBGROUP_RESET);
+        MOQ_TEST_CHECK(ev.u.subgroup_reset.cause == MOQ_SUBGROUP_RESET_LOCAL_STOP);
         MOQ_TEST_CHECK(moq_session_poll_events(c, &ev, 1) == 0);
 
         /* STOP_DATA should have been queued (or NEED_STOP pending). */

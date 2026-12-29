@@ -71,6 +71,11 @@ uint64_t picoquic_get_quic_time(picoquic_quic_t *q)
 picoquic_stream_data_cb_fn g_last_set_callback_fn = NULL;
 void *g_last_set_callback_ctx = (void *)(uintptr_t)1;
 
+void picoquic_set_app_wake_time(picoquic_cnx_t *cnx, uint64_t t)
+{
+    (void)cnx; (void)t;
+}
+
 void picoquic_set_callback(picoquic_cnx_t *cnx,
     picoquic_stream_data_cb_fn fn, void *ctx)
 {

@@ -3735,12 +3735,14 @@ static moq_result_t bridge_settle_local_retire(moq_transport_bridge_t *b,
             return rc == MOQ_SESSION_SUSPENDED ? rc : MOQ_OK;
         } else if (rc == MOQ_ERR_CLOSED) {
             return MOQ_OK;
-        } else if (rc == MOQ_ERR_WRONG_STATE && aborted_bidi) {
-            b->local_retire_due = true;   /* live owner or queued action */
-        } else if (rc != MOQ_ERR_WRONG_STATE) {
-            /* WRONG_STATE: a live owner the report must not release; it is
-             * left as it is. Anything else is an invariant break. */
-            bridge_set_fatal(b, 0x1);
+        } else if (rc == MOQ_ERR_WRONG_STATE) {
+            /* A request with a live owner or a queued action, or a data
+             * stream the session has not marked stopped yet: the report must
+             * not release it now. Both of the entry's triggers have fired,
+             * so only this pass can ask again. */
+            b->local_retire_due = true;
+        } else {
+            bridge_set_fatal(b, 0x1);     /* an invariant break */
             return rc;
         }
     }

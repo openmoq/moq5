@@ -726,6 +726,11 @@ fn a_peer_stop_on_a_data_stream_resets_it() {
             assert!(pair.run(PASSES));
             let c = pair.drain(CLIENT);
             assert_eq!(count(&c, EventKind::SubgroupReset), 1, "{what}");
+            assert_eq!(
+                first(&c, EventKind::SubgroupReset).and_then(|e| e.reset_cause),
+                Some(moq5_core::SubgroupResetCause::PeerReset),
+                "{what}"
+            );
             assert!(pair.hosts.iter().all(|h| h.fault().is_none()), "{what}");
             close(pair);
         }

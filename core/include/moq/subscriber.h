@@ -561,7 +561,8 @@ typedef struct moq_sub_stream_terminal {
     moq_sub_track_t               *track;
     uint64_t                       group_id;
     uint64_t                       subgroup_id;
-    /* RESET only: the peer's RESET_STREAM code. */
+    /* RESET only: the peer's RESET_STREAM code. With local_stop, the
+     * STOP_SENDING code this side sends, or 0 when has_cut_object. */
     uint64_t                       error_code;
     /* The last Object the stream carried (completely, for RESET); absent
      * when it carried none, or for a RESET that cut an Object short whose
@@ -570,7 +571,10 @@ typedef struct moq_sub_stream_terminal {
     /* RESET only: the reset cut this Object's payload short, so neither it
      * nor any later Object of the subgroup was delivered by the stream. */
     bool                           has_cut_object;
-    uint8_t                        _reserved[6];
+    /* RESET only: the peer reset nothing; this side stopped the stream for a
+     * receive limit (MOQ_SUBGROUP_RESET_LOCAL_STOP). */
+    bool                           local_stop;
+    uint8_t                        _reserved[5];
     uint64_t                       last_object_id;
     uint64_t                       cut_object_id;
 } moq_sub_stream_terminal_t;
