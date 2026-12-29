@@ -802,6 +802,24 @@ static void add_video_track(moq_media_sender_t *s, moq_media_track_t **out)
                           (int)MOQ_OK);
 }
 
+/* As add_video_track, with the framerate MSF-02 5.2.4.1 also requires. */
+static void add_video_track_msf02(moq_media_sender_t *s, moq_media_track_t **out)
+{
+    moq_media_track_cfg_t tc;
+    moq_media_track_cfg_init(&tc);
+    tc.name = MOQ_BYTES_LITERAL("v");
+    tc.media_type = MOQ_MEDIA_TYPE_VIDEO;
+    tc.packaging = MOQ_MEDIA_PACKAGING_RAW;
+    tc.codec = MOQ_BYTES_LITERAL("av01");
+    tc.bitrate = 1500000;
+    tc.width = 1280;
+    tc.height = 720;
+    tc.framerate_millis = 30000;
+    tc.timescale = 1000000;
+    MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_track(s, &tc, out),
+                          (int)MOQ_OK);
+}
+
 static void add_audio_track(moq_media_sender_t *s, moq_media_track_t **out)
 {
     moq_media_track_cfg_t tc;
@@ -6296,9 +6314,9 @@ int main(int argc, char **argv)
      * media track's open Group, and the payload is the app's bytes. */
     {
         static const char *recs[3] = {
-            "[{\"m\":1000,\"data\":{\"n\":1}}]",
-            "[{\"m\":2000,\"data\":{\"n\":2}}]",
-            "[{\"m\":3000,\"data\":{\"n\":3}}]",
+            "[{\"M\":1000,\"data\":{\"n\":1}}]",
+            "[{\"M\":2000,\"data\":{\"n\":2}}]",
+            "[{\"M\":3000,\"data\":{\"n\":3}}]",
         };
         int port = 0;
         memset(&g_srv, 0, sizeof(g_srv));
@@ -6312,10 +6330,11 @@ int main(int argc, char **argv)
         moq_media_sender_cfg_t cfg;
         fill_cfg(&cfg, parts);
         cfg.endpoint = &ec;
+        cfg.catalog_revision = MOQ_MSF_REVISION_02;
         moq_media_sender_t *s = NULL;
         MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_create(&cfg, &s), (int)MOQ_OK);
         moq_media_track_t *v = NULL, *ev = NULL;
-        add_video_track(s, &v);
+        add_video_track_msf02(s, &v);
         add_event_track(s, v, 0, &ev);
         MOQ_TEST_CHECK(wait_ready(s, 300));
 
@@ -6349,9 +6368,9 @@ int main(int argc, char **argv)
      * `history`, and go out when the track is subscribed. */
     {
         static const char *recs[3] = {
-            "[{\"m\":1000,\"data\":{\"n\":1}}]",
-            "[{\"m\":2000,\"data\":{\"n\":2}}]",
-            "[{\"m\":3000,\"data\":{\"n\":3}}]",
+            "[{\"M\":1000,\"data\":{\"n\":1}}]",
+            "[{\"M\":2000,\"data\":{\"n\":2}}]",
+            "[{\"M\":3000,\"data\":{\"n\":3}}]",
         };
         int port = 0;
         memset(&g_srv, 0, sizeof(g_srv));
@@ -6366,10 +6385,11 @@ int main(int argc, char **argv)
         moq_media_sender_cfg_t cfg;
         fill_cfg(&cfg, parts);
         cfg.endpoint = &ec;
+        cfg.catalog_revision = MOQ_MSF_REVISION_02;
         moq_media_sender_t *s = NULL;
         MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_create(&cfg, &s), (int)MOQ_OK);
         moq_media_track_t *v = NULL, *ev = NULL;
-        add_video_track(s, &v);
+        add_video_track_msf02(s, &v);
         add_event_track(s, v, 2, &ev);   /* keep two */
         MOQ_TEST_CHECK(wait_ready(s, 300));
 

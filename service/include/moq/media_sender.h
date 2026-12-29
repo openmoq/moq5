@@ -1031,8 +1031,11 @@ typedef struct moq_media_event_track_cfg {
 /* Add an event timeline for `media`, a track of this sender. The handle is
  * valid until the sender is destroyed; it is removed with its media track and
  * cannot be removed or written with moq_media_sender_write() on its own.
- * MOQ_ERR_INVAL for a bad cfg, an unknown/generated media track, or a taken
- * name; MOQ_ERR_WOULD_BLOCK while a removed same-name track tears down. */
+ * Requires catalog_revision REVISION_02: MSF-01 8.3 does not allow a Group
+ * with only the new record.
+ * MOQ_ERR_INVAL for an MSF-01 sender, a bad cfg, an unknown/generated media
+ * track, or a taken name; MOQ_ERR_WOULD_BLOCK while a removed same-name track
+ * tears down. */
 MOQ_API moq_result_t moq_media_sender_add_event_track(
     moq_media_sender_t *s, moq_media_track_t *media,
     const moq_media_event_track_cfg_t *cfg, moq_media_track_t **out);

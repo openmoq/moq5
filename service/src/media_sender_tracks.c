@@ -1194,6 +1194,9 @@ moq_result_t moq_media_sender_add_event_track(
         return MOQ_ERR_INVAL;
     if (cfg.name.len > SIZE_MAX / 2 || cfg.event_type.len > SIZE_MAX / 2)
         return MOQ_ERR_INVAL;
+    /* MSF-01 8.3: each Group MUST start with all the records so far. The
+     * revision is fixed at creation: read without the lock. */
+    if (s->catalog_revision != MOQ_MSF_REVISION_02) return MOQ_ERR_INVAL;
     if (s->ep && moq_endpoint_interrupted_internal(s->ep))
         return MOQ_ERR_INTERRUPTED;
     if (sender_terminal(s)) return MOQ_ERR_CLOSED;
@@ -1245,7 +1248,7 @@ moq_result_t moq_media_sender_add_event_track(
         deps[0] = media->name;   /* stable for the sender's life */
         tl->is_live = media->is_live;
         tl->ev_media = media;
-        if (s->catalog_revision == MOQ_MSF_REVISION_02) tl->catalog_needs = media;
+        tl->catalog_needs = media;
         if (!sender_tracks_push(s, tl)) rc = MOQ_ERR_NOMEM;
     }
     if (rc != MOQ_OK) {
