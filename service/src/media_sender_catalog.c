@@ -59,6 +59,20 @@ void track_fill_msf(const moq_media_track_t *t, moq_msf_track_t *m)
     /* Generated CMSF SAP timeline track (CMSF §3.6.1, MSF §8.2): a fixed
      * eventtimeline shape carrying eventType, the application/json mimeType and
      * the 'depends' list (the single media track it applies to). */
+    /* App event timeline (add_event_track): eventtimeline with the app's
+     * eventType, depending on its media track. */
+    if (t->is_app_timeline) {
+        m->packaging = (moq_bytes_t){ (const uint8_t *)"eventtimeline", 13 };
+        m->is_live = t->is_live;
+        m->has_event_type = true;
+        m->event_type = t->app_event_type;
+        m->has_mime_type = true;
+        m->mime_type = (moq_bytes_t){ (const uint8_t *)"application/json", 16 };
+        m->depends = t->depends;
+        m->depends_count = t->depends_count;
+        return;
+    }
+
     if (t->is_event_timeline) {
         m->packaging = (moq_bytes_t){ (const uint8_t *)"eventtimeline", 13 };
         m->is_live = t->is_live;

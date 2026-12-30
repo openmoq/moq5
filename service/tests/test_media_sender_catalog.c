@@ -40,6 +40,8 @@ static int failures = 0;
 
 /* Test seam (media_sender.c, MOQ_MEDIA_SENDER_TESTING). */
 moq_media_sender_t *moq_media_sender_test_new(void);
+moq_media_sender_t *moq_media_sender_test_new_cfg(
+    const moq_media_sender_cfg_t *cfg);
 void moq_media_sender_test_free(moq_media_sender_t *s);
 void moq_media_sender_test_set_ready(moq_media_sender_t *s);
 void moq_media_sender_test_complete(moq_media_sender_t *s);
@@ -434,6 +436,84 @@ static void check_mt_catalog(moq_media_sender_t *s, const char *name,
     }
     moq_msf_catalog_cleanup(al, &c);
     moq_rcbuf_decref(j);
+}
+
+/* The catalog entry of an app event timeline (add_event_track): MSF
+ * eventtimeline with the app's eventType, the application/json mimeType and
+ * 'depends' = its media track. */
+static void check_ev_catalog(moq_media_sender_t *s, const char *name,
+                             const char *event_type, const char *dep)
+{
+    moq_rcbuf_t *j = NULL;
+    MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_test_build_catalog(s, &j),
+                          (int)MOQ_OK);
+    if (!j) return;
+    const moq_alloc_t *al = moq_alloc_default();
+    moq_msf_catalog_t c;
+    MOQ_TEST_CHECK_EQ_INT((int)moq_msf_catalog_parse(al,
+        (moq_bytes_t){ moq_rcbuf_data(j), moq_rcbuf_len(j) }, &c), (int)MOQ_OK);
+    size_t nl = strlen(name);
+    const moq_msf_track_t *tr = NULL;
+    for (size_t i = 0; i < c.track_count; i++)
+        if (c.tracks[i].name.len == nl &&
+            memcmp(c.tracks[i].name.data, name, nl) == 0) { tr = &c.tracks[i]; break; }
+    MOQ_TEST_CHECK(tr != NULL);
+    if (tr) {
+        size_t el = strlen(event_type), dl = strlen(dep);
+        MOQ_TEST_CHECK(tr->packaging.len == 13 &&
+            memcmp(tr->packaging.data, "eventtimeline", 13) == 0);
+        MOQ_TEST_CHECK(tr->has_event_type && tr->event_type.len == el &&
+            memcmp(tr->event_type.data, event_type, el) == 0);
+        MOQ_TEST_CHECK(tr->has_mime_type && tr->mime_type.len == 16 &&
+            memcmp(tr->mime_type.data, "application/json", 16) == 0);
+        MOQ_TEST_CHECK(tr->depends_count == 1 && tr->depends[0].len == dl &&
+            memcmp(tr->depends[0].data, dep, dl) == 0);
+    }
+    moq_msf_catalog_cleanup(al, &c);
+    moq_rcbuf_decref(j);
+}
+
+/* Event tracks need an MSF-02 sender, whose video tracks must also carry
+ * width, height and framerate (MSF-02 5.2.4.1). */
+static moq_media_sender_t *new_msf02_sender(void)
+{
+    moq_bytes_t ns = MOQ_BYTES_LITERAL("svc");
+    moq_media_sender_cfg_t cfg;
+    moq_media_sender_cfg_init_live_sized(&cfg, sizeof(cfg));
+    cfg.namespace_ = (moq_namespace_t){ &ns, 1 };
+    cfg.catalog_revision = MOQ_MSF_REVISION_02;
+    return moq_media_sender_test_new_cfg(&cfg);
+}
+
+static moq_media_track_t *add_trk_msf02(moq_media_sender_t *s,
+                                        const char *name, bool sap)
+{
+    moq_media_track_cfg_t tc;
+    moq_media_track_cfg_init(&tc);
+    tc.name = (moq_bytes_t){ (const uint8_t *)name, strlen(name) };
+    tc.media_type = MOQ_MEDIA_TYPE_VIDEO;
+    tc.packaging = MOQ_MEDIA_PACKAGING_RAW;
+    tc.codec = MOQ_BYTES_LITERAL("av01");
+    tc.bitrate = 1500000;
+    tc.width = 1280;
+    tc.height = 720;
+    tc.framerate_millis = 30000;
+    tc.is_live = true;
+    tc.emit_sap_timeline = sap;
+    moq_media_track_t *t = NULL;
+    MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_track(s, &tc, &t),
+                          (int)MOQ_OK);
+    return t;
+}
+
+static moq_media_event_track_cfg_t ev_cfg(const char *name, const char *type)
+{
+    moq_media_event_track_cfg_t ec;
+    memset(&ec, 0, sizeof(ec));
+    ec.struct_size = sizeof(ec);
+    ec.name = (moq_bytes_t){ (const uint8_t *)name, strlen(name) };
+    ec.event_type = (moq_bytes_t){ (const uint8_t *)type, strlen(type) };
+    return ec;
 }
 
 /* -- Canonical service catalog (MSF-01) ------------------------------- */
@@ -855,6 +935,123 @@ int main(void)
         MOQ_TEST_CHECK_EQ_U64(built_track_count(s), 0);
         moq_media_sender_test_free(s);
         MOQ_TEST_PASS("sender_catalog.media_timeline_pair");
+    }
+
+    /* -- add_event_track: an app event timeline next to its media track -- */
+    {
+        static const char type[] = "urn:example:events";
+        static const char rec[] = "[{\"M\":1000,\"data\":{\"x\":1}}]";
+        moq_media_sender_t *s = new_msf02_sender();
+        moq_media_sender_test_set_ready(s);
+        moq_media_track_t *v = add_trk_msf02(s, "v", false);
+        moq_media_event_track_cfg_t ec = ev_cfg("v.events", type);
+        moq_media_track_t *ev = NULL;
+        MOQ_TEST_CHECK_EQ_INT(
+            (int)moq_media_sender_add_event_track(s, v, &ec, &ev), (int)MOQ_OK);
+        MOQ_TEST_CHECK(ev != NULL);
+        MOQ_TEST_CHECK(built_has(s, "v"));
+        MOQ_TEST_CHECK(built_has(s, "v.events"));
+        MOQ_TEST_CHECK_EQ_U64(built_track_count(s), 2);
+        check_ev_catalog(s, "v.events", type, "v");
+
+        /* A record queues on the event track only. */
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_write_event(
+            s, ev, (const uint8_t *)rec, strlen(rec)), (int)MOQ_OK);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_write_event(
+            s, v, (const uint8_t *)rec, strlen(rec)), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_write_event(
+            s, ev, (const uint8_t *)rec, 0), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_write_event(
+            s, ev, NULL, 4), (int)MOQ_ERR_INVAL);
+
+        /* Removing the media track removes its event timeline too, and the
+         * event handle then refuses records. */
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_remove_track(s, v),
+                              (int)MOQ_OK);
+        MOQ_TEST_CHECK(!built_has(s, "v"));
+        MOQ_TEST_CHECK(!built_has(s, "v.events"));
+        MOQ_TEST_CHECK_EQ_U64(built_track_count(s), 0);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_write_event(
+            s, ev, (const uint8_t *)rec, strlen(rec)), (int)MOQ_ERR_WRONG_STATE);
+        moq_media_sender_test_free(s);
+        MOQ_TEST_PASS("sender_catalog.event_track_pair");
+    }
+
+    /* -- add_event_track refuses what it cannot advertise ---------------- */
+    {
+        moq_media_sender_t *s = new_msf02_sender();
+        moq_media_sender_test_set_ready(s);
+        moq_media_track_t *v = add_trk_msf02(s, "v", true);   /* with v.sap */
+        moq_media_track_t *ev = NULL;
+        moq_media_event_track_cfg_t ec = ev_cfg("v.events", "urn:example:events");
+
+        /* Missing or short arguments. */
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, NULL, &ec, &ev), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, NULL, &ev), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &ec, NULL), (int)MOQ_ERR_INVAL);
+        moq_media_event_track_cfg_t bad = ec;
+        bad.struct_size = 0;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &bad, &ev), (int)MOQ_ERR_INVAL);
+        bad = ev_cfg("", "urn:example:events");
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &bad, &ev), (int)MOQ_ERR_INVAL);
+        bad = ev_cfg("v.events", "");
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &bad, &ev), (int)MOQ_ERR_INVAL);
+
+        /* A name already taken: the media track, its generated SAP sibling. */
+        bad = ev_cfg("v", "urn:example:events");
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &bad, &ev), (int)MOQ_ERR_INVAL);
+        bad = ev_cfg("v.sap", "urn:example:events");
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &bad, &ev), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(ev == NULL);
+
+        /* One event timeline per media track, and none on an event track. */
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &ec, &ev), (int)MOQ_OK);
+        moq_media_track_t *ev2 = NULL;
+        moq_media_event_track_cfg_t ec2 = ev_cfg("v.more", "urn:example:events");
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &ec2, &ev2), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, ev, &ec2, &ev2), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(ev2 == NULL);
+        /* An event track is not a media track: write() refuses it. */
+        {
+            moq_rcbuf_t *pl = NULL;
+            MOQ_TEST_CHECK_EQ_INT(
+                (int)moq_rcbuf_create(moq_alloc_default(),
+                    (const uint8_t *)"x", 1, &pl), (int)MOQ_OK);
+            moq_media_send_object_t o;
+            memset(&o, 0, sizeof(o));
+            o.struct_size = sizeof(o);
+            o.payload = pl; o.is_sync = true; o.starts_group = true;
+            MOQ_TEST_CHECK((int)moq_media_sender_write(s, ev, &o) != (int)MOQ_OK);
+            moq_rcbuf_decref(pl);
+        }
+        MOQ_TEST_CHECK_EQ_U64(built_track_count(s), 3);   /* v, v.sap, v.events */
+        moq_media_sender_test_free(s);
+        MOQ_TEST_PASS("sender_catalog.event_track_refusals");
+    }
+
+    /* -- add_event_track needs an MSF-02 catalog (MSF-01 8.3) ------------ */
+    {
+        moq_media_sender_t *s = moq_media_sender_test_new();   /* MSF-01 */
+        moq_media_track_t *v = add_trk(s, "v", false);
+        moq_media_event_track_cfg_t ec = ev_cfg("v.events", "urn:example:events");
+        moq_media_track_t *ev = NULL;
+        MOQ_TEST_CHECK_EQ_INT((int)moq_media_sender_add_event_track(
+            s, v, &ec, &ev), (int)MOQ_ERR_INVAL);
+        MOQ_TEST_CHECK(ev == NULL);
+        MOQ_TEST_CHECK_EQ_U64(built_track_count(s), 1);
+        moq_media_sender_test_free(s);
+        MOQ_TEST_PASS("sender_catalog.event_track_msf01_refused");
     }
 
     /* -- both timelines on one track: ".sap" AND ".timeline" siblings -- */

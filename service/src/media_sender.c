@@ -52,7 +52,8 @@ void sender_set_fatal_locked(moq_media_sender_t *s, uint64_t code)
  * or either generated timeline. */
 bool track_is_app_media(const moq_media_track_t *t)
 {
-    return !t->is_catalog && !t->is_event_timeline && !t->is_media_timeline;
+    return !t->is_catalog && !t->is_event_timeline && !t->is_media_timeline &&
+           !t->is_app_timeline;
 }
 
 

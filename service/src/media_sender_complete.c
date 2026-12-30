@@ -23,7 +23,7 @@ void sender_note_completion_failure(moq_media_sender_t *s, moq_result_t rc)
  * media timeline): the app never writes to or removes it directly. */
 bool track_is_generated_timeline(const moq_media_track_t *t)
 {
-    return t->is_event_timeline || t->is_media_timeline;
+    return t->is_event_timeline || t->is_media_timeline || t->is_app_timeline;
 }
 
 
@@ -47,6 +47,7 @@ bool sender_terminal_admitted(const moq_media_sender_t *s,
 bool sender_timeline_caught_up(const moq_media_track_t *tl)
 {
     if (tl->tl_pend) return false;
+    if (tl->is_app_timeline) return tl->ev_count == 0 && !tl->ev_end_pending;
     return tl->is_event_timeline
                ? tl->sap_lead == tl->sap_base_seq + tl->sap_rec_count
                : tl->mt_lead == tl->mt_base_seq + tl->mt_rec_count;
@@ -60,7 +61,8 @@ bool sender_timeline_media_ended(const moq_media_sender_t *s,
 {
     for (size_t i = 0; i < s->track_count; i++) {
         const moq_media_track_t *t = s->tracks[i];
-        if (t->sap_timeline != tl && t->media_timeline != tl) continue;
+        if (t->sap_timeline != tl && t->media_timeline != tl &&
+            t->app_timeline != tl) continue;
         if (t->removed || t->auth_failed) return true;
         return !t->complete_end_owed &&
                !(t->end_requested && !t->end_sent);

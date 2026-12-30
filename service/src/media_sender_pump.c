@@ -115,6 +115,7 @@ static void sender_auth_fail(moq_media_sender_t *s, moq_media_track_t *t,
     t->auth_failed = true;
     if (t->sap_timeline) t->sap_timeline->removed = true;
     if (t->media_timeline) t->media_timeline->removed = true;
+    if (t->app_timeline) t->app_timeline->removed = true;
     if (t->is_catalog) sender_set_fatal_locked(s, MOQ_MEDIA_SENDER_FATAL_SETUP_FAILED);
     uint32_t wr = s->preq_head;
     for (uint32_t rd = s->preq_head; rd != s->preq_tail; ++rd) {

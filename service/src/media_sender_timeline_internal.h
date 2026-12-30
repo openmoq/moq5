@@ -24,6 +24,9 @@ void mt_history_append(moq_media_sender_t *s, moq_media_track_t *tl,
 
 void sender_emit_mt_for(moq_media_sender_t *s, moq_media_track_t *tl,
                         uint64_t now_us);
+
+void sender_emit_ev_for(moq_media_sender_t *s, moq_media_track_t *tl,
+                        uint64_t now_us);
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC visibility pop
 #endif
