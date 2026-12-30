@@ -288,7 +288,10 @@ static bool g_app_on;
 static int on_pump(moq_wasm_wt_managed_t *m, uint64_t now_us, void *ctx)
 {
     (void)ctx;
-    g_pumps++;
+    if (++g_pumps > 100000) {
+        fprintf(stderr, "FAIL: the pump does not settle\n");
+        exit(1);
+    }
     if (g_app_on && moq_wasm_wt_managed_session(m)) app_pump(moq_wasm_wt_managed_session(m), now_us);
     return g_pump_rc;
 }
@@ -660,6 +663,8 @@ typedef struct app {
     bool                  subscribe, unsubscribe;
     moq_subscription_t    sub;             /* the page's own subscription */
     int                   subscribe_ok, objects;
+    bool                  close;           /* close the session on the next pump */
+    int                   closed;          /* SESSION_CLOSED events seen */
     int                   failed_calls;
 } app_t;
 
@@ -684,6 +689,8 @@ static void app_pump(moq_session_t *s, uint64_t now)
             g_app.subscribe_ok++;
         } else if (ev.kind == MOQ_EVENT_OBJECT_RECEIVED) {
             g_app.objects++;
+        } else if (ev.kind == MOQ_EVENT_SESSION_CLOSED) {
+            g_app.closed++;
         }
         moq_event_cleanup(&ev);
     }
@@ -706,6 +713,10 @@ static void app_pump(moq_session_t *s, uint64_t now)
     if (g_app.unsubscribe) {
         g_app.unsubscribe = false;
         if (moq_session_unsubscribe(s, g_app.sub, now) != MOQ_OK) g_app.failed_calls++;
+    }
+    if (g_app.close) {
+        g_app.close = false;
+        if (moq_session_close(s, 0, NULL, now) != MOQ_OK) g_app.failed_calls++;
     }
 }
 
@@ -1124,6 +1135,43 @@ static void test_local_stop_terminal(void)
     if (failures != f0) fprintf(stderr, "  (local stop)\n");
 }
 
+/* A session that ends after the application's pump of a cycle still gets one
+ * more: its last event would otherwise never be read, for nothing else brings
+ * a pump once the session is over. Pumping then stops. */
+static void test_end_is_pumped(void)
+{
+    int f0 = failures;
+    moq_wasm_wt_managed_t *m = pair_start("moqt-18", MOQ_VERSION_DRAFT_18);
+    if (pair_ok()) {
+        g_app.close = true;
+        moq_wasm_wt_managed_service(m);
+        MOQ_TEST_CHECK(moq_wasm_wt_managed_is_closed(m));
+        MOQ_TEST_CHECK_EQ_INT(g_app.closed, 1);
+        MOQ_TEST_CHECK_EQ_INT(count(EV_CLOSE), 1);
+    }
+    pair_end(m);
+    m = pair_start("moqt-18", MOQ_VERSION_DRAFT_18);
+    if (pair_ok()) {
+        moq_wasm_wt_on_closed(m, 0, 1);
+        MOQ_TEST_CHECK_EQ_INT(g_app.closed, 1);
+    }
+    pair_end(m);
+    /* An application that reads nothing leaves the event queued, and is not
+     * pumped for ever because of it. */
+    m = pair_start("moqt-18", MOQ_VERSION_DRAFT_18);
+    if (pair_ok()) {
+        g_app_on = false;
+        int pumps = g_pumps;
+        moq_wasm_wt_on_closed(m, 0, 1);
+        moq_wasm_wt_managed_service(m);
+        MOQ_TEST_CHECK(moq_transport_bridge_has_events(moq_wasm_wt_test_bridge(m)));
+        MOQ_TEST_CHECK(g_pumps > pumps && g_pumps <= pumps + 4);
+        MOQ_TEST_CHECK_EQ_INT(g_app.closed, 0);
+    }
+    pair_end(m);
+    if (failures != f0) fprintf(stderr, "  (end is pumped)\n");
+}
+
 /* -- Configuration size ------------------------------------------------ */
 
 /* A caller object shorter than the first release's layout is refused, and
@@ -1212,6 +1260,7 @@ int main(void)
     test_full_write_kept();
     test_gone_write_not_taken();
     test_local_stop_terminal();
+    test_end_is_pumped();
     test_cfg_size();
     test_close_code_unsigned();
     MOQ_TEST_PASS("wasm_wt_facade");

@@ -312,9 +312,10 @@ void moq_wasm_wt_managed_service(moq_wasm_wt_managed_t *m)
         wwm_note_terminal(m);
         /* Events moved and some remain: the application is owed another pump.
          * The peer may have nothing more to send, and then nothing else would
-         * bring one. An application that polls nothing moves no events, so
-         * this settles. */
-        if (m->on_pump && !m->pump_ended && m->bridge && !m->fatal && !m->closed &&
+         * bring one, least of all when the session just ended: its last events
+         * are among them. An application that polls nothing moves no events,
+         * so this settles. */
+        if (m->on_pump && !m->pump_ended && m->bridge &&
             moq_transport_bridge_event_progress_token(m->bridge) != pre_token &&
             moq_transport_bridge_has_events(m->bridge))
             m->again = true;
