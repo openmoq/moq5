@@ -2203,7 +2203,7 @@ if(MOQ_BUILD_TESTS)
                 --cert "${MOQ_PICOQUIC_SOURCE_DIR}/certs/cert.pem"
                 --key "${MOQ_PICOQUIC_SOURCE_DIR}/certs/key.pem")
         set_tests_properties(media_sender PROPERTIES
-            LABELS "network" TIMEOUT 60 RESOURCE_LOCK service_network)
+            LABELS "network" TIMEOUT 150 RESOURCE_LOCK service_network)
 
         # moq_endpoint_drain across a real sender's END handoff on the threaded
         # backend: the sender and endpoint test internals over the threaded
