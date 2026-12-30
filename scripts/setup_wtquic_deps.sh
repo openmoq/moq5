@@ -105,7 +105,7 @@ WTQUIC_REPO="${WTQUIC_REPO:-https://github.com/rwl4/wtquic.git}"
 # wtq_session_abort_observability), which the adapter requires.
 # And wtq_serve_config_t.accept_without_offer, with which the MsQuic managed
 # server serves a client that sends no WT-Available-Protocols offer.
-WTQUIC_REF="${WTQUIC_REF:-73405d61261160110111c0eedcc09f383afa4f7d}"
+WTQUIC_REF="${WTQUIC_REF:-a494f68bfa5cae34ad763d6ccb629706d5782861}"
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)

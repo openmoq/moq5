@@ -97,7 +97,7 @@ on one lane (`listener.lanes` above 1 is refused: several picoquic contexts on
 one port are routed by address, not connection ID); `listener.picoquic` sets
 its congestion controller and socket buffer size.
 
-The WTQuic recipe pins `73405d61261160110111c0eedcc09f383afa4f7d`, which includes
+The WTQuic recipe pins `a494f68bfa5cae34ad763d6ccb629706d5782861`, which includes
 typed callback registration, the accounted receive/bounded stream admission
 APIs, independent stream budgets, and the reliable local-flush and
 send-commitment APIs. It applies no
@@ -154,7 +154,15 @@ if the second listener cannot start, the first is torn down and the relay
 reports no readiness.
 
 The WebTransport profile is a transport dialect, not a MoQ version: the MoQ
-draft is still chosen by the ordered subprotocol list.
+draft is still chosen by the ordered subprotocol list. **Browsers need
+`d02_rfc9297_compat`**, with an Origin policy: Chrome 159 and Firefox 160 open a
+session with it and with neither of the others, the default `current` included.
+
+```json
+"webtransport": { "profile": "d02_rfc9297_compat",
+                  "origin_policy": "allowlist",
+                  "allowed_origins": ["https://player.example"] }
+```
 
 Builds without wtquic keep working unchanged and reject a `webtransport`
 config with a clear message.
