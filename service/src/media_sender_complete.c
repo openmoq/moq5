@@ -288,7 +288,8 @@ static bool unpublish_timeline_media_done(const moq_media_sender_t *s,
 {
     for (size_t i = 0; i < s->track_count; i++) {
         const moq_media_track_t *t = s->tracks[i];
-        if (t->sap_timeline != tl && t->media_timeline != tl) continue;
+        if (t->sap_timeline != tl && t->media_timeline != tl &&
+            t->app_timeline != tl) continue;
         return t->removed || t->auth_failed || !t->unpublish_owed;
     }
     return true;

@@ -1029,39 +1029,60 @@ MOQ_API moq_result_t moq_media_sender_write(
 /* An app-fed event timeline track: a generated sibling of one media track,
  * advertised in the catalog with packaging "eventtimeline", the given
  * eventType, mimeType "application/json" and 'depends' = [media track]. The
- * app supplies each record (a JSON object, such as an MSF-02 8.2 record with
- * an "M", "L" or "T" index and "data") through moq_media_sender_write_event().
- * Each record goes out as an independent record (MSF-02 8.4): one Object 0 in
- * a Group of its own, at consecutive Group IDs that start at the media track's
- * open Group when the first record goes out.
- * Records written with no demand on the track are kept, up to `history`
+ * app supplies the payload of each Object, the JSON array of records its
+ * eventType defines (MSF-02 8.2: records with an "M", "L" or "T" index and
+ * "data"), through moq_media_sender_write_event(); the library sends the bytes
+ * as they are. Each payload goes out as Object 0 of a Group of its own
+ * (MSF-02 8.4), at consecutive Group IDs that start, when the first one goes
+ * out, at the media track's open Group, or at the sender's first Group ID
+ * (initial_group_id) when none is open.
+ * Payloads written with no demand on the track are kept, up to `history`
  * (oldest dropped first), for a later subscriber. A sized input. */
 typedef struct moq_media_event_track_cfg {
     uint32_t    struct_size;
     moq_bytes_t name;        /* REQUIRED, unique track name; copied */
     moq_bytes_t event_type;  /* REQUIRED catalog eventType; copied */
-    uint32_t    history;     /* records kept without demand; 0 = 16 */
+    uint32_t    history;     /* payloads held for sending; 0 = 16 */
 } moq_media_event_track_cfg_t;
 
+#define MOQ_MEDIA_EVENT_TRACK_CFG_V0_SIZE \
+    (offsetof(moq_media_event_track_cfg_t, history) + sizeof(uint32_t))
+
+/* Zero/stamp min(cfg_size, sizeof(*cfg)); NULL or a size too small for the
+ * leading struct_size causes no write. name and event_type are still to be
+ * set. */
+MOQ_API void moq_media_event_track_cfg_init_sized(
+    moq_media_event_track_cfg_t *cfg, size_t cfg_size);
+#define moq_media_event_track_cfg_init(cfg) \
+    moq_media_event_track_cfg_init_sized((cfg), sizeof(*(cfg)))
+
 /* Add an event timeline for `media`, a track of this sender. The handle is
- * valid until the sender is destroyed; it is removed with its media track and
- * cannot be removed or written with moq_media_sender_write() on its own.
+ * valid until the sender is destroyed; it ends and is removed with its media
+ * track, and cannot be ended, removed or written with moq_media_sender_write()
+ * on its own. A media track has at most one.
  * Requires catalog_revision REVISION_02: MSF-01 8.3 does not allow a Group
  * with only the new record.
- * MOQ_ERR_INVAL for an MSF-01 sender, a bad cfg, an unknown/generated media
- * track, or a taken name; MOQ_ERR_WOULD_BLOCK while a removed same-name track
- * tears down. */
+ * MOQ_ERR_INVAL for an MSF-01 sender, a bad cfg (a struct_size below
+ * MOQ_MEDIA_EVENT_TRACK_CFG_V0_SIZE, an empty name or event_type, or one the
+ * catalog cannot carry), an unknown, generated, removed or failed media track,
+ * one that already has an event timeline, or a taken name;
+ * MOQ_ERR_WOULD_BLOCK while a removed same-name track tears down;
+ * MOQ_ERR_WRONG_STATE once the sender completes or unpublishes. */
 MOQ_API moq_result_t moq_media_sender_add_event_track(
     moq_media_sender_t *s, moq_media_track_t *media,
     const moq_media_event_track_cfg_t *cfg, moq_media_track_t **out);
 
-/* Queue one record (copied) on an event timeline track. Thread-safe; the
- * network thread emits it when the track has demand. MOQ_ERR_INVAL for an
- * empty record or a handle that is not an event timeline, MOQ_ERR_WRONG_STATE
- * once the track is removed or the sender completes. */
+/* Queue one Object payload (copied) on an event timeline track. Thread-safe;
+ * the network thread emits it when the track has demand. With `history`
+ * payloads already queued, the oldest is dropped when the track has no demand;
+ * when it has, the call returns MOQ_ERR_WOULD_BLOCK and queues nothing: retry
+ * after the queue drains. MOQ_ERR_INVAL for an empty payload or a handle that
+ * is not an event timeline, MOQ_ERR_WRONG_STATE once the track is removed or
+ * failed, or the sender completes or unpublishes, MOQ_ERR_LIMIT when the
+ * track's Group IDs are used up (MOQ_QUIC_VARINT_MAX is the last). */
 MOQ_API moq_result_t moq_media_sender_write_event(
     moq_media_sender_t *s, moq_media_track_t *event_track,
-    const uint8_t *record, size_t len);
+    const uint8_t *payload, size_t len);
 
 /* -- MPEG-2 TS byte stream (draft-gregoire-moq-msfts) ----------------- */
 

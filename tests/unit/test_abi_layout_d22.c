@@ -1309,6 +1309,18 @@ PIN_AT(moq_media_stream_terminal_t, last_object_id, 64, 60, 64);
 PIN_AT(moq_media_stream_terminal_t, cut_object_id, 72, 68, 72);
 PIN_AT(moq_media_stream_terminal_t, initiating_request_id, 80, 76, 80);
 PIN_SIZE(moq_media_stream_terminal_t, 88, 84, 88);
+/* The event Object: its V0 size ends at the last owned reference. */
+PIN_AT(moq_media_event_object_t, track, 8, 4, 4);
+PIN_AT(moq_media_event_object_t, group_id, 16, 8, 8);
+PIN_AT(moq_media_event_object_t, object_id, 24, 16, 16);
+PIN_AT(moq_media_event_object_t, payload, 32, 24, 24);
+PIN_AT(moq_media_event_object_t, payload_ref, 48, 32, 32);
+PIN_AT(moq_media_event_object_t, has_event_timeline_header, 56, 36, 36);
+PIN_AT(moq_media_event_object_t, event_timeline_header, 64, 40, 40);
+PIN_AT(moq_media_event_object_t, event_timeline_header_ref, 80, 48, 48);
+PIN_SIZE(moq_media_event_object_t, 88, 52, 56);
+_Static_assert(MOQ_MEDIA_EVENT_OBJECT_V0_SIZE == ABI_PICK(88, 52, 52),
+               "moq_media_event_object_t: V0 size");
 /* The other appends after the MPEG2TS fields start past the complete
  * sizeof of the layout before them. */
 PIN_AFTER(moq_media_receiver_track_subscribe_cfg_t, mpeg2ts_program_number, location);
@@ -1366,6 +1378,13 @@ PIN_AFTER(moq_media_track_cfg_t, mpeg2ts_forward_before_random_access,
           dynamic_groups);
 PIN_AFTER(moq_media_track_cfg_t, label, group_order);
 PIN_AFTER(moq_media_track_cfg_t, group_order, track_loc_ext);
+/* The event track cfg: its V0 size ends at history. */
+PIN_AT(moq_media_event_track_cfg_t, name, 8, 4, 4);
+PIN_AT(moq_media_event_track_cfg_t, event_type, 24, 12, 12);
+PIN_AT(moq_media_event_track_cfg_t, history, 40, 20, 20);
+PIN_SIZE(moq_media_event_track_cfg_t, 48, 24, 24);
+_Static_assert(MOQ_MEDIA_EVENT_TRACK_CFG_V0_SIZE == ABI_PICK(44, 24, 24),
+               "moq_media_event_track_cfg_t: V0 size");
 PIN_AFTER(moq_media_track_cfg_t, track_loc_ext, locmaf_version);
 PIN_AFTER(moq_media_send_object_t, metadata, loc_ext);
 _Static_assert(offsetof(moq_media_track_cfg_t, track_properties) ==

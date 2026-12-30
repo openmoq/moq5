@@ -260,10 +260,12 @@ static void receiver_polls(moq_media_receiver_t *r, moq_result_t want)
     moq_media_track_event_t ev;
     moq_media_sap_record_t sap;
     moq_media_timeline_record_t tl;
+    moq_media_event_object_t eo;
     MOQ_TEST_CHECK_EQ_INT((int)moq_media_receiver_poll_object(r, &obj, sizeof(obj)), (int)want);
     MOQ_TEST_CHECK_EQ_INT((int)moq_media_receiver_poll_track(r, &ev, sizeof(ev)), (int)want);
     MOQ_TEST_CHECK_EQ_INT((int)moq_media_receiver_poll_sap(r, &sap, sizeof(sap)), (int)want);
     MOQ_TEST_CHECK_EQ_INT((int)moq_media_receiver_poll_media_timeline(r, &tl, sizeof(tl)), (int)want);
+    MOQ_TEST_CHECK_EQ_INT((int)moq_media_receiver_poll_event(r, &eo, sizeof(eo)), (int)want);
 }
 
 /* The usual loop is poll, then wait: between the transport's end and the last

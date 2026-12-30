@@ -1107,6 +1107,63 @@ out:
     moq_media_receiver_test_free(r);
 }
 
+/* -- Application event timelines ---------------------------------------- */
+
+/* Every Object surfaces with its Location, in arrival order: one from an
+ * earlier Group than the last, and one after the first of its Group. */
+static void event_timeline(void)
+{
+    row = "event_timeline";
+    static const char cat[] = R02("{\"name\":\"cues\",\"packaging\":\"eventtimeline\","
+        "\"isLive\":true,\"eventType\":\"urn:example:cues\","
+        "\"mimeType\":\"application/json\"}");
+    static const struct { uint64_t group, object; const char *json; } in[] = {
+        { 5, 0, "[{\"M\":5,\"data\":{}}]" },
+        { 4, 0, "[{\"M\":4,\"data\":{}}]" },
+        { 5, 1, "[{\"M\":6,\"data\":{}}]" },
+    };
+    moq_media_receiver_t *r = rx_d18(false);
+    REQUIRE(r);
+    moq_media_track_t *t = only_track(r, cat);
+    REQUIRE(t);
+    moq_media_receiver_test_mark_desired(r, t);
+    for (size_t i = 0; i < 3; i++)
+        moq_media_receiver_test_push_object_ex(r, t, in[i].group, 0, in[i].object, 0x80,
+            MOQ_OBJECT_NORMAL, false, false, (const uint8_t *)in[i].json,
+            strlen(in[i].json), NULL, 0);
+    moq_media_event_object_t o;
+    CHECK(moq_media_receiver_poll_event(r, &o, MOQ_MEDIA_EVENT_OBJECT_V0_SIZE - 1) ==
+          MOQ_ERR_INVAL);
+    for (size_t i = 0; i < 3; i++) {
+        /* A caller's larger struct is stamped with what was written. */
+        struct { moq_media_event_object_t o; uint8_t more[8]; } big;
+        memset(&big, 0xa5, sizeof(big));
+        REQUIRE(moq_media_receiver_poll_event(r, &big.o, sizeof(big)) == MOQ_OK);
+        CHECK(big.o.struct_size == sizeof(big.o) && big.more[0] == 0xa5);
+        CHECK(big.o.track == t && big.o.group_id == in[i].group &&
+              big.o.object_id == in[i].object && span_is(big.o.payload, in[i].json));
+        CHECK(!big.o.has_event_timeline_header && !big.o.event_timeline_header_ref);
+        moq_media_event_object_cleanup(&big.o);
+        CHECK(!big.o.payload_ref && big.o.struct_size == 0 && big.more[0] == 0xa5);
+        moq_media_event_object_cleanup(&big.o);
+    }
+    CHECK(moq_media_receiver_poll_event(r, &o, sizeof(o)) != MOQ_OK);
+
+    /* A compressed Object is refused and reported under its own class. */
+    events_t e;
+    uint8_t gzip[16];
+    size_t gn = prop_int(MOQ_VERSION_DRAFT_18, gzip, 0x78, 1);
+    (void)drain(r, &e);
+    moq_media_receiver_test_push_object_ex(r, t, 7, 0, 0, 0x80, MOQ_OBJECT_NORMAL,
+        false, false, (const uint8_t *)"x", 1, gzip, gn);
+    CHECK(moq_media_receiver_poll_event(r, &o, sizeof(o)) != MOQ_OK);
+    REQUIRE(drain(r, &e) == 1);
+    CHECK(e.ev[0].kind == MOQ_MEDIA_TRACK_PARSE_DROP &&
+          e.ev[0].parse_drop_class == MOQ_MEDIA_PARSE_DROP_EVENT_TIMELINE);
+out:
+    moq_media_receiver_test_free(r);
+}
+
 /* -- Older callers' sizes ---------------------------------------------- */
 
 static void stats_event_desc_old_size(void)
@@ -1385,6 +1442,7 @@ int main(void)
     namespaces();
     catalog_compression();
     sap_timeline();
+    event_timeline();
     stats_event_desc_old_size();
     ordered_delivery();
     ordered_end_of_track();

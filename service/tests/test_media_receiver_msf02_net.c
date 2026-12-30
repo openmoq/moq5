@@ -13,11 +13,16 @@
  *   - an "object"-mapped LOC track's Objects reach the application through
  *     the in-group ordering stage, and a subgroup that ends with
  *     END_OF_GROUP completes its Group there, so the next Group is not held
- *     for the boundary wait.
+ *     for the boundary wait;
+ *   - an application event timeline's Objects carry the track's
+ *     MSF_EVENT_TIMELINE_HEADER (MSF-02 8.1), and are refused when the track
+ *     repeats it.
  */
 #include <moq/media_receiver.h>
 #include <moq/publisher.h>
 #include <moq/sim.h>
+#include <moq/vi64.h>
+#include <moq/wire.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -57,7 +62,7 @@ typedef struct {
     moq_simpair_t        *sp;
     moq_session_t        *rx;
     moq_publisher_t      *pub;
-    moq_pub_track_t      *catalog, *video, *ov, *ord;
+    moq_pub_track_t      *catalog, *video, *ov, *ord, *cues, *twice;
     moq_media_receiver_t *r;
     uint64_t              now;
     bool                  ready;
@@ -153,25 +158,46 @@ static moq_media_track_t *event_track(fx_t *f, moq_media_track_event_kind_t kind
     "{\"name\":\"ord\",\"packaging\":\"loc\",\"isLive\":true,\"role\":\"video\"," \
     "\"codec\":\"av01\",\"bitrate\":1,\"framerate\":30," \
     "\"packagingMetadata\":\"streamMapping=object\"}"
+#define K_EVENT_TRACK(name) \
+    "{\"name\":\"" name "\",\"packaging\":\"eventtimeline\",\"isLive\":true," \
+    "\"eventType\":\"urn:example:cues\",\"mimeType\":\"application/json\"}"
+#define K_EVENT_TRACKS K_EVENT_TRACK("cues") "," K_EVENT_TRACK("twice")
 static const char k_catalog[] =
     "{\"version\":\"draft-02\",\"generatedAt\":1,\"tracks\":["
     "{\"name\":\"video\",\"packaging\":\"loc\",\"isLive\":true,\"role\":\"video\","
     "\"codec\":\"av01\",\"bitrate\":1,\"framerate\":30},"
     "{\"name\":\"ov\",\"namespace\":\"other/ns\",\"packaging\":\"loc\",\"isLive\":true,"
     "\"role\":\"video\",\"codec\":\"av01\",\"bitrate\":1,\"framerate\":30},"
-    K_ORD_TRACK "]}";
+    K_ORD_TRACK "," K_EVENT_TRACKS "]}";
 static const char k_catalog_vp9[] =
     "{\"version\":\"draft-02\",\"generatedAt\":2,\"tracks\":["
     "{\"name\":\"video\",\"packaging\":\"loc\",\"isLive\":true,\"role\":\"video\","
     "\"codec\":\"vp09.00.10.08\",\"bitrate\":1,\"framerate\":30},"
     "{\"name\":\"ov\",\"namespace\":\"other/ns\",\"packaging\":\"loc\",\"isLive\":true,"
     "\"role\":\"video\",\"codec\":\"av01\",\"bitrate\":1,\"framerate\":30},"
-    K_ORD_TRACK "]}";
+    K_ORD_TRACK "," K_EVENT_TRACKS "]}";
 
 static moq_bytes_t k_parts[] = { { (const uint8_t *)"live", 4 },
                                  { (const uint8_t *)"show", 4 } };
 static moq_bytes_t k_ov_parts[] = { { (const uint8_t *)"other", 5 },
                                     { (const uint8_t *)"ns", 2 } };
+
+/* MSF_EVENT_TIMELINE_HEADER (0x7B) with the value "hdr", `count` times. */
+static size_t header_props(moq_version_t ver, uint8_t *buf, size_t cap, int count)
+{
+    bool d16 = ver == MOQ_VERSION_DRAFT_16;
+    size_t n = 0;
+    for (int i = 0; i < count; i++) {
+        uint64_t type = i ? 0 : 0x7B;   /* a zero delta repeats the type */
+        n += d16 ? moq_quic_varint_encode(type, buf + n, cap - n)
+                 : moq_vi64_encode(type, buf + n, cap - n);
+        n += d16 ? moq_quic_varint_encode(3, buf + n, cap - n)
+                 : moq_vi64_encode(3, buf + n, cap - n);
+        memcpy(buf + n, "hdr", 3);
+        n += 3;
+    }
+    return n;
+}
 
 static bool fx_setup(fx_t *f, moq_version_t ver)
 {
@@ -208,6 +234,14 @@ static bool fx_setup(fx_t *f, moq_version_t ver)
     if (!CHECK(moq_pub_add_track(f->pub, &tcfg, f->now, &f->video) == MOQ_OK)) return false;
     tcfg.track_name = MOQ_BYTES_LITERAL("ord");
     if (!CHECK(moq_pub_add_track(f->pub, &tcfg, f->now, &f->ord) == MOQ_OK)) return false;
+    uint8_t props[32];
+    tcfg.track_name = MOQ_BYTES_LITERAL("cues");
+    tcfg.track_properties = (moq_bytes_t){ props, header_props(ver, props, sizeof(props), 1) };
+    if (!CHECK(moq_pub_add_track(f->pub, &tcfg, f->now, &f->cues) == MOQ_OK)) return false;
+    tcfg.track_name = MOQ_BYTES_LITERAL("twice");
+    tcfg.track_properties = (moq_bytes_t){ props, header_props(ver, props, sizeof(props), 2) };
+    if (!CHECK(moq_pub_add_track(f->pub, &tcfg, f->now, &f->twice) == MOQ_OK)) return false;
+    tcfg.track_properties = (moq_bytes_t){ NULL, 0 };
     tcfg.track_namespace = (moq_namespace_t){ .parts = k_ov_parts, .count = 2 };
     tcfg.track_name = MOQ_BYTES_LITERAL("ov");
     if (!CHECK(moq_pub_add_track(f->pub, &tcfg, f->now, &f->ov) == MOQ_OK)) return false;
@@ -443,6 +477,43 @@ out:
     fx_teardown(&f);
 }
 
+static void event_timeline_header(moq_version_t ver)
+{
+    row = "event_timeline_header";
+    fx_t f;
+    REQUIRE(fx_setup(&f, ver));
+    moq_media_track_t *cues = event_track(&f, MOQ_MEDIA_TRACK_ADDED, "cues");
+    moq_media_track_t *twice = event_track(&f, MOQ_MEDIA_TRACK_ADDED, "twice");
+    REQUIRE(cues && twice);
+    REQUIRE(moq_media_receiver_subscribe_track(f.r, cues, NULL) == MOQ_OK);
+    REQUIRE(moq_media_receiver_subscribe_track(f.r, twice, NULL) == MOQ_OK);
+    cycles(&f, 16);
+    REQUIRE(log_find(&f, 1, "cues", 0) >= 0 && log_find(&f, 1, "twice", 0) >= 0);
+    write_obj(&f, f.twice, 3, 0);
+    write_obj(&f, f.cues, 3, 0);
+    int n = 0;
+    for (unsigned i = 0; i < 32; i++) {
+        cycle(&f);
+        moq_media_event_object_t o;
+        while (moq_media_receiver_poll_event(f.r, &o, sizeof(o)) == MOQ_OK) {
+            n++;
+            CHECK(o.track == cues && o.group_id == 3 && o.object_id == 0 &&
+                  o.payload.len == 4);
+            CHECK(o.has_event_timeline_header && o.event_timeline_header.len == 3 &&
+                  memcmp(o.event_timeline_header.data, "hdr", 3) == 0);
+            moq_media_event_object_cleanup(&o);
+            CHECK(!o.event_timeline_header_ref);
+        }
+    }
+    CHECK(n == 1);
+    moq_media_receiver_stats_t st;
+    memset(&st, 0, sizeof(st));
+    CHECK(moq_media_receiver_get_stats(f.r, &st, sizeof(st)) == MOQ_OK);
+    CHECK(st.parse_drops == 1);
+out:
+    fx_teardown(&f);
+}
+
 int main(void)
 {
     static const moq_version_t versions[] = { MOQ_VERSION_DRAFT_16, MOQ_VERSION_DRAFT_18,
@@ -454,6 +525,7 @@ int main(void)
         replacement_gate(versions[i]);
         replacement_refused(versions[i]);
         ordered_track_live(versions[i]);
+        event_timeline_header(versions[i]);
     }
     if (failures) {
         fprintf(stderr, "%u failure(s)\n", failures);

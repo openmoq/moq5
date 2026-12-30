@@ -693,7 +693,8 @@ MOQ_API void moq_endpoint_wake(moq_endpoint_t *ep);
  *                       (and acknowledged, where observed): stopping will not
  *                       truncate what is sent. What the peer application has
  *                       read is not known (see above).
- *   MOQ_DONE            timeout_us elapsed before the flush completed.
+ *   MOQ_DONE            timeout_us elapsed before the flush completed, or before
+ *                       an end had its time to be read.
  *   MOQ_ERR_INTERRUPTED the interrupt latch is set.
  *   MOQ_ERR_CLOSED      the endpoint went terminal/fatal during the drain.
  *   MOQ_ERR_WRONG_STATE called from the endpoint's managed execution

@@ -1557,6 +1557,18 @@ if(MOQ_BUILD_TESTS)
             target_compile_options(test_media_sender_owed_output PRIVATE
                 $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>)
             add_test(NAME media_sender_owed_output COMMAND test_media_sender_owed_output)
+
+            # Application event timelines: Group numbering, a full queue,
+            # what an event track refuses, and the sender's two stops.
+            add_executable(test_media_sender_event_track
+                tests/test_media_sender_event_track.c)
+            target_link_libraries(test_media_sender_event_track PRIVATE
+                moq-service-sender-test-internals moq::sim)
+            target_include_directories(test_media_sender_event_track PRIVATE
+                ${PROJECT_SOURCE_DIR}/tests/unit)
+            target_compile_options(test_media_sender_event_track PRIVATE
+                $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>)
+            add_test(NAME media_sender_event_track COMMAND test_media_sender_event_track)
             add_executable(test_media_sender_subgroup_terminal
                 tests/test_media_sender_subgroup_terminal.c)
             target_link_libraries(test_media_sender_subgroup_terminal PRIVATE

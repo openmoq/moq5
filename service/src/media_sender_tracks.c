@@ -1048,7 +1048,11 @@ moq_result_t moq_media_sender_end_track(moq_media_sender_t *s,
     bool owned = false;
     for (size_t i = 0; i < s->track_count; i++)
         if (s->tracks[i] == track) { owned = true; break; }
-    if (!owned) { pthread_mutex_unlock(&s->mu); return MOQ_ERR_INVAL; }
+    /* A generated timeline ends with its media track. */
+    if (!owned || track_is_generated_timeline(track)) {
+        pthread_mutex_unlock(&s->mu);
+        return MOQ_ERR_INVAL;
+    }
 
     /* A removed track is terminal: it is being torn down (END_OF_TRACK + pub
      * removal) by the hook, so end_track is refused rather than queuing a
@@ -1178,6 +1182,16 @@ moq_result_t moq_media_sender_remove_track(moq_media_sender_t *s,
 
 #define SENDER_DEFAULT_EVENT_HISTORY 16u
 
+void moq_media_event_track_cfg_init_sized(moq_media_event_track_cfg_t *cfg,
+                                          size_t cfg_size)
+{
+    if (!cfg) return;
+    size_t n = cfg_size < sizeof(*cfg) ? cfg_size : sizeof(*cfg);
+    if (n < sizeof(cfg->struct_size)) return;  /* too small to even stamp */
+    memset(cfg, 0, n);
+    cfg->struct_size = (uint32_t)n;
+}
+
 moq_result_t moq_media_sender_add_event_track(
     moq_media_sender_t *s, moq_media_track_t *media,
     const moq_media_event_track_cfg_t *cfg_in, moq_media_track_t **out)
@@ -1188,7 +1202,7 @@ moq_result_t moq_media_sender_add_event_track(
     memset(&cfg, 0, sizeof(cfg));
     uint32_t sz;
     memcpy(&sz, cfg_in, sizeof(sz));
-    if (sz < offsetof(moq_media_event_track_cfg_t, history)) return MOQ_ERR_INVAL;
+    if (sz < MOQ_MEDIA_EVENT_TRACK_CFG_V0_SIZE) return MOQ_ERR_INVAL;
     memcpy(&cfg, cfg_in, sz < sizeof(cfg) ? sz : sizeof(cfg));
     if (!cfg.name.data || cfg.name.len == 0 ||
         !cfg.event_type.data || cfg.event_type.len == 0)
@@ -1203,6 +1217,7 @@ moq_result_t moq_media_sender_add_event_track(
     if (sender_terminal(s)) return MOQ_ERR_CLOSED;
 
     uint32_t hist = cfg.history ? cfg.history : SENDER_DEFAULT_EVENT_HISTORY;
+    if (!sender_product_fits(hist, sizeof(moq_rcbuf_t *))) return MOQ_ERR_INVAL;
     size_t slen = cfg.name.len + cfg.event_type.len;
     moq_media_track_t *tl = (moq_media_track_t *)s->alloc.alloc(sizeof(*tl), s->alloc.ctx);
     uint8_t *nbuf = (uint8_t *)s->alloc.alloc(slen, s->alloc.ctx);
@@ -1236,8 +1251,10 @@ moq_result_t moq_media_sender_add_event_track(
     moq_result_t rc = MOQ_OK;
     if (s->fatal || sender_ep_closed(s))
         rc = MOQ_ERR_CLOSED;
+    else if (s->completing || s->unpublishing)
+        rc = MOQ_ERR_WRONG_STATE;
     else if (!owned || media->is_catalog || track_is_generated_timeline(media) ||
-             media->removed || media->app_timeline)
+             media->removed || media->auth_failed || media->app_timeline)
         rc = MOQ_ERR_INVAL;
     else if (s->ready && removed_samename_pending(s, tl->name))
         rc = MOQ_ERR_WOULD_BLOCK;
@@ -1249,8 +1266,12 @@ moq_result_t moq_media_sender_add_event_track(
         deps[0] = media->name;   /* stable for the sender's life */
         tl->is_live = media->is_live;
         tl->ev_media = media;
+        /* As in add_track: refuse here what the MSF-02 catalog could not
+         * carry, not on the network thread. */
+        moq_media_track_t *probe[2] = { media, tl };
+        rc = sender_catalog_probe_r02(s, probe, 2);
         tl->catalog_needs = media;
-        if (!sender_tracks_push(s, tl)) rc = MOQ_ERR_NOMEM;
+        if (rc == MOQ_OK && !sender_tracks_push(s, tl)) rc = MOQ_ERR_NOMEM;
     }
     if (rc != MOQ_OK) {
         pthread_mutex_unlock(&s->mu);
@@ -1269,14 +1290,14 @@ moq_result_t moq_media_sender_add_event_track(
 
 moq_result_t moq_media_sender_write_event(
     moq_media_sender_t *s, moq_media_track_t *track,
-    const uint8_t *record, size_t len)
+    const uint8_t *payload, size_t len)
 {
-    if (!s || !track || !record || len == 0) return MOQ_ERR_INVAL;
+    if (!s || !track || !payload || len == 0) return MOQ_ERR_INVAL;
     if (s->ep && moq_endpoint_interrupted_internal(s->ep))
         return MOQ_ERR_INTERRUPTED;
     if (sender_terminal(s)) return MOQ_ERR_CLOSED;
     moq_rcbuf_t *buf = NULL;
-    moq_result_t rc = moq_rcbuf_create(&s->alloc, record, len, &buf);
+    moq_result_t rc = moq_rcbuf_create(&s->alloc, payload, len, &buf);
     if (rc != MOQ_OK) return rc;
 
     pthread_mutex_lock(&s->mu);
@@ -1285,8 +1306,22 @@ moq_result_t moq_media_sender_write_event(
         if (s->tracks[i] == track) { owned = true; break; }
     if (!owned || !track->is_app_timeline) rc = MOQ_ERR_INVAL;
     else if (s->fatal) rc = MOQ_ERR_CLOSED;
-    else if (track->removed || track->auth_failed || s->completing)
+    else if (track->removed || track->auth_failed || s->completing ||
+             s->unpublishing)
         rc = MOQ_ERR_WRONG_STATE;
+    else {
+        bool full = track->ev_count == track->ev_cap;
+        uint64_t next = track->ev_started ? track->ev_next_group
+                                          : sender_group_base(s);
+        /* What goes out before this record, once a full queue has dropped
+         * its oldest. */
+        uint64_t ahead = (uint64_t)track->ev_count - (full ? 1 : 0) +
+                         (track->tl_pend ? 1 : 0);
+        if (full && track->ev_demand) rc = MOQ_ERR_WOULD_BLOCK;
+        else if (next > MOQ_QUIC_VARINT_MAX ||
+                 ahead > MOQ_QUIC_VARINT_MAX - next)
+            rc = MOQ_ERR_LIMIT;
+    }
     if (rc != MOQ_OK) {
         pthread_mutex_unlock(&s->mu);
         moq_rcbuf_decref(buf);

@@ -122,11 +122,12 @@ track_ID, reaches the new decoder unflagged.
 Subscription modes. One rule decides what can be subscribed: the receiver
 has a DELIVERY PATH for a track when it is a media track whose structured
 info derived from the catalog and whose packaging this build parses
-(poll_object), or a CMSF SAP timeline (poll_sap) or MSF §7 media timeline
-(poll_media_timeline). subscribe_track refuses any other track with
+(poll_object), a CMSF SAP timeline (poll_sap), an MSF §7 media timeline
+(poll_media_timeline), or any other event timeline, which it hands over
+unparsed (poll_event). subscribe_track refuses any other track with
 MOQ_ERR_UNSUPPORTED: a track whose info did not derive (e.g. an unknown
 packaging), an MPEG2TS track in a build without moq::mpeg2ts, an
-eventtimeline of another kind, an MSF-01 namespace-override track (the
+MSF-01 namespace-override track (the
 MSF-01 namespace has no defined MoQT mapping; an MSF-02 track's
 "namespace" names its Track Namespace fields, MSF-02 5.2.2, and is
 subscribed under them), and these MSF policies:

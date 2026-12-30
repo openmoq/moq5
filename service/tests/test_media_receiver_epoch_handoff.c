@@ -511,9 +511,48 @@ static void test_parked_status_shared_properties(void)
 }
 #endif
 
+/* An application event-timeline Object whose payload something else still
+ * holds: the application gets a copy. One nobody shares is handed over. */
+static void test_event_payload(void)
+{
+    int before = failures;
+    fx_t f;
+    if (!fx_open(&f, MOQ_MEDIA_TIME_RAW, 0)) { fx_close(&f); return; }
+    for (int shared = 0; shared < 2; shared++) {
+        static const uint8_t body[] = "[{\"M\":1,\"data\":{}}]";
+        moq_sub_object_t so;
+        memset(&so, 0, sizeof(so));
+        so.track = SUB_LOC;
+        so.group_id = (uint64_t)shared;
+        so.status = MOQ_OBJECT_NORMAL;
+        MOQ_TEST_CHECK(moq_rcbuf_create(&f.r->alloc, body, sizeof(body),
+                                        &so.payload) == MOQ_OK);
+        moq_rcbuf_t *in = so.payload, *kept = shared ? moq_rcbuf_incref(in) : NULL;
+        MOQ_TEST_CHECK(receiver_intake_begin(f.r));
+        receiver_on_event_object(f.r, f.loc, &so);
+        receiver_intake_end(f.r);
+        moq_media_event_object_t o;
+        moq_result_t rc = moq_media_receiver_poll_event(f.r, &o, sizeof(o));
+        MOQ_TEST_CHECK(rc == MOQ_OK);
+        if (rc == MOQ_OK) {
+            MOQ_TEST_CHECK((o.payload_ref == in) == !shared);
+            MOQ_TEST_CHECK(o.payload.len == sizeof(body) &&
+                           memcmp(o.payload.data, body, sizeof(body)) == 0);
+            moq_media_event_object_cleanup(&o);
+        }
+        if (kept) {
+            MOQ_TEST_CHECK(moq_rcbuf_refcount(kept) == 1);
+            moq_rcbuf_decref(kept);
+        }
+    }
+    fx_close(&f);
+    if (failures == before) printf("PASS: event_payload\n");
+}
+
 int main(void)
 {
     test_shared_epoch_branches();
+    test_event_payload();
     test_raw_branches();
     test_untrusted_allocator_queued();
 #ifdef MOQ_SERVICE_HAVE_MPEG2TS

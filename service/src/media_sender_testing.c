@@ -171,6 +171,16 @@ void moq_media_sender_test_refuse_reset(moq_media_sender_t *s, uint32_t n)
     pthread_mutex_unlock(&s->mu);
 }
 
+/* Refuse the next `n` event-timeline Group ends (retryable). */
+void moq_media_sender_test_refuse_event_end(moq_media_sender_t *s, uint32_t n);
+
+void moq_media_sender_test_refuse_event_end(moq_media_sender_t *s, uint32_t n)
+{
+    pthread_mutex_lock(&s->mu);
+    s->test_refuse_event_end = n;
+    pthread_mutex_unlock(&s->mu);
+}
+
 /* Call fn with every media Object's write before the facade: MOQ_OK lets
  * the facade write it, any other result stands for the facade's without
  * calling it. fn may take its own reference to ocfg->payload. NULL

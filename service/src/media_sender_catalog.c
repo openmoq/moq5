@@ -850,11 +850,13 @@ bool sender_has_pending_output(void *ctx)
         /* A generated timeline's records not yet out -- a write refused for
          * room included -- are output for its own subscriber, whatever the
          * completion's state; without one they are kept for a joiner, not
-         * owed. Caught up, a completing timeline's end is work once its
-         * media's end is sent, unless the completion failed. */
+         * owed, but the end of a Group already written is. Caught up, a
+         * completing timeline's end is work once its media's end is sent,
+         * unless the completion failed. */
         if (track_is_generated_timeline(t) && !t->removed && t->pub_track) {
             if (!sender_timeline_caught_up(t)) {
-                if (sender_track_demand(s, (moq_media_track_t *)(uintptr_t)t))
+                if (t->ev_end_pending ||
+                    sender_track_demand(s, (moq_media_track_t *)(uintptr_t)t))
                     pending = true;
             } else if (s->completing && !s->complete_finalized &&
                        !s->complete_failed && !t->end_sent &&
@@ -876,7 +878,7 @@ bool sender_has_pending_output(void *ctx)
             if (t->is_catalog || t->removed || t->auth_failed) continue;
             if (track_is_generated_timeline(t))
                 held = !t->end_sent && t->pub_track &&
-                       !sender_timeline_caught_up(t) &&
+                       !sender_timeline_caught_up(t) && !t->ev_end_pending &&
                        !sender_track_demand(s, t);
             else
                 held = t->end_requested && !t->end_sent &&

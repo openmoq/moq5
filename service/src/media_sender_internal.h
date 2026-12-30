@@ -455,6 +455,9 @@ struct moq_media_track {
     uint64_t              ev_next_group;
     bool                  ev_started;
     bool                  ev_end_pending;  /* written Group not yet ended */
+    bool                  ev_demand;       /* demand at the last drain: the
+                                              publisher is read on the network
+                                              thread only */
     const moq_media_track_t *ev_media;   /* the track it depends on */
 
     /* MSF packaging-extension records, deep-copied at add_track into one
@@ -629,6 +632,9 @@ struct moq_media_sender {
     /* Test-only: refuse this many pending-reset attempts as
      * moq_pub_reset_group's WOULD_BLOCK would, keeping the obligation. */
     uint32_t          test_refuse_reset;
+    /* Test-only: refuse this many event-timeline Group ends as
+     * moq_pub_end_group's WOULD_BLOCK would, keeping the end owed. */
+    uint32_t          test_refuse_event_end;
     /* Test-only: called with every media Object's write before the facade
      * sees it; a result other than MOQ_OK stands for the facade's. */
     moq_result_t    (*test_emit_hook)(void *ctx, const moq_pub_object_cfg_t *ocfg);

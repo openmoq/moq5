@@ -63,11 +63,12 @@
  * Subscription modes. One rule decides what can be subscribed: the receiver
  * has a DELIVERY PATH for a track when it is a media track whose structured
  * info derived from the catalog and whose packaging this build parses
- * (poll_object), or a CMSF SAP timeline (poll_sap) or MSF §7 media timeline
- * (poll_media_timeline). subscribe_track refuses any other track with
+ * (poll_object), a CMSF SAP timeline (poll_sap), an MSF §7 media timeline
+ * (poll_media_timeline), or any other event timeline, which it hands over
+ * unparsed (poll_event). subscribe_track refuses any other track with
  * MOQ_ERR_UNSUPPORTED: a track whose info did not derive (e.g. an unknown
  * packaging), an MPEG2TS track in a build without moq::mpeg2ts, an
- * eventtimeline of another kind, an MSF-01 namespace-override track (the
+ * MSF-01 namespace-override track (the
  * MSF-01 namespace has no defined MoQT mapping; an MSF-02 track's
  * "namespace" names its Track Namespace fields, MSF-02 5.2.2, and is
  * subscribed under them), and these MSF policies:
@@ -714,6 +715,8 @@ typedef enum moq_media_parse_drop_class {
     MOQ_MEDIA_PARSE_DROP_SAP,             /* a CMSF SAP timeline object (poll_sap) */
     MOQ_MEDIA_PARSE_DROP_MEDIA_TIMELINE,  /* an MSF media-timeline object
                                              (poll_media_timeline) */
+    MOQ_MEDIA_PARSE_DROP_EVENT_TIMELINE,  /* an application event-timeline
+                                             object (poll_event) */
 } moq_media_parse_drop_class_t;
 
 typedef struct moq_media_track_event {
@@ -1135,8 +1138,7 @@ MOQ_API void moq_media_receiver_track_subscribe_cfg_init_sized(
  *                     rejected/finished/failed track cannot be (re)subscribed
  *   MOQ_ERR_UNSUPPORTED  the receiver has no delivery path for this track
  *                     (info not derived, packaging not parseable in this
- *                     build, a timeline of a kind it does not decode, an
- *                     MSF-01 namespace override, or a receiver policy: see
+ *                     build, an MSF-01 namespace override, or a receiver policy: see
  *                     the top of this header), or a location/fill is not
  *                     representable by the negotiated draft and selected
  *                     companion; nothing is recorded
@@ -1898,10 +1900,16 @@ MOQ_API moq_result_t moq_media_receiver_poll_media_timeline(
  * wants it subscribes the track explicitly with
  * moq_media_receiver_subscribe_track(); each Object of it then surfaces here,
  * as received, never via poll_object. The receiver does not parse the
- * payload (the JSON array of records): the application does. Objects come in
- * arrival order; one whose Group is not past the last surfaced Group of its
- * track is a re-send and is dropped. The bounded queue (64 Objects) drops
- * the oldest under sustained non-polling. */
+ * payload (the JSON array of records): the application does, by the rules of
+ * its eventType. Every Object comes in arrival order, which across Groups may
+ * not be Group order, and a new subscription may bring one again: group_id and
+ * object_id tell. The bounded queue (64 Objects) drops the oldest under
+ * sustained non-polling.
+ *
+ * With an MSF-02 catalog the track may carry MSF_EVENT_TIMELINE_HEADER, which
+ * a subscriber must check for before it parses the payload (MSF-02 8.1). Each
+ * Object brings it: has_event_timeline_header, and the property's value. An
+ * Object whose track repeats the property is refused as a parse drop. */
 typedef struct moq_media_event_object {
     uint32_t           struct_size;
     moq_media_track_t *track;      /* the eventtimeline TRACK_ADDED handle */
@@ -1909,10 +1917,21 @@ typedef struct moq_media_event_object {
     uint64_t           object_id;
     moq_bytes_t        payload;    /* the Object payload; valid until cleanup */
     moq_rcbuf_t       *payload_ref; /* owned until cleanup; treat as opaque */
+    bool               has_event_timeline_header;
+    moq_bytes_t        event_timeline_header; /* valid until cleanup; may be
+                                                 empty when present */
+    moq_rcbuf_t       *event_timeline_header_ref; /* owned until cleanup; NULL
+                                                     when empty or absent */
 } moq_media_event_object_t;
 
-/* Dequeue the next event-timeline Object into *out (pass sizeof(*out)).
- * MOQ_OK transfers the payload (release it with
+#define MOQ_MEDIA_EVENT_OBJECT_V0_SIZE \
+    (offsetof(moq_media_event_object_t, event_timeline_header_ref) + \
+     sizeof(moq_rcbuf_t *))
+
+/* Dequeue the next event-timeline Object into *out (pass sizeof(*out)). Same
+ * size contract as poll_sap: requires MOQ_MEDIA_EVENT_OBJECT_V0_SIZE, writes
+ * min(out_size, current), stamps the bytes written.
+ * MOQ_OK transfers the payload and header (release them with
  * moq_media_event_object_cleanup), MOQ_DONE when none is queued,
  * MOQ_ERR_CLOSED when empty and terminal, MOQ_ERR_INVAL for NULL args or a
  * short out_size. */

@@ -17,6 +17,7 @@ moq_endpoint_wait
 moq_endpoint_wake
 moq_media_auth_cfg_init_sized
 moq_media_event_object_cleanup
+moq_media_event_track_cfg_init_sized
 moq_media_fetch_cfg_init
 moq_media_fetch_cfg_init_sized
 moq_media_merge_cfg_init_sized

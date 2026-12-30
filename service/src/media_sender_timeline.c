@@ -373,19 +373,23 @@ void sender_emit_mt_for(moq_media_sender_t *s, moq_media_track_t *tl,
 /* Emit the queued records of app event timeline `tl` (add_event_track), gated
  * on its own demand: each record is Object 0 of a Group of its own (MSF-02
  * 8.4), at consecutive Group IDs from the media track's open Group when the
- * first record goes out; each Group is ended right after its Object. A refusal for room keeps the record as tl_pend, retried as it
- * was. s->mu held. */
+ * first record goes out, or from the sender's first Group ID when none is
+ * open; each Group is ended right after its Object. A refusal for room keeps
+ * the record as tl_pend, retried as it was. s->mu held. */
 void sender_emit_ev_for(moq_media_sender_t *s, moq_media_track_t *tl,
                         uint64_t now_us)
 {
     if (!tl->pub_track || tl->removed) return;
-    if (!sender_track_demand(s, tl)) return;
 
     for (;;) {
         /* Close each record's Group once it is written: it holds that one
          * Object, and a subgroup left open until the next record (which may
-         * be minutes away) keeps a stream open on every hop. */
+         * be minutes away) keeps a stream open on every hop. An owed end
+         * needs no demand, and complete() waits for it. */
         if (tl->ev_end_pending) {
+#ifdef MOQ_MEDIA_SENDER_TESTING
+            if (s->test_refuse_event_end) { s->test_refuse_event_end--; return; }
+#endif
             moq_result_t erc = moq_pub_end_group(s->pub, tl->pub_track, now_us);
             if (erc == MOQ_ERR_WOULD_BLOCK) return;
             if (erc < 0 && erc != MOQ_ERR_WRONG_STATE) {
@@ -394,6 +398,8 @@ void sender_emit_ev_for(moq_media_sender_t *s, moq_media_track_t *tl,
             }
             tl->ev_end_pending = false;
         }
+        tl->ev_demand = sender_track_demand(s, tl);
+        if (!tl->ev_demand) return;
         if (!tl->tl_pend && tl->ev_count == 0) break;
 
         moq_rcbuf_t *payload;
@@ -410,13 +416,21 @@ void sender_emit_ev_for(moq_media_sender_t *s, moq_media_track_t *tl,
             /* Consecutive Group IDs: the publisher compacts groups that leave
              * its exact records into a bounded number of runs of consecutive
              * groups, so a gap per record would exhaust them (NOMEM). The
-             * first record starts at its media track's open Group. */
+             * first record starts at its media track's open Group, or where
+             * every track of this sender starts. */
             if (!tl->ev_started) {
                 const moq_media_track_t *m = tl->ev_media;
-                tl->ev_next_group = m && m->emit_open ? m->emit_group : 0;
+                tl->ev_next_group = m && m->emit_open ? m->emit_group
+                                                      : sender_group_base(s);
                 tl->ev_started = true;
             }
             g = tl->ev_next_group;
+            /* write_event() refuses what no Group ID is left for; a record
+             * queued before the first Group was known can still get here. */
+            if (g > MOQ_QUIC_VARINT_MAX) {
+                moq_rcbuf_decref(payload);
+                continue;
+            }
         }
         moq_pub_object_cfg_t ocfg;
         moq_pub_object_cfg_init_sized(&ocfg, sizeof(ocfg));
