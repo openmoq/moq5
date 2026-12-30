@@ -445,7 +445,12 @@ static int poll_counts(moq_media_receiver_t *r, moq_media_track_t *v,
                        int *out_v, int *out_a)
 {
     int nv = 0, na = 0, total = 0;
-    for (int i = 0; i < ticks && total < budget; i++) {
+    struct timespec now, end;
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    end.tv_sec += ticks * 60 / 1000;
+    end.tv_nsec += (long)(ticks * 60 % 1000) * 1000000L;
+    if (end.tv_nsec >= 1000000000L) { end.tv_sec++; end.tv_nsec -= 1000000000L; }
+    while (total < budget) {
         moq_media_object_t obj;
         moq_result_t rc;
         while ((rc = moq_media_receiver_poll_object(r, &obj, sizeof(obj))) == MOQ_OK) {
@@ -455,8 +460,12 @@ static int poll_counts(moq_media_receiver_t *r, moq_media_track_t *v,
             moq_media_object_cleanup(&obj);
             if (++total >= budget) break;
         }
-        if (rc == MOQ_ERR_CLOSED) break;
-        (void)moq_media_receiver_wait(r, 60000);
+        if (rc == MOQ_ERR_CLOSED || total >= budget) break;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > end.tv_sec ||
+            (now.tv_sec == end.tv_sec && now.tv_nsec >= end.tv_nsec)) break;
+        /* Track events this helper leaves queued make the wait return at once. */
+        if (moq_media_receiver_wait(r, 60000) == MOQ_OK) usleep(1000);
     }
     if (out_v) *out_v = nv;
     if (out_a) *out_a = na;
