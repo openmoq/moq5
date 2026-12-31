@@ -323,13 +323,13 @@ static uint64_t ts_of(uint64_t g, uint64_t o)
  * marking. With `timescale`, a draft-22 Timescale (media time). With
  * `eog`, its subgroup ends its group: the group's FIN then says no later
  * object exists. */
-static void write_loc_eog(pf_t *f, const char *name, uint64_t g, uint64_t o,
-                          bool independent, uint64_t timescale, size_t size,
-                          bool eog)
+static void write_loc_md(pf_t *f, const char *name, uint64_t g, uint64_t o,
+                         uint32_t present, bool independent, uint64_t timescale,
+                         size_t size, bool eog)
 {
     moq_loc_metadata_t md;
     moq_loc_metadata_init_sized(&md, sizeof(md));
-    md.present = MOQ_LOC_METADATA_HAS_TIMESTAMP | MOQ_LOC_METADATA_HAS_MARKING;
+    md.present = present;
     md.timestamp = timescale ? (g * 30 + o) * 3000 : ts_of(g, o);
     if (timescale) {
         md.present |= MOQ_LOC_METADATA_HAS_TIMESCALE;
@@ -357,6 +357,14 @@ static void write_loc_eog(pf_t *f, const char *name, uint64_t g, uint64_t o,
     CHECK(moq_pub_write_object_ex(f->pub, pf_pub(f, name), &oc, f->now) == MOQ_OK);
     moq_rcbuf_decref(pay);
     moq_rcbuf_decref(props);
+}
+
+static void write_loc_eog(pf_t *f, const char *name, uint64_t g, uint64_t o,
+                          bool independent, uint64_t timescale, size_t size,
+                          bool eog)
+{
+    write_loc_md(f, name, g, o, MOQ_LOC_METADATA_HAS_TIMESTAMP | MOQ_LOC_METADATA_HAS_MARKING,
+                 independent, timescale, size, eog);
 }
 
 static void write_loc(pf_t *f, const char *name, uint64_t g, uint64_t o,
@@ -780,8 +788,9 @@ out:
 }
 
 /* Draft 22, a render group in application media time: not selected without
- * the shared-epoch assertion (SYNC_UNAVAILABLE); selected on one timeline
- * with it; on independent timelines under ALLOW_INDEPENDENT. */
+ * the shared-epoch assertion (SYNC_UNAVAILABLE, once an object shows it);
+ * selected on one timeline with it; on independent timelines under
+ * ALLOW_INDEPENDENT. */
 static void test_auto_media_time(int variant)
 {
     static const char *const vn[] = { "require", "shared", "independent" };
@@ -801,22 +810,34 @@ static void test_auto_media_time(int variant)
     REQUIRE(pf_setup(&f, MOQ_VERSION_DRAFT_22, cat, names, 2, &o));
     moq_media_player_stats_t st;
     CHECK(moq_media_player_get_stats(f.p, &st, sizeof(st)) == MOQ_OK);
-    CHECK(st.tracks_selected == (variant == 0 ? 0u : 2u));
+    CHECK(st.tracks_selected == 2u);
     cycles(&f, 8);
     events(&f, &evl);
     if (variant == 0) {
-        /* The events came during setup; the selection says enough. */
+        write_loc(&f, "video", 0, 0, true, 90000, 0);
+        write_loc(&f, "audio", 0, 0, true, 48000, 0);
+        cycles(&f, 8);
+        CHECK(moq_media_player_get_stats(f.p, &st, sizeof(st)) == MOQ_OK);
+        CHECK(st.tracks_selected == 0u);
+        evl.n = 0;
+        events(&f, &evl);
+        size_t unsynced = 0, available = 0;
+        for (size_t i = 0; i < evl.n; i++) {
+            available += evl.ev[i].kind == MOQ_MEDIA_PLAYER_EVENT_TRACK_AVAILABLE;
+            if (evl.ev[i].kind != MOQ_MEDIA_PLAYER_EVENT_SYNC_UNAVAILABLE) continue;
+            unsynced++;
+            CHECK(evl.ev[i].u.sync.reason == MOQ_MEDIA_PLAYER_SYNC_NO_SHARED_EPOCH);
+        }
+        CHECK(unsynced == 1 && available == 2);
         CHECK(moq_media_player_select_track(f.p, pf_track(&f, "video"), NULL) == MOQ_OK);
         moq_media_player_select_cfg_t sc;
         moq_media_player_select_cfg_init(&sc);
-        CHECK(moq_media_player_select_track(f.p, pf_track(&f, "audio"), &sc) ==
-              MOQ_ERR_UNSUPPORTED);
         sc.independent_timing = true;
         CHECK(moq_media_player_select_track(f.p, pf_track(&f, "audio"), &sc) == MOQ_OK);
         cycles(&f, 16);
     }
-    write_loc(&f, "video", 0, 0, true, 90000, 0);
-    write_loc(&f, "audio", 0, 0, true, 48000, 0);
+    write_loc(&f, "video", 1, 0, true, 90000, 0);
+    write_loc(&f, "audio", 1, 0, true, 48000, 0);
     cycles(&f, 16);
     out_log_t log = {0};
     outputs(&f, &log);
@@ -1845,8 +1866,170 @@ out:
     if (failures == before) printf("PASS: %s\n", row);
 }
 
-/* Draft 22: a track whose catalog carries no Timescale is wall-clock; an
- * object in media time is dropped TIME_DOMAIN, never a unit. */
+/* Draft 22: a track's first dated object says which clock it is on, whatever
+ * its catalog's timescale suggests; an object on the other clock is then
+ * dropped TIME_DOMAIN. */
+static void test_time_domain_from_object(bool media_time)
+{
+    static const char wall_cat[] = CATALOG(LOC_VIDEO("video", ",\"timescale\":1000000"));
+    row = media_time ? "time_domain_from_object_media" : "time_domain_from_object_wall";
+    unsigned before = failures;
+    uint64_t scale = media_time ? 90000 : 0;
+    pf_t f;
+    REQUIRE(pf_setup(&f, MOQ_VERSION_DRAFT_22, media_time ? k_cat_v : wall_cat, k_v, 1,
+                     NULL));
+    REQUIRE(select_plain(&f, "video") == MOQ_OK);
+    cycles(&f, 16);
+    write_loc(&f, "video", 0, 0, true, scale, 0);
+    write_loc(&f, "video", 0, 1, false, scale, 0);
+    write_loc(&f, "video", 0, 2, false, media_time ? 0 : 90000, 0);
+    cycles(&f, 16);
+    ev_log_t evl = {0};
+    out_log_t log = {0};
+    events(&f, &evl);
+    outputs(&f, &log);
+    size_t dropped = 0, units = 0;
+    for (size_t i = 0; i < evl.n; i++) {
+        if (evl.ev[i].kind != MOQ_MEDIA_PLAYER_EVENT_DROP) continue;
+        dropped++;
+        CHECK(evl.ev[i].u.drop.reason == MOQ_MEDIA_PLAYER_DROP_TIME_DOMAIN);
+        CHECK(evl.ev[i].u.drop.object_id == 2);
+    }
+    CHECK(dropped == 1);
+    for (size_t i = 0; i < log.n; i++)
+        units += log.o[i].kind == MOQ_MEDIA_PLAYER_OUTPUT_UNIT;
+    CHECK(units == 2);
+    const moq_media_player_output_t *t = last_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_TIMELINE);
+    CHECK(t != NULL);
+    if (t)
+        CHECK(t->u.timeline.domain == (media_time ? MOQ_MEDIA_TIME_DOMAIN_APPLICATION_MEDIA
+                                                  : MOQ_MEDIA_TIME_DOMAIN_UNIX_US));
+out:
+    pf_teardown(&f);
+    if (failures == before) printf("PASS: %s\n", row);
+}
+
+/* An object with no Timestamp is dropped by the engine and says nothing of the
+ * clock: the first dated one still settles it, before any output. */
+static void test_time_domain_undated_first(void)
+{
+    row = "time_domain_undated_first";
+    unsigned before = failures;
+    pf_t f;
+    REQUIRE(pf_setup(&f, MOQ_VERSION_DRAFT_22, k_cat_v, k_v, 1, NULL));
+    REQUIRE(select_plain(&f, "video") == MOQ_OK);
+    cycles(&f, 16);
+    write_loc_md(&f, "video", 0, 0, MOQ_LOC_METADATA_HAS_MARKING, true, 0, 0, false);
+    cycles(&f, 8);
+    out_log_t log = {0};
+    ev_log_t evl = {0};
+    outputs(&f, &log);
+    CHECK(count_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_TIMELINE, NULL) == 0);
+    CHECK(count_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_UNIT, NULL) == 0);
+    write_loc(&f, "video", 1, 0, true, 90000, 0);
+    cycles(&f, 16);
+    outputs(&f, &log);
+    events(&f, &evl);
+    size_t undated = 0;
+    for (size_t i = 0; i < evl.n; i++)
+        undated += evl.ev[i].kind == MOQ_MEDIA_PLAYER_EVENT_DROP &&
+                   evl.ev[i].u.drop.reason == MOQ_PLAYBACK_DROP_MISSING_TIMESTAMP;
+    CHECK(undated == 1);
+    CHECK(count_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_TIMELINE, NULL) == 1);
+    const moq_media_player_output_t *t = last_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_TIMELINE);
+    CHECK(t && t->u.timeline.domain == MOQ_MEDIA_TIME_DOMAIN_APPLICATION_MEDIA);
+out:
+    pf_teardown(&f);
+    if (failures == before) printf("PASS: %s\n", row);
+}
+
+/* A track that left takes its missing assertion with it: those that stay all
+ * asserted a shared epoch, and media time puts them on one timeline. */
+static void test_time_domain_epoch_after_deselect(void)
+{
+    row = "time_domain_epoch_after_deselect";
+    unsigned before = failures;
+    static const char cat[] = CATALOG(
+        LOC_VIDEO("video", ",\"renderGroup\":1") ","
+        LOC_AUDIO("audio", "opus", ",\"renderGroup\":1") ","
+        LOC_AUDIO("other", "opus", ",\"renderGroup\":1"));
+    static const char *const names[] = { "video", "audio", "other" };
+    pf_t f;
+    REQUIRE(pf_setup(&f, MOQ_VERSION_DRAFT_22, cat, names, 3, NULL));
+    moq_media_player_select_cfg_t sc;
+    moq_media_player_select_cfg_init(&sc);
+    REQUIRE(moq_media_player_select_track(f.p, pf_track(&f, "other"), &sc) == MOQ_OK);
+    sc.shared_epoch = true;
+    REQUIRE(moq_media_player_select_track(f.p, pf_track(&f, "video"), &sc) == MOQ_OK);
+    REQUIRE(moq_media_player_deselect_track(f.p, pf_track(&f, "other")) == MOQ_OK);
+    REQUIRE(moq_media_player_select_track(f.p, pf_track(&f, "audio"), &sc) == MOQ_OK);
+    cycles(&f, 16);
+    write_loc(&f, "video", 0, 0, true, 90000, 0);
+    write_loc(&f, "audio", 0, 0, true, 48000, 0);
+    cycles(&f, 16);
+    out_log_t log = {0};
+    outputs(&f, &log);
+    CHECK(count_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_TIMELINE, NULL) == 1);
+    CHECK(count_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_UNIT, NULL) == 2);
+out:
+    pf_teardown(&f);
+    if (failures == before) printf("PASS: %s\n", row);
+}
+
+/* AUTO with its defaults plays two wall-clock tracks of a render group on one
+ * timeline, although the catalog gives both a timescale. When the second one
+ * turns out to be in media time, it leaves alone: altogether, or for its own
+ * timeline under ALLOW_INDEPENDENT. */
+static void test_time_domain_group(int variant)
+{
+    static const char *const vn[] = { "wall", "mixed", "mixed_independent" };
+    static char label[64];
+    snprintf(label, sizeof(label), "time_domain_group_%s", vn[variant]);
+    row = label;
+    unsigned before = failures;
+    static const char cat[] = CATALOG(
+        LOC_VIDEO("video", ",\"renderGroup\":1,\"timescale\":1000000") ","
+        LOC_AUDIO("audio", "opus", ",\"renderGroup\":1,\"timescale\":1000000"));
+    static const char *const names[] = { "video", "audio" };
+    pf_opts_t o = { .selection = MOQ_MEDIA_SELECTION_AUTO };
+    if (variant == 2) o.timing_policy = MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT;
+    pf_t f;
+    ev_log_t evl = {0};
+    REQUIRE(pf_setup(&f, MOQ_VERSION_DRAFT_22, cat, names, 2, &o));
+    cycles(&f, 8);
+    write_loc(&f, "video", 0, 0, true, 0, 0);
+    cycles(&f, 4);
+    write_loc(&f, "audio", 0, 0, true, variant ? 48000 : 0, 0);
+    cycles(&f, 16);
+    events(&f, &evl);
+    size_t unsynced = 0;
+    for (size_t i = 0; i < evl.n; i++) {
+        CHECK(evl.ev[i].kind != MOQ_MEDIA_PLAYER_EVENT_DROP);
+        if (evl.ev[i].kind != MOQ_MEDIA_PLAYER_EVENT_SYNC_UNAVAILABLE &&
+            evl.ev[i].kind != MOQ_MEDIA_PLAYER_EVENT_TIMING_INDEPENDENT)
+            continue;
+        unsynced++;
+        CHECK((evl.ev[i].kind == MOQ_MEDIA_PLAYER_EVENT_TIMING_INDEPENDENT) == (variant == 2));
+        CHECK(evl.ev[i].u.sync.reason == MOQ_MEDIA_PLAYER_SYNC_MIXED_DOMAINS);
+    }
+    CHECK(unsynced == (variant ? 1u : 0u));
+    moq_media_player_stats_t st;
+    CHECK(moq_media_player_get_stats(f.p, &st, sizeof(st)) == MOQ_OK);
+    CHECK(st.tracks_selected == (variant == 1 ? 1u : 2u));
+    out_log_t log = {0};
+    outputs(&f, &log);
+    CHECK(count_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_TIMELINE, NULL) == (variant == 2 ? 2u : 1u));
+    CHECK(count_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_UNIT, NULL) == (variant == 1 ? 1u : 2u));
+    const moq_media_player_output_t *t = last_out(&log, MOQ_MEDIA_PLAYER_OUTPUT_TIMELINE);
+    CHECK(t && t->u.timeline.domain == (variant == 2 ? MOQ_MEDIA_TIME_DOMAIN_APPLICATION_MEDIA
+                                                     : MOQ_MEDIA_TIME_DOMAIN_UNIX_US));
+out:
+    pf_teardown(&f);
+    if (failures == before) printf("PASS: %s\n", row);
+}
+
+/* An object on the other clock than its track's is dropped TIME_DOMAIN,
+ * never a unit. */
 static void test_time_domain_drop(void)
 {
     row = "time_domain_drop";
@@ -1855,8 +2038,8 @@ static void test_time_domain_drop(void)
     REQUIRE(pf_setup(&f, MOQ_VERSION_DRAFT_22, k_cat_v, k_v, 1, NULL));
     REQUIRE(select_plain(&f, "video") == MOQ_OK);
     cycles(&f, 16);
-    write_loc(&f, "video", 0, 0, true, 90000, 0);
-    write_loc(&f, "video", 0, 1, false, 0, 0);
+    write_loc(&f, "video", 0, 0, true, 0, 0);
+    write_loc(&f, "video", 0, 1, false, 90000, 0);
     cycles(&f, 16);
     ev_log_t evl = {0};
     out_log_t log = {0};
@@ -1866,11 +2049,11 @@ static void test_time_domain_drop(void)
     for (size_t i = 0; i < evl.n; i++)
         dropped += evl.ev[i].kind == MOQ_MEDIA_PLAYER_EVENT_DROP &&
                    evl.ev[i].u.drop.reason == MOQ_MEDIA_PLAYER_DROP_TIME_DOMAIN &&
-                   evl.ev[i].u.drop.object_id == 0;
+                   evl.ev[i].u.drop.object_id == 1;
     CHECK(dropped == 1);
     for (size_t i = 0; i < log.n; i++)
         if (log.o[i].kind == MOQ_MEDIA_PLAYER_OUTPUT_UNIT)
-            CHECK(log.o[i].u.unit.object_id != 0);
+            CHECK(log.o[i].u.unit.object_id != 1);
 out:
     pf_teardown(&f);
     if (failures == before) printf("PASS: %s\n", row);
@@ -5311,6 +5494,11 @@ int main(void)
     test_player_drop_is_loss();
     test_auto_large_alternate_group();
     test_time_domain_drop();
+    test_time_domain_from_object(false);
+    test_time_domain_from_object(true);
+    for (int v = 0; v < 3; v++) test_time_domain_group(v);
+    test_time_domain_undated_first();
+    test_time_domain_epoch_after_deselect();
     test_aac_config_missing();
     test_event_overflow();
     for (int v = 0; v < 3; v++) test_auto_media_time(v);

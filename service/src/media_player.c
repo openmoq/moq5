@@ -51,11 +51,11 @@ _Static_assert(sizeof(((moq_media_player_event_t *)0)->u) ==
 typedef struct {
     bool     used;
     uint32_t id;
-    uint32_t domain;              /* moq_media_time_domain_t */
+    uint32_t domain;              /* moq_media_time_domain_t; NONE until an
+                                     object tells */
     bool     has_render_group;
     int      render_group;
     bool     independent;         /* a track's own; never joined */
-    bool     shared_epoch;        /* every member asserted it */
     uint32_t members;
     bool     anchored;
     uint64_t anchor_media_us;
@@ -69,7 +69,7 @@ typedef struct {
     moq_playback_track_t  eng;
     bool                  eng_live;      /* eng is a track of the engine */
     uint32_t              timeline;      /* index into timelines */
-    uint32_t              domain;
+    bool                  dated;         /* an object of it was on the timeline */
     uint32_t              media_type;    /* moq_media_type_t value */
     uint32_t              timescale;
     uint64_t              config_gen;
@@ -476,13 +476,14 @@ static moq_result_t track_supported(const moq_media_player_t *p,
     return MOQ_ERR_UNSUPPORTED;
 }
 
-/* The domain a track's timestamps are in, from its catalog entry. */
-static uint32_t track_domain(const moq_media_player_t *p,
-                             const moq_media_track_desc_t *d)
+/* The domain a new timeline's timestamps are in. Drafts 16 and 18 date media
+ * on the wall clock. On draft 22 only an object says: a LOC Timescale property,
+ * its own or its track's, makes its Timestamp media time (LOC-05 2.3.1.2). A
+ * catalog timescale (MSF-02 5.2.22) goes with either. */
+static uint32_t initial_domain(const moq_media_player_t *p)
 {
-    if (p->transport_version == MOQ_VERSION_DRAFT_22 && d->info.timescale != 0)
-        return MOQ_MEDIA_TIME_DOMAIN_APPLICATION_MEDIA;
-    return MOQ_MEDIA_TIME_DOMAIN_UNIX_US;
+    return p->transport_version == MOQ_VERSION_DRAFT_22 ? MOQ_MEDIA_TIME_DOMAIN_NONE
+                                                        : MOQ_MEDIA_TIME_DOMAIN_UNIX_US;
 }
 
 static uint32_t parse_channels(moq_bytes_t s)
@@ -505,11 +506,50 @@ static moq_result_t player_refresh_version(moq_media_player_t *p)
     return MOQ_OK;
 }
 
+/* An unused timeline slot, made ready; there is one for every track. */
+static player_timeline_t *timeline_new(moq_media_player_t *p, uint32_t *out)
+{
+    for (uint32_t i = 0; i < p->max_tracks; i++) {
+        player_timeline_t *tl = &p->timelines[i];
+        if (tl->used) continue;
+        memset(tl, 0, sizeof(*tl));
+        tl->used = true;
+        tl->id = ++p->next_timeline_id;
+        if (tl->id == 0) tl->id = ++p->next_timeline_id;
+        tl->domain = initial_domain(p);
+        *out = i;
+        return tl;
+    }
+    return NULL;
+}
+
+/* Whether every track of the timeline asserted a shared epoch. */
+static bool timeline_shares_epoch(const moq_media_player_t *p, uint32_t at)
+{
+    for (uint32_t i = 0; i < p->max_tracks; i++)
+        if (p->tracks[i].used && p->tracks[i].timeline == at &&
+            !p->tracks[i].sel_shared_epoch)
+            return false;
+    return true;
+}
+
+/* Whether another track still to play shares the timeline of the one at
+ * `index`. */
+static bool timeline_is_shared(const moq_media_player_t *p, uint32_t index)
+{
+    for (uint32_t i = 0; i < p->max_tracks; i++) {
+        const player_track_t *x = &p->tracks[i];
+        if (i != index && x->used && x->timeline == p->tracks[index].timeline &&
+            !x->drained && !x->end_owed && !x->end_emitted)
+            return true;
+    }
+    return false;
+}
+
 /* Find or make the timeline a track joins. MOQ_ERR_UNSUPPORTED when its
  * render group's timeline cannot take it. */
 static moq_result_t timeline_for(moq_media_player_t *p,
                                  const moq_media_track_desc_t *d,
-                                 uint32_t domain,
                                  const moq_media_player_select_cfg_t *sc,
                                  uint32_t *out, bool *created)
 {
@@ -520,31 +560,20 @@ static moq_result_t timeline_for(moq_media_player_t *p,
             if (!tl->used || tl->independent || !tl->has_render_group ||
                 tl->render_group != d->render_group)
                 continue;
-            if (tl->domain != domain) return MOQ_ERR_UNSUPPORTED;
-            if (domain == MOQ_MEDIA_TIME_DOMAIN_APPLICATION_MEDIA &&
-                !(tl->shared_epoch && sc->shared_epoch))
+            if (tl->domain == MOQ_MEDIA_TIME_DOMAIN_APPLICATION_MEDIA &&
+                !(sc->shared_epoch && timeline_shares_epoch(p, i)))
                 return MOQ_ERR_UNSUPPORTED;
             *out = i;
             return MOQ_OK;
         }
     }
-    for (uint32_t i = 0; i < p->max_tracks; i++) {
-        player_timeline_t *tl = &p->timelines[i];
-        if (tl->used) continue;
-        memset(tl, 0, sizeof(*tl));
-        tl->used = true;
-        tl->id = ++p->next_timeline_id;
-        if (tl->id == 0) tl->id = ++p->next_timeline_id;
-        tl->domain = domain;
-        tl->independent = sc->independent_timing || !d->has_render_group;
-        tl->has_render_group = d->has_render_group;
-        tl->render_group = d->render_group;
-        tl->shared_epoch = sc->shared_epoch;
-        *out = i;
-        *created = true;
-        return MOQ_OK;
-    }
-    return MOQ_ERR_LIMIT;
+    player_timeline_t *tl = timeline_new(p, out);
+    if (!tl) return MOQ_ERR_LIMIT;
+    tl->independent = sc->independent_timing || !d->has_render_group;
+    tl->has_render_group = d->has_render_group;
+    tl->render_group = d->render_group;
+    *created = true;
+    return MOQ_OK;
 }
 
 static void timeline_leave(moq_media_player_t *p, uint32_t index)
@@ -582,10 +611,9 @@ static moq_result_t player_select(moq_media_player_t *p, moq_media_track_t *trac
             slot = i;
     if (slot == UINT32_MAX) return MOQ_ERR_LIMIT;
 
-    uint32_t domain = track_domain(p, &d);
     uint32_t tl;
     bool created;
-    rc = timeline_for(p, &d, domain, sc, &tl, &created);
+    rc = timeline_for(p, &d, sc, &tl, &created);
     if (rc != MOQ_OK) return rc;
 
     bool video = d.info.media_type == MOQ_MEDIA_TYPE_VIDEO;
@@ -639,7 +667,6 @@ static moq_result_t player_select(moq_media_player_t *p, moq_media_track_t *trac
     t->eng = eng;
     t->eng_live = true;
     t->timeline = tl;
-    t->domain = domain;
     t->media_type = (uint32_t)d.info.media_type;
     t->timescale = d.info.timescale;
     t->requires_config = requires_config;
@@ -836,6 +863,9 @@ static bool auto_candidate(moq_media_player_t *p, moq_media_track_t *track,
     return track_supported(p, d, &requires_config) == MOQ_OK;
 }
 
+static void timeline_leave(moq_media_player_t *p, uint32_t index);
+static void track_release(moq_media_player_t *p, uint32_t index, bool unsubscribe);
+
 /* Of an alternate group's members (indices into d), the one AUTO plays: a
  * preferred language match first, then the middle of the bitrate ladder.
  * `idx` has room for every member. */
@@ -865,6 +895,87 @@ static size_t alt_pick(const moq_media_player_t *p, const moq_media_track_desc_t
         idx[j] = v;
     }
     return idx[(k - 1) / 2];
+}
+
+/* The tracks of a render group cannot share a timeline: say so. */
+static void report_unsynced(moq_media_player_t *p, const player_timeline_t *tl,
+                            uint32_t reason)
+{
+    moq_media_player_event_t ev = ev_make(
+        p->timing_policy == MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT
+            ? MOQ_MEDIA_PLAYER_EVENT_TIMING_INDEPENDENT
+            : MOQ_MEDIA_PLAYER_EVENT_SYNC_UNAVAILABLE,
+        NULL, DETAIL(sync));
+    ev.u.sync.has_render_group = tl->has_render_group;
+    ev.u.sync.render_group = tl->render_group;
+    ev.u.sync.reason = reason;
+    ev_push(p, &ev);
+}
+
+/* A track none of whose objects was dated yet leaves the timeline it shares:
+ * for one of its own, or, where the policy requires sync, altogether. */
+static void track_part(moq_media_player_t *p, uint32_t index)
+{
+    player_track_t *t = &p->tracks[index];
+    const player_timeline_t from = p->timelines[t->timeline];
+    uint32_t at;
+    player_timeline_t *tl = p->timing_policy == MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT
+                                ? timeline_new(p, &at) : NULL;
+    if (!tl) {
+        moq_media_track_t *track = t->track;
+        track_release(p, index, true);
+        announce_available(p, track);
+        return;
+    }
+    tl->independent = true;
+    tl->has_render_group = from.has_render_group;
+    tl->render_group = from.render_group;
+    tl->members = 1;
+    timeline_leave(p, t->timeline);
+    t->timeline = at;
+    t->sel_independent = true;
+}
+
+/* An object of the track (at `index`) is dated in `domain`. The first dated
+ * object of a timeline settles its domain. The wall clock is always shared;
+ * tracks in media time share a timeline only when each asserted a shared
+ * epoch, and none does with one on the wall clock. Nothing of a track is out
+ * before its first dated object (the engine drops an undated one,
+ * MISSING_TIMESTAMP), so it can still leave then. false: the object
+ * does not go in, because its track left (track_of tells) or because the
+ * track is on the other clock. */
+static bool settle_domain(moq_media_player_t *p, uint32_t index, uint32_t domain)
+{
+    player_track_t *t = &p->tracks[index];
+    uint32_t at = t->timeline;
+    player_timeline_t *tl = &p->timelines[at];
+    if (tl->domain == MOQ_MEDIA_TIME_DOMAIN_NONE) {
+        if (domain == MOQ_MEDIA_TIME_DOMAIN_APPLICATION_MEDIA &&
+            timeline_is_shared(p, index) && !timeline_shares_epoch(p, at)) {
+            report_unsynced(p, tl, MOQ_MEDIA_PLAYER_SYNC_NO_SHARED_EPOCH);
+            for (uint32_t i = 0; i < p->max_tracks; i++) {
+                const player_track_t *x = &p->tracks[i];
+                if (i != index && x->used && x->timeline == at && !x->drained &&
+                    !x->end_owed && !x->end_emitted)
+                    track_part(p, i);
+            }
+            if (p->timing_policy != MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT) {
+                track_part(p, index);
+                return false;
+            }
+            tl->independent = true;
+            t->sel_independent = true;
+        }
+        tl->domain = domain;
+    } else if (tl->domain != domain) {
+        if (t->dated || !timeline_is_shared(p, index)) return false;
+        report_unsynced(p, tl, MOQ_MEDIA_PLAYER_SYNC_MIXED_DOMAINS);
+        track_part(p, index);
+        if (p->timing_policy != MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT) return false;
+        p->timelines[t->timeline].domain = domain;
+    }
+    t->dated = true;
+    return true;
 }
 
 /* AUTO over every announced track. MOQ_ERR_NOMEM when its scratch cannot
@@ -923,43 +1034,12 @@ static moq_result_t auto_select(moq_media_player_t *p)
             d[members[k]].has_alt_group = false;   /* decided */
         }
     }
-    /* One timeline needs one domain, and application media time needs the
-     * shared-epoch assertion. */
-    size_t chosen = 0;
-    bool unix_seen = false, app_seen = false;
-    for (size_t i = 0; i < n; i++) {
-        if (!cand[i]) continue;
-        chosen++;
-        if (track_domain(p, &d[i]) == MOQ_MEDIA_TIME_DOMAIN_UNIX_US) unix_seen = true;
-        else app_seen = true;
-    }
-    uint32_t reason = 0;
-    if (chosen > 1 && unix_seen && app_seen) reason = MOQ_MEDIA_PLAYER_SYNC_MIXED_DOMAINS;
-    else if (chosen > 1 && app_seen && !p->assume_shared_epoch)
-        reason = MOQ_MEDIA_PLAYER_SYNC_NO_SHARED_EPOCH;
-    bool independent = false;
-    if (reason) {
-        moq_media_player_event_kind_t kind =
-            p->timing_policy == MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT
-                ? MOQ_MEDIA_PLAYER_EVENT_TIMING_INDEPENDENT
-                : MOQ_MEDIA_PLAYER_EVENT_SYNC_UNAVAILABLE;
-        moq_media_player_event_t ev = ev_make(kind, NULL, DETAIL(sync));
-        ev.u.sync.has_render_group = have_group;
-        ev.u.sync.render_group = have_group ? group : 0;
-        ev.u.sync.reason = reason;
-        ev_push(p, &ev);
-        if (p->timing_policy != MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT) {
-            for (size_t i = 0; i < n; i++) cand[i] = false;
-        }
-        independent = true;
-    }
     /* A chosen track that cannot be selected is counted and stays
      * available. */
     for (size_t i = 0; i < n; i++) {
         if (!cand[i]) continue;
         moq_media_player_select_cfg_t sc;
         moq_media_player_select_cfg_init(&sc);
-        sc.independent_timing = independent;
         sc.shared_epoch = p->assume_shared_epoch;
         if (player_select(p, p->known[i], &sc) != MOQ_OK) p->stats.selections_failed++;
     }
@@ -1274,7 +1354,12 @@ static void take_object(moq_media_player_t *p, moq_media_object_t *obj,
                                       sizeof(moq_media_metadata_t);
     if (has_md && obj->status == MOQ_OBJECT_NORMAL &&
         obj->metadata.time_domain != MOQ_MEDIA_TIME_DOMAIN_NONE &&
-        obj->metadata.time_domain != t->domain) {
+        !settle_domain(p, index, obj->metadata.time_domain)) {
+        if (!track_of(p, obj->track, NULL)) {
+            p->stats.objects_discarded++;
+            moq_media_object_cleanup(obj);
+            return;
+        }
         player_refuse(p, t, MOQ_MEDIA_PLAYER_DROP_TIME_DOMAIN, obj->group_id,
                       obj->object_id, now_us);
         moq_media_object_cleanup(obj);

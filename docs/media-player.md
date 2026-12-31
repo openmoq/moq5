@@ -96,10 +96,13 @@ The tracks of one render group share one timeline only when their
 timestamps share a domain: all wall-clock (LOC without a Timescale, every
 draft-16/18 track) or all application media time with the shared epoch
 asserted (`select_cfg.shared_epoch`, or `cfg.assume_shared_epoch` under
-AUTO). Otherwise a manual selection is refused unless it asks for
-`independent_timing`. AUTO reports `SYNC_UNAVAILABLE` and selects none of
-that group, or, with `MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT`, selects it on
-separate timelines and reports `TIMING_INDEPENDENT`.
+AUTO). On draft 22 the first dated object decides which it is, not the
+catalog's `timescale`. If the tracks then cannot share a timeline, the player
+deselects them, reports `SYNC_UNAVAILABLE` and announces them with
+`TRACK_AVAILABLE` again, so you can select one, or each with
+`independent_timing`. With `MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT` it gives each
+its own timeline instead and reports `TIMING_INDEPENDENT`. Either can come
+after `READY`.
 
 ## How a track ends
 

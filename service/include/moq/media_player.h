@@ -95,10 +95,12 @@ typedef uint32_t moq_media_selection_mode_t;
 #define MOQ_MEDIA_SELECTION_AUTO   1u
 #define MOQ_MEDIA_SELECTION_MANUAL 2u
 
-/* Whether AUTO may select a render group whose tracks cannot share one
- * timeline. REQUIRE_SYNC (the default) does not select it and reports
- * SYNC_UNAVAILABLE; ALLOW_INDEPENDENT selects it with a timeline per track
- * and reports TIMING_INDEPENDENT. */
+/* What becomes of a render group whose tracks turn out not to share one
+ * timeline (see select_track). REQUIRE_SYNC (the default) deselects them,
+ * reports SYNC_UNAVAILABLE and announces each with TRACK_AVAILABLE again;
+ * ALLOW_INDEPENDENT gives each a timeline of its own and reports
+ * TIMING_INDEPENDENT. On draft 22 only the media tells, so either may follow
+ * READY. */
 typedef uint32_t moq_media_timing_policy_t;
 #define MOQ_MEDIA_TIMING_REQUIRE_SYNC      1u
 #define MOQ_MEDIA_TIMING_ALLOW_INDEPENDENT 2u
@@ -146,8 +148,8 @@ typedef struct moq_media_player_cfg {
     uint64_t max_held_bytes;
     /* AUTO: treat a render group whose tracks are all in application media
      * time (LOC with a Timescale) as one timeline: the application asserts
-     * they share an epoch. false: such a group of more than one track is
-     * not selected. */
+     * they share an epoch. false: such a group of more than one track goes
+     * by timing_policy. */
     bool     assume_shared_epoch;
 } moq_media_player_cfg_t;
 
@@ -238,11 +240,15 @@ MOQ_API void moq_media_player_select_cfg_init_sized(
  * track without one is a group by itself) share one timeline when their
  * timestamps share a domain: all wall-clock (LOC without a Timescale, and
  * every draft-16/18 track), or all application media time (LOC with a
- * Timescale) with shared_epoch asserted by each. A track that would join a
- * group's timeline otherwise is refused with MOQ_ERR_UNSUPPORTED unless it
- * asks for independent_timing. On draft 22 a track's domain is known from
- * its catalog Timescale; an object in another domain is dropped
- * (DROP{TIME_DOMAIN}).
+ * Timescale, the object's own or its track's) with shared_epoch asserted by
+ * each. On draft 22 the first dated object of a timeline settles its domain;
+ * the catalog's timescale does not. When the tracks then cannot share it,
+ * cfg.timing_policy decides: every track leaves when it is media time without
+ * the assertion (SYNC_NO_SHARED_EPOCH), and a track that comes on the other
+ * clock leaves alone (SYNC_MIXED_DOMAINS). A track that would join a timeline
+ * already in media time without the assertion is refused with
+ * MOQ_ERR_UNSUPPORTED unless it asks for independent_timing. Later objects of
+ * a track in the other domain are dropped (DROP{TIME_DOMAIN}).
  *
  * Results: MOQ_OK; MOQ_ERR_INVAL for NULL, a bad struct_size, an unknown
  * start mode or a handle the receiver does not own; MOQ_ERR_UNSUPPORTED for
@@ -457,8 +463,8 @@ typedef uint32_t moq_media_player_event_kind_t;
 #define MOQ_MEDIA_PLAYER_EVENT_STALL               11u /* video waits for an entry */
 #define MOQ_MEDIA_PLAYER_EVENT_ENDED               14u /* every selected track ended */
 #define MOQ_MEDIA_PLAYER_EVENT_CLOSED              15u /* the player closed */
-#define MOQ_MEDIA_PLAYER_EVENT_TIMING_INDEPENDENT  16u /* AUTO, ALLOW_INDEPENDENT */
-#define MOQ_MEDIA_PLAYER_EVENT_SYNC_UNAVAILABLE    17u /* AUTO left a group out */
+#define MOQ_MEDIA_PLAYER_EVENT_TIMING_INDEPENDENT  16u /* ALLOW_INDEPENDENT: split */
+#define MOQ_MEDIA_PLAYER_EVENT_SYNC_UNAVAILABLE    17u /* REQUIRE_SYNC: tracks left out */
 #define MOQ_MEDIA_PLAYER_EVENT_KNOWLEDGE_FORGOTTEN 18u /* absence demoted */
 #define MOQ_MEDIA_PLAYER_EVENT_TRACK_REPLACED      19u /* a new handle replaces it */
 
@@ -470,7 +476,7 @@ typedef uint32_t moq_media_player_event_kind_t;
 #define MOQ_MEDIA_PLAYER_DROP_CONFIGURATION_MISSING 67u /* no decoder config yet */
 #define MOQ_MEDIA_PLAYER_DROP_MALFORMED       68u /* the engine refused it */
 
-/* Why AUTO left a render group out, or timed it independently. */
+/* Why tracks of a render group were left out, or timed independently. */
 #define MOQ_MEDIA_PLAYER_SYNC_MIXED_DOMAINS     1u
 #define MOQ_MEDIA_PLAYER_SYNC_NO_SHARED_EPOCH   2u
 
