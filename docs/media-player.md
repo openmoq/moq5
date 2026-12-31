@@ -222,7 +222,7 @@ player loop over a relay: AUTO selection, or MANUAL with `--track NAME`; one
 owner thread; every output kind handled and released; decoder-queue feedback
 (`--decoder-stall`). It has no decoder. With `--finite` it succeeds only when
 every track ends `PEER_END_OF_TRACK`/`COMPLETE` before its deadline, and
-`--dump DIR` writes each track's units, their boundaries and timestamps, and
+`--dump DIR` (created if need be) writes each track's units, their boundaries and timestamps, and
 its decoder configurations. `scripts/check_media_player_dump.py` decodes a
 dump and compares it with the published file (frames, AAC packets, timestamp
 spacing, A/V offset), and `scripts/live_media_player_cases.sh` runs a table of

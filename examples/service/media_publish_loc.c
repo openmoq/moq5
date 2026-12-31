@@ -35,6 +35,8 @@
 #include <moq/media_sender.h>
 #include <moq/rcbuf.h>
 
+#include "../common/moq_example_connect.h"
+
 #include "../common/moq_example_args.h"
 
 #include <signal.h>
@@ -464,6 +466,7 @@ int main(int argc, char **argv)
         status = 1;
     }
 
+    if (!moq_example_had_session(ep, url)) status = 1;
     fprintf(stderr, "done: sent=%llu dropped=%llu%s\n", st.sent, st.dropped,
             status ? " (end not completed)" : "");
 

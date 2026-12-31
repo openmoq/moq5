@@ -81,11 +81,17 @@
 
 #include "../common/moq_example_term.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>   /* _mkdir */
+#else
+#include <sys/stat.h>
+#endif
 #include <time.h>
 
 static volatile sig_atomic_t g_stop = 0;
@@ -415,6 +421,21 @@ static void report_decoder_queue(moq_media_player_t *p, uint32_t depth, uint64_t
     }
 }
 
+/* Create the directory; one that is there already will do. */
+static bool make_dir(const char *path)
+{
+#ifdef _WIN32
+    return _mkdir(path) == 0 || errno == EEXIST;
+#else
+    if (mkdir(path, 0755) == 0) return true;
+    struct stat st;
+    if (errno != EEXIST || stat(path, &st) != 0) return false;
+    if (S_ISDIR(st.st_mode)) return true;
+    errno = ENOTDIR;
+    return false;
+#endif
+}
+
 static void usage(const char *prog)
 {
     fprintf(stderr,
@@ -477,6 +498,10 @@ int main(int argc, char **argv)
             usage(argv[0]);
             return 2;
         }
+    }
+    if (dump_dir && !make_dir(dump_dir)) {
+        perror(dump_dir);
+        return 2;
     }
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -675,7 +700,12 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < 80; i++)
         if (drop_reasons[i])
             printf("  drop reason %u: %llu\n", i, (unsigned long long)drop_reasons[i]);
-    if (g_track_count == 0) failed = true;
+    if (g_track_count == 0) {
+        failed = true;
+        if (strchr(argv[2], '-') && !strchr(argv[2], '/'))
+            fprintf(stderr, "nothing under the one-field namespace \"%s\": a "
+                    "namespace another tool writes as a-b is a/b here\n", argv[2]);
+    }
     for (size_t i = 0; i < g_track_count; i++) {
         track_tally_t *t = &g_tracks[i];
         fputs("track ", stdout);

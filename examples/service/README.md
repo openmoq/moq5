@@ -6,32 +6,62 @@ the library.
 
 ## Quick start
 
-You need C and C++ compilers, CMake 3.20+, Make, OpenSSL development files,
-a picoquic source checkout, and a built or installed picotls with OpenSSL
-support. Replace the two dependency paths below, then run from the MOQ5
-repository root. CMake builds picoquic from the source checkout.
+You need C and C++ compilers, CMake 3.20+, Make, Git, `pkg-config`, and
+OpenSSL development files. On Debian or Ubuntu:
 
 ```sh
-cmake --preset rc-static -DCMAKE_BUILD_TYPE=Release \
-    -DMOQ_BUILD_SERVICE=ON -DMOQ_BUILD_MSF=ON \
-    -DMOQ_BUILD_ADAPTER_PICOQUIC=ON -DMOQ_BUILD_PQ_THREADED=ON \
-    -DMOQ_PICOQUIC_SOURCE_DIR=/path/to/picoquic \
-    -DMOQ_PICOTLS_PREFIX=/path/to/picotls/build
-cmake --build build/rc-static --target moq_example_media_send moq_example_media_receive
+sudo apt-get install -y gcc g++ cmake make libssl-dev git pkg-config
 ```
 
-Use a relay that accepts raw QUIC and has a trusted TLS certificate. Replace
-`relay.example.com:4433` with its address. Start the sender in one terminal:
+On macOS with Homebrew OpenSSL, set
+`export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"` first.
+
+From the MOQ5 repository root, fetch and build the pinned `picoquic` and
+`picotls` dependencies, then configure and build:
 
 ```sh
-./build/rc-static/examples/service/moq_example_media_send \
+eval "$(scripts/setup_picoquic_deps.sh)"
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    -DMOQ_BUILD_TESTS=OFF \
+    -DMOQ_BUILD_SERVICE=ON -DMOQ_BUILD_MSF=ON -DMOQ_BUILD_PLAYBACK=ON \
+    -DMOQ_BUILD_ADAPTER_PICOQUIC=ON -DMOQ_BUILD_PQ_THREADED=ON \
+    -DMOQ_PICOQUIC_SOURCE_DIR="$MOQ_PICOQUIC_SOURCE_DIR" \
+    -DMOQ_PICOTLS_PREFIX="$MOQ_PICOTLS_PREFIX"
+cmake --build build -j
+```
+
+- Add `-DBUILD_SHARED_LIBS=ON` to build shared libraries (the default is
+  static).
+- Add `-DMOQ_BUILD_ADAPTER_PICO_WT=ON -DMOQ_BUILD_PICO_WT_MANAGED=ON` for
+  WebTransport (`https://host:port/path`).
+
+Install once the full build above finishes (defaults to `/usr/local`; pass
+`--prefix /your/prefix` to install elsewhere without `sudo`):
+
+```sh
+sudo cmake --install build
+```
+
+On Linux, after installing shared libraries into `/usr/local`, update the
+dynamic linker cache:
+
+```sh
+sudo ldconfig
+```
+
+To try the examples, use a relay that accepts raw QUIC and has a trusted TLS
+certificate. Replace `relay.example.com:4433` with its address. Start the
+sender in one terminal:
+
+```sh
+./build/examples/service/moq_example_media_send \
     moqt://relay.example.com:4433 example video
 ```
 
 Start the receiver in another terminal:
 
 ```sh
-./build/rc-static/examples/service/moq_example_media_receive \
+./build/examples/service/moq_example_media_receive \
     moqt://relay.example.com:4433 example
 ```
 
@@ -40,9 +70,11 @@ uses placeholder payloads to demonstrate delivery; they are not playable
 video. Stop either example with Ctrl+C.
 
 For a local relay with a self-signed certificate, append
-`--insecure-skip-verify` to both commands. For WebTransport, a player, or an
-installed SDK, see [Building](#building). The [run examples](#run-against-a-test-relay)
-also show publishing H.264 from FFmpeg.
+`--insecure-skip-verify` to both commands. See
+[run examples](#run-against-a-test-relay) for namespaces, FFmpeg publishing,
+the player example and draft selection, and
+[consuming an installed libmoq5](#consuming-an-installed-libmoq5-meson--pkg-config)
+for `pkg-config` and Meson.
 
 ## Using the examples
 
@@ -344,28 +376,20 @@ the negotiated draft:
 ### Compile only (no transport)
 
 The examples link only `moq::service`. `MOQ_BUILD_SERVICE` requires
-`MOQ_BUILD_MSF` (the media-object normalizer is on by default), so:
+`MOQ_BUILD_MSF` (the media-object normalizer is on by default), so to compile
+without any transport dependency:
 
-```
-cmake --preset rc-static -DMOQ_BUILD_SERVICE=ON -DMOQ_BUILD_MSF=ON
-cmake --build build/rc-static --target moq_example_media_receive moq_example_media_send
+```sh
+cmake -S . -B build -DMOQ_BUILD_TESTS=OFF -DMOQ_BUILD_SERVICE=ON -DMOQ_BUILD_MSF=ON
+cmake --build build --target moq_example_media_receive moq_example_media_send
 ```
 
-Add `-DMOQ_BUILD_MEDIA_OBJECT=ON -DMOQ_BUILD_PLAYBACK=ON` and the
-`moq_example_media_player` target for the player example.
+Add `-DMOQ_BUILD_PLAYBACK=ON` and the `moq_example_media_player` target for
+the player example.
 
 This builds the binaries, but with no transport facade compiled in `connect()`
-returns `MOQ_ERR_UNSUPPORTED` at runtime.
-
-### Build to actually connect (raw QUIC via picoquic)
-
-Follow the [quick start](#quick-start) above to build the sender and receiver
-with the picoquic adapter and threaded facade.
-
-For WebTransport, add `-DMOQ_BUILD_ADAPTER_PICO_WT=ON` and
-`-DMOQ_BUILD_PICO_WT_MANAGED=ON` to those options and use an
-`https://host:port/path` URL. Keep the picoquic adapter enabled and supply the
-same picoquic source and picotls paths.
+returns `MOQ_ERR_UNSUPPORTED` at runtime. For a working build and install,
+follow [Quick start](#quick-start).
 
 ### Run (against a test relay)
 
@@ -373,36 +397,49 @@ TLS certificate verification is on by default — point these at a relay with a
 trusted certificate. For a **local self-signed** test relay, append
 `--insecure-skip-verify` (testing only):
 
+```sh
+./build/examples/service/moq_example_media_send    moqt://127.0.0.1:4433 example video --insecure-skip-verify
+./build/examples/service/moq_example_media_receive moqt://127.0.0.1:4433 example       --insecure-skip-verify
 ```
-./build/rc-static/examples/service/moq_example_media_send    moqt://localhost:4433 example video --insecure-skip-verify
-./build/rc-static/examples/service/moq_example_media_receive moqt://localhost:4433 example       --insecure-skip-verify
-```
+
+Without `--draft`, `moq_example_media_receive` and `moq_example_media_player`
+negotiate the highest common draft; `--draft` offers exactly `16`, `18` or
+`22`.
+
+**Namespaces:** these examples split `<namespace>` into tuple fields at `/`
+(`demo/live` is the two-field namespace `demo`, `live`). Tools that take the
+MOQT serialized name format (draft-ietf-moq-transport-22 §8.8) — such as
+FFmpeg's `-moq_namespace` — join namespace fields with `-` (and separate a
+track name with `--`). So FFmpeg's `-moq_namespace demo-live` is `demo/live`
+here; passing `demo-live` subscribes to the single-field namespace `demo-live`
+and finds nothing.
 
 `moq_example_media_publish_loc` (real H.264 from stdin) takes the same flag and
 the same secure default; `[track]` and `--insecure-skip-verify` may appear in
 either order:
 
-```
+```sh
 ffmpeg ... -f h264 pipe:1 \
-  | ./build/rc-static/examples/service/moq_example_media_publish_loc \
-      moqt://localhost:4433 example video --insecure-skip-verify
+  | ./build/examples/service/moq_example_media_publish_loc \
+      moqt://127.0.0.1:4433 example video --insecure-skip-verify
 ```
 
 Play what is published with the player example: AUTO selection, or name the
 tracks to play (each track without a catalog render group gets a timeline of
 its own):
 
-```
-./build/rc-static/examples/service/moq_example_media_player moqt://localhost:4433 example \
+```sh
+./build/examples/service/moq_example_media_player moqt://127.0.0.1:4433 example \
     --insecure-skip-verify
-./build/rc-static/examples/service/moq_example_media_player moqt://localhost:4433 example \
+./build/examples/service/moq_example_media_player moqt://127.0.0.1:4433 example \
     --track video --track audio --seconds 60 --insecure-skip-verify
 ```
 
 For a finite publication, `--finite --dump DIR` turns it into a check: it
 succeeds only if every track ends by the publisher's END_OF_TRACK with every
 location settled, and writes each track's units with their boundaries and
-decoder configurations. `scripts/check_media_player_dump.py` then decodes the
+decoder configurations. `DIR` is created if need be; files already in it are
+never overwritten. `scripts/check_media_player_dump.py` then decodes the
 dump and compares it with the published file, and
 `scripts/live_media_player_cases.sh` runs a table of such cases (drafts,
 transports, media, joins, interruption, publisher loss, decoder pressure)

@@ -40,7 +40,8 @@ is disabled.
 
 An installed MsQuic CMake package can be selected with `msquic_DIR`. For a
 private source build, run this from the repository root (requires Git, CMake,
-a C/C++ toolchain, Perl and make; Linux also needs libnuma development headers):
+a C/C++ toolchain, Perl, Python 3 and make; Linux also needs libnuma
+development headers):
 
 ```sh
 bash scripts/setup_msquic_deps.sh

@@ -98,6 +98,49 @@ def read_units(dump, name):
     return units, configs, blob
 
 
+def annex_b(units, blob, configs):
+    """The units as an Annex B stream. A generation whose configuration is an
+    avcC (ISO 14496-15: it starts with version 1) has length-prefixed NAL
+    units and its parameter sets in the configuration: they go in where the
+    generation starts. A generation without one (a discontinuity starts it)
+    keeps the one before. Any other is Annex B already."""
+    start = b"\0\0\0\1"
+    out, last = [], None
+    for u in units:
+        gens = [g for g in configs if g <= u["gen"]]
+        cfg, data = configs[max(gens)] if gens else b"", blob[u["off"]:u["off"] + u["len"]]
+        if cfg[:1] != b"\1" or len(cfg) < 7:
+            out.append(data)
+            last = u["gen"]
+            continue
+        if u["gen"] != last:
+            pos = 5
+            for mask in (0x1F, 0xFF):           # SPS count, then PPS count
+                count, pos = cfg[pos] & mask, pos + 1
+                for _ in range(count):
+                    n = int.from_bytes(cfg[pos:pos + 2], "big")
+                    out.append(start + cfg[pos + 2:pos + 2 + n])
+                    pos += 2 + n
+            last = u["gen"]
+        size, pos = (cfg[4] & 3) + 1, 0
+        while pos + size <= len(data):
+            n = int.from_bytes(data[pos:pos + size], "big")
+            out.append(start + data[pos + size:pos + size + n])
+            pos += size + n
+    return b"".join(out)
+
+
+def config_bytes(dump, name, gens):
+    """The decoder configuration of each generation that has a file."""
+    configs = {}
+    for gen in gens:
+        path = os.path.join(dump, "%s.config.%d" % (name, gen))
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                configs[gen] = f.read()
+    return configs
+
+
 def ref_packets(source, sel):
     """Reference packets of the first stream of `sel` ("v" or "a"):
     pts in microseconds (presentation order as stored) and sizes."""
@@ -225,7 +268,8 @@ def check_video(source, dump, name, expect_start):
     units, configs, blob = read_units(dump, name)
     ok = check_common(units, configs, dump, name, res)
     res["received_units"] = len(units)
-    got = framemd5(["-f", "h264", "-i", "-"], blob)
+    got = framemd5(["-f", "h264", "-i", "-"],
+                   annex_b(units, blob, config_bytes(dump, name, configs)))
     ref = framemd5(["-i", source, "-map", "0:v:0"])
     res["decoded_frames"] = len(got)
     res["reference_frames"] = len(ref)
@@ -321,6 +365,16 @@ def self_test():
             fails += 1
             print("FAIL %s: got %r, want %r" % (what, got, want), file=sys.stderr)
 
+    # Annex B passes as it is; avcC gets its parameter sets and start codes.
+    raw = b"\0\0\0\1\x65ab"
+    expect("annex b", annex_b([dict(off=0, len=len(raw), gen=1)], raw, {1: b""}), raw)
+    avcc = b"\1\x64\0\x1f\xff\xe1\0\2\x67S\1\0\2\x68P"
+    unit = b"\0\0\0\3\x65ab\0\0\0\2\x41c"
+    expect("avcc", annex_b([dict(off=0, len=len(unit), gen=1)], unit, {1: avcc}),
+           b"\0\0\0\1\x67S\0\0\0\1\x68P\0\0\0\1\x65ab\0\0\0\1\x41c")
+    two = [dict(off=0, len=len(unit), gen=1), dict(off=0, len=len(unit), gen=2)]
+    once = b"\0\0\0\1\x67S\0\0\0\1\x68P\0\0\0\1\x65ab\0\0\0\1\x41c"
+    expect("avcc after a discontinuity", annex_b(two, unit, {1: avcc}), once * 2)
     # Distinct content: one candidate, decided by content.
     ref = list("abcdefgh")
     res = {}

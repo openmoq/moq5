@@ -28,6 +28,7 @@
 #include <moq/endpoint.h>
 #include <moq/media_receiver.h>
 
+#include "../common/moq_example_connect.h"
 #include "../common/moq_example_term.h"
 
 #include <signal.h>
@@ -72,10 +73,10 @@ static void print_usage(const char *prog)
 {
     fprintf(stderr,
         "usage: %s <url> <namespace> [track] [--insecure-skip-verify]\n"
-        "       [--backend NAME] [--draft 16|18]\n"
+        "       [--backend NAME] [--draft 16|18|22]\n"
         "  --backend NAME  auto|picoquic|msquic|mvfst|proxygen|"
         "wtquic-msquic|wtquic-network\n"
-        "  --draft N       offer exactly draft 16 or 18; omit to negotiate\n"
+        "  --draft N       offer exactly draft N; omit to negotiate\n"
         "  --insecure-skip-verify  disable TLS certificate verification\n"
         "                          (LOCAL/self-signed testing ONLY)\n",
         prog);
@@ -103,7 +104,7 @@ static int parse_draft(const char *s)
     if (!s || !*s) return 0;
     char *end = NULL;
     long v = strtol(s, &end, 10);
-    if (*end != '\0' || (v != 16 && v != 18)) return -1;
+    if (*end != '\0' || (v != 16 && v != 18 && v != 22)) return -1;
     return (int)v;
 }
 
@@ -356,10 +357,14 @@ int main(int argc, char **argv)
     }
 
     printf("received %llu objects\n", objects);
+    bool connected = moq_example_had_session(ep, url);
+    if (connected && objects == 0 && strchr(argv[2], '-') && !strchr(argv[2], '/'))
+        printf("nothing under the one-field namespace \"%s\": a namespace another "
+               "tool writes as a-b is a/b here\n", argv[2]);
 
     /* 4. Teardown: destroy the child before stopping/destroying the endpoint. */
     moq_media_receiver_destroy(rx);
     moq_endpoint_stop(ep);
     moq_endpoint_destroy(ep);
-    return 0;
+    return connected ? 0 : 1;
 }

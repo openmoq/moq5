@@ -55,8 +55,9 @@
 # --self-test checks patching, the patch consumers and the compiler policy
 # with offline fixtures.
 #
-# Requires: git, cmake, a C compiler, and OpenSSL dev headers
-# (Ubuntu: apt-get install -y libssl-dev cmake).
+# Requires: git, cmake, make, pkg-config, C and C++ compilers, and OpenSSL
+# dev headers (Debian/Ubuntu: apt-get install -y gcc g++ cmake make
+# libssl-dev git pkg-config).
 # --self-test additionally requires Ninja and CMake 3.20 or newer.
 # Multi-config CMake component imports and the unresolved multi-config
 # picotls pkg-config directory boundary are distinct; see

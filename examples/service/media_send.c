@@ -25,6 +25,8 @@
 #include <moq/media_sender.h>
 #include <moq/rcbuf.h>
 
+#include "../common/moq_example_connect.h"
+
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -243,8 +245,6 @@ int main(int argc, char **argv)
 #endif
     }
 
-    printf("wrote %llu objects\n", sent);
-
     /* 5. Teardown. End the finite track, then drain while the sender is still
      * attached: destroying it first would discard what it still has queued,
      * the end-of-track marker included. The drain returns once the sender's
@@ -256,8 +256,10 @@ int main(int argc, char **argv)
     if (er != MOQ_OK && er != MOQ_ERR_CLOSED && er != MOQ_ERR_INTERRUPTED)
         fprintf(stderr, "end_track failed: %d\n", (int)er);
     drain_before_stop(ep);
+    bool connected = moq_example_had_session(ep, url);
+    if (connected) printf("wrote %llu objects\n", sent);
     moq_media_sender_destroy(tx);
     moq_endpoint_stop(ep);
     moq_endpoint_destroy(ep);
-    return 0;
+    return connected ? 0 : 1;
 }
