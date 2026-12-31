@@ -818,10 +818,10 @@ retrieve_cache_front(moqr_bind_t *b, moqr_retrieve_cursor_t *c, uint64_t now_us,
         } else if (it->kind == MOQR_FETCH_ITEM_OBJECT) {
             *kind = RETRIEVE_CACHE_OBJECT;
         } else {
-            /* An Object still arriving here: a standalone FETCH waits for
-             * it to complete (draft-22 3.2); a fill retrieves it. */
-            *kind = c->request.standalone ? RETRIEVE_CACHE_PENDING
-                                          : RETRIEVE_CACHE_MISSING;
+            /* An Object still arriving here is delivered in full as it
+             * completes (draft-22 3.2), not asked for again: its publisher
+             * need not be able to answer a FETCH for it. */
+            *kind = RETRIEVE_CACHE_PENDING;
         }
         break;
     case MOQR_FETCH_ITEM_MARKER:

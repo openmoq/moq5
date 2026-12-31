@@ -1105,14 +1105,35 @@ sf_write_data(sfrig_t *r, sfconn_t *pub, moq_subgroup_handle_t sgh, uint8_t b0,
     moq_rcbuf_decref(pl);
 }
 
-/* The owner's Largest Object is an Object still arriving: a fill on the other
- * shard is bounded by it (the owner's acceptance reports it) and retrieves it
- * from the owner, which waits for it as for any Object it does not hold yet
- * and answers it whole once it completes -- or, if it is still arriving at
+/* The origin refuses every FETCH the relay sends it, as a publisher that keeps
+ * nothing of its media does. Returns how many there were. */
+static unsigned
+sf_refuse_fetches(sfrig_t *r, sfconn_t *pub)
+{
+    unsigned n = 0;
+    moq_event_t ev;
+    while (moq_session_poll_events(pub->peer, &ev, 1) == 1) {
+        if (ev.kind == MOQ_EVENT_FETCH_REQUEST) {
+            moq_reject_fetch_cfg_t rc;
+            moq_reject_fetch_cfg_init_sized(&rc, sizeof(rc));
+            rc.error_code = MOQ_REQUEST_ERROR_DOES_NOT_EXIST;
+            SF_CHECK(r, moq_session_reject_fetch(pub->peer, ev.u.fetch_request.fetch,
+                                                 &rc, r->now) == MOQ_OK);
+            n++;
+        }
+        moq_event_cleanup(&ev);
+    }
+    return n;
+}
+
+/* The owner's Largest Object is an Object still arriving: a fill on either
+ * shard is bounded by it (the owner's acceptance reports it) and gets it from
+ * the owner, which waits for it (draft-22 3.2) rather than ask the origin for
+ * what it is already sending, and answers it whole once it completes -- or, if it is still arriving at
  * the fill's deadline, answers its Location as a run it does not hold, which
  * the fill reports Timed-Out. */
 static int
-cross_shard_fill_in_progress(bool completes, const char *label)
+fill_in_progress(uint32_t shard, bool completes, const char *label)
 {
     ca_t a;
     ca_init(&a);
@@ -1157,13 +1178,15 @@ cross_shard_fill_in_progress(bool completes, const char *label)
     sf_write_data(&rig, o.pub, sgh, 0, 1, 2);
     sfrig_pump(&rig, 8);
 
-    sfconn_t *sub = sfrig_connect(&rig, 1);
+    sfconn_t *sub = sfrig_connect(&rig, shard);
     SF_CHECK(&rig, sub != NULL);
     sfrig_pump(&rig, 4);
     sf_subscribe_fill(&rig, sub, true, completes ? 500 : 60);
     sfps_t ps;
     memset(&ps, 0, sizeof(ps));
-    sf_run_to(&rig, sub, &ps, NULL, NULL, rig.now + 40000u);
+    sf_run_to(&rig, sub, &ps, NULL, NULL, rig.now + 20000u);
+    SF_CHECK(&rig, sf_refuse_fetches(&rig, o.pub) == 0);
+    sf_run_to(&rig, sub, &ps, NULL, NULL, rig.now + 20000u);
     SF_CHECK(&rig, ps.subscribe_ok && ps.has_largest &&
                        ps.largest_group == 0 && ps.largest_object == 1);
     SF_CHECK(&rig, ps.fill_objects == 1 && ps.fill_gaps == 0 &&
@@ -3675,9 +3698,10 @@ main(int argc, char **argv)
                                                "cross_shard_fill_track_active_earned");
     failures += cross_shard_fill_timeout_zero("cross_shard_fill_timeout_zero");
     failures += cross_shard_fetch_range("cross_shard_fetch_range");
-    failures += cross_shard_fill_in_progress(true, "cross_shard_fill_in_progress");
-    failures += cross_shard_fill_in_progress(false,
-                                             "cross_shard_fill_in_progress_deadline");
+    failures += fill_in_progress(0, true, "same_shard_fill_in_progress");
+    failures += fill_in_progress(0, false, "same_shard_fill_in_progress_deadline");
+    failures += fill_in_progress(1, true, "cross_shard_fill_in_progress");
+    failures += fill_in_progress(1, false, "cross_shard_fill_in_progress_deadline");
     failures += cross_shard_fill_split(false, "cross_shard_fill_split");
     failures += cross_shard_fill_split(true, "cross_shard_fill_split_descending");
     failures += cross_shard_answer_after_deadline(
