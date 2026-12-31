@@ -34,9 +34,34 @@ not atomic, every reference to an rcbuf stays within one shard, and incref
 aborts on overflow) is carried into the crate documentation as a section
 per header; `tests/comments.rs` holds representative lifecycle, threading
 and ownership contracts of each tier, and the preambles' phrases, to that.
-For a safe API use [`moq5-core`](../moq5-core), [`moq5-media`](../moq5-media)
-or the service crate [`moq5`](../moq5), which re-export these bindings as
-`sys`.
+For a safe API use [`moq5-core`](https://crates.io/crates/moq5-core)
+(on crates.io), or [`moq5-media`](https://github.com/openmoq/moq5/tree/main/bindings/rust/moq5-media)
+and the service crate [`moq5`](https://github.com/openmoq/moq5/tree/main/bindings/rust/moq5)
+(from the repository), which re-export these bindings as `sys`.
+
+## Installing the C library
+
+This crate links an installed MOQ5 C SDK on its own compatibility line and
+does not build the C library. Building the C core needs only a C compiler and
+CMake; building this crate also needs `pkg-config` and `libclang` (for
+`bindgen`).
+
+For the default core tier alone, from a checkout of
+[the repository](https://github.com/openmoq/moq5) at a matching release tag
+(for example, `v0.2.0` for `0.2.0`):
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+  -DMOQ_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$HOME/moq5"
+cmake --build build && cmake --install build
+```
+
+Then point Cargo at that prefix in your Rust project with
+`MOQ_PREFIX="$HOME/moq5" cargo build` (or omit `-DBUILD_SHARED_LIBS=ON` to
+install a static core archive; add `-DCMAKE_POSITION_INDEPENDENT_CODE=ON`
+when linking statically into a PIE executable or shared library). For higher
+tiers (`media`, `locmaf`, `service`, `player`) and transport adapters, see
+[the repository's build instructions](https://github.com/openmoq/moq5/tree/main/examples/service/README.md).
 
 ## One native SDK per graph
 
@@ -62,7 +87,7 @@ versions. A missing package, metadata split across two SDKs, or packages
 that disagree on their version fails the build, naming what was asked for,
 what was found and the remedy. The build script prints which tiers it bound,
 from which directory and why (shown by `cargo build -vv`, and written to
-`provenance.txt` beside the bindings). It declares `links = "moq"` and
+`provenance.txt` beside the bindings). It declares `links = "moq5"` and
 exports the include directories to dependents as `DEP_MOQ5_INCLUDE`.
 
 - `MOQ_PREFIX`: an install prefix whose `lib/pkgconfig` (and `lib64/pkgconfig`
@@ -153,7 +178,7 @@ raw-QUIC plus PicoWT managed SDK (`MOQ_BUILD_ADAPTER_PICOQUIC`,
 `MOQ_BUILD_PQ_THREADED`, `MOQ_BUILD_ADAPTER_PICO_WT`,
 `MOQ_BUILD_PICO_WT_MANAGED`) with the player and MPEG-TS; and the WTQuic
 managed SDK (`MOQ_BUILD_ADAPTER_WTQUIC`, `MOQ_BUILD_WTQUIC_MSQUIC_MANAGED`)
-without them. The rows of [`../README.md`](../README.md) ran on this
+without them. The rows of [the bindings' README](https://github.com/openmoq/moq5/tree/main/bindings/rust/README.md) ran on this
 matrix; each cell says how far that configuration was taken. Where the SDK
 carries the player, every build ran with and without the `player` feature:
 

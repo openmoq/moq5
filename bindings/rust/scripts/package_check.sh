@@ -105,6 +105,15 @@ grep -q '^src/lib.rs$' "$WORK/moq5.files"
 grep -q '^src/player.rs$' "$WORK/moq5.files"
 grep -q '^tests/compile_fail/buffer_cloned.rs$' "$WORK/moq5.files"
 grep -q '^tests/compile_fail/player_output_sent_to_thread.rs$' "$WORK/moq5.files"
+# The crates for the registry carry the license text, and no link that only
+# the repository resolves.
+for crate in moq5-sys moq5-core; do
+    grep -q '^LICENSE.txt$' "$WORK/$crate.files"
+    cmp "$HERE/../../LICENSE.txt" "$HERE/$crate/LICENSE.txt"
+    if grep -nF '](../' "$HERE/$crate/README.md"; then
+        echo "package_check.sh: the $crate README links outside its package" >&2; exit 1
+    fi
+done
 for crate in $CRATES; do
     if grep -qE 'fake|consumer/' "$WORK/$crate.files"; then
         echo "package_check.sh: the $crate package lists a test workspace file" >&2; exit 1

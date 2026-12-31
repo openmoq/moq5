@@ -18,7 +18,8 @@ Four crates, along libmoq's tiers:
   the C API states in comments. It re-exports the names of the lower
   crates, so its users need no other.
 
-All are `publish = false`; nothing is uploaded or reserved.
+`moq5-sys` and `moq5-core` are the crates meant for crates.io; `moq5-media`
+and `moq5` are `publish = false`.
 
 [`examples/quinn-subscriber`](examples/quinn-subscriber) is a small host for
 `moq5-core` over a real QUIC stack: a subscriber on

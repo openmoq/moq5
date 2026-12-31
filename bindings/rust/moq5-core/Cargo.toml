@@ -9,7 +9,6 @@ repository = "https://github.com/openmoq/moq5"
 readme = "README.md"
 keywords = ["moq", "media-over-quic", "quic", "sans-io"]
 categories = ["api-bindings", "network-programming"]
-publish = false
 
 [dependencies]
 # The core tier only: moq5-sys's default features bind and link the core.

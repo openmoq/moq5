@@ -11,7 +11,6 @@ keywords = ["moq", "media-over-quic", "ffi", "bindings"]
 categories = ["external-ffi-bindings", "multimedia"]
 links = "moq5"
 build = "build.rs"
-publish = false
 
 [features]
 # Tiers, additive: with none, the core (the session and the publisher and
