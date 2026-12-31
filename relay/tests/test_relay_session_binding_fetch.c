@@ -669,6 +669,73 @@ draft22_fill_in_progress(void)
     return rig.failures;
 }
 
+/* A late viewer is given an Object as large as the logs may hold. */
+static int
+draft22_fill_large_object(void)
+{
+    enum { LEN = 3u << 20 };
+    ca_t a;
+    relay_bind_test_ca_init(&a);
+    rig_t rig;
+    relay_bind_test_log_max_bytes = 4u << 20;
+    int made = relay_bind_test_rig_create(&rig, &a);
+    relay_bind_test_log_max_bytes = 0;
+    if (made != 0) {
+        printf("FAIL: draft22_fill_large_object rig create\n");
+        return 1;
+    }
+    conn_t *sub = relay_bind_test_rig_connect(&rig, MOQ_VERSION_DRAFT_22);
+    R_CHECK(&rig, sub != NULL);
+    relay_bind_test_rig_pump(&rig, 4);
+    moqr_binding_t pb = relay_bind_test_fetch_pub_open(&rig);
+    moqr_track_t tk = relay_bind_test_fetch_pub_track(&rig, pb, "v");
+    uint8_t *body = malloc(LEN);
+    R_CHECK(&rig, body != NULL);
+    if (body != NULL) {
+        memset(body, 0x3c, LEN);
+        moq_rcbuf_t *pl = NULL;
+        R_CHECK(&rig, moq_rcbuf_create(&a.vt, body, LEN, &pl) == 0);
+        free(body);
+        moqr_log_append_desc_t d;
+        moqr_log_append_desc_init(&d);
+        d.payload = pl;
+        d.now_us = rig.now;
+        R_CHECK(&rig, moqr_core_ingest(rig.core, tk, &d) == MOQR_OK);
+    }
+    relay_bind_test_rig_pump(&rig, 2);
+
+    moq_bytes_t nsb[1] = { B("demo") };
+    moq_location_filter_cfg_t loc, floc;
+    moq_location_filter_cfg_init(&loc);
+    loc.kind = MOQ_LOCATION_FILTER_NEXT_OBJECT;
+    moq_location_filter_cfg_init(&floc);
+    floc.kind = MOQ_LOCATION_FILTER_ABSOLUTE_START;
+    moq_fill_cfg_t fill;
+    moq_fill_cfg_init(&fill);
+    fill.location = &floc;
+    moq_subscribe_cfg_t scfg;
+    moq_subscribe_cfg_init(&scfg);
+    scfg.track_namespace = (moq_namespace_t){ .parts = nsb, .count = 1 };
+    scfg.track_name = B("v");
+    scfg.location = &loc;
+    scfg.fill = &fill;
+    moq_subscription_t h;
+    R_CHECK(&rig, moq_session_subscribe(sub->peer, &scfg, rig.now, &h) == MOQ_OK);
+    peer_state_t s_ps;
+    memset(&s_ps, 0, sizeof(s_ps));
+    for (unsigned i = 0; i < 64 && s_ps.fill_terminals == 0; i++) {
+        relay_bind_test_rig_pump(&rig, 4);
+        relay_bind_test_peer_drain(&rig, sub, &s_ps, false, false, 0, 0);
+    }
+    R_CHECK(&rig, s_ps.fill_objects == 1 && s_ps.fill_gaps == 0);
+    R_CHECK(&rig, s_ps.fill_terminals == 1 &&
+                      s_ps.fill_term_reason == MOQ_FILL_COMPLETE);
+    relay_bind_test_rig_destroy(&rig);
+    R_CHECK(&rig, a.live == 0);
+    if (rig.failures == 0) printf("PASS: draft22_fill_large_object\n");
+    return rig.failures;
+}
+
 /* A retained object carrying datagram preference, fetched per draft. Both
  * fetch headers carry the bit (draft-16 §10.4.4.1, draft-18 §11.4.4.1), so the
  * fetcher receives a Datagram object, with no Subgroup ID, and no session
@@ -3059,6 +3126,10 @@ jf_cfg_abi(void)
     MOQ_TEST_CHECK(moqr_core_create(&ccfg, &core) == MOQR_OK);
     moqr_core_limits_t lim;
     MOQ_TEST_CHECK(moqr_core_limits_resolve(&ccfg, &lim) == MOQR_OK);
+    /* Room for any object the core's logs can hold, and the allowance. */
+    const uint64_t def_bytes = (uint64_t)lim.fetch_pin_bytes +
+                               MOQR_BIND_DEF_FETCH_FORWARD_BYTES;
+    MOQ_TEST_CHECK(def_bytes > ccfg.log_budget.max_bytes);
     const size_t old_size = offsetof(moqr_bind_cfg_t, fetch_forward_bytes);
     const size_t full = sizeof(moqr_bind_cfg_t);
 #define JF_CAP_OF(cfgp, out)                                                  \
@@ -3089,13 +3160,13 @@ jf_cfg_abi(void)
         memcpy(buf, &prep, old_size);
         const moqr_bind_cfg_t *cfg = (const moqr_bind_cfg_t *)(const void *)buf;
         JF_CAP_OF(cfg, cap);
-        MOQ_TEST_CHECK_EQ_U64(cap, MOQR_BIND_DEF_FETCH_FORWARD_BYTES);
+        MOQ_TEST_CHECK_EQ_U64(cap, def_bytes);
         moqr_bind_capacity_t cp;
         MOQ_TEST_CHECK(moqr_bind_capacity_describe(cfg, &lim, &cp, sizeof(cp)) == MOQ_OK);
         moqr_bind_limits_t bl;
         MOQ_TEST_CHECK(moqr_bind_cfg_resolve(cfg, &lim, &bl) == MOQR_OK);
         MOQ_TEST_CHECK_EQ_U64(cp.total_bytes - cp.structure_bytes - cp.announce_bytes,
-                              MOQR_BIND_DEF_FETCH_FORWARD_BYTES +
+                              def_bytes +
                                   (uint64_t)bl.max_conns * bl.n_usubs * 4096u +
                                   MOQR_BIND_META_BYTES_MAX);
         free(buf);
@@ -3111,7 +3182,7 @@ jf_cfg_abi(void)
         cfg.core = core;
         cfg.max_conns = 2;
         JF_CAP_OF(&cfg, cap);
-        MOQ_TEST_CHECK_EQ_U64(cap, MOQR_BIND_DEF_FETCH_FORWARD_BYTES);
+        MOQ_TEST_CHECK_EQ_U64(cap, def_bytes);
     }
     /* 3. Partial-field presence: the struct reaches only part of the field. */
     {
@@ -3122,7 +3193,7 @@ jf_cfg_abi(void)
         cfg.core = core;
         cfg.max_conns = 2;
         JF_CAP_OF(&cfg, cap);
-        MOQ_TEST_CHECK_EQ_U64(cap, MOQR_BIND_DEF_FETCH_FORWARD_BYTES);
+        MOQ_TEST_CHECK_EQ_U64(cap, def_bytes);
     }
     /* 4. Full size: zero = default; custom honored; UINT32_MAX honored;
      *    UINT32_MAX + 1 refused by create, describe and resolve alike. */
@@ -3132,7 +3203,7 @@ jf_cfg_abi(void)
         cfg.core = core;
         cfg.max_conns = 2;
         JF_CAP_OF(&cfg, cap);
-        MOQ_TEST_CHECK_EQ_U64(cap, MOQR_BIND_DEF_FETCH_FORWARD_BYTES);
+        MOQ_TEST_CHECK_EQ_U64(cap, def_bytes);
         cfg.fetch_forward_bytes = 65536;
         JF_CAP_OF(&cfg, cap);
         MOQ_TEST_CHECK_EQ_U64(cap, 65536);
@@ -4251,6 +4322,7 @@ main(int argc, char **argv)
     failures += fetch_in_progress(MOQ_VERSION_DRAFT_18, FIP_COMPLETES);
     failures += fetch_in_progress(MOQ_VERSION_DRAFT_18, FIP_DEADLINE);
     failures += draft22_fill_in_progress();
+    failures += draft22_fill_large_object();
     failures += fetch_flow(MOQ_VERSION_DRAFT_16);
     failures += fetch_flow(MOQ_VERSION_DRAFT_18);
     /* Evicted-prefix marker, both drafts + a d18 backpressure variant. The

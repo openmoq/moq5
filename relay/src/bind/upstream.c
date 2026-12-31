@@ -130,6 +130,21 @@ bind_upstream_terminated(moqr_bind_t *b, b_conn_t *cn,
  * handle on that connection's session} — the two coordinates the termination
  * dispatch matches on. */
 void
+moqr_bind_debug_fwd_room(moqr_bind_t *b, bool full)
+{
+    if (full) {
+        uint64_t left = b->fwd_bytes_cap - b->fwd_bytes_used - b->fwd_bytes_granted;
+        b->dbg_fwd_held += left;
+        b->fwd_bytes_used += left;
+    } else {
+        b->fwd_bytes_used -= b->dbg_fwd_held;
+        b->dbg_fwd_held = 0;
+        bind_fwd_room(b);
+    }
+}
+
+
+void
 moqr_bind_debug_fwd_stats(const moqr_bind_t *b, moqr_bind_fwd_debug_t *out)
 {
     if (out == NULL) {

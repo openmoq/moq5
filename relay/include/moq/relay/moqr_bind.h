@@ -143,9 +143,12 @@ typedef struct moqr_bind_cfg {
      * cached-borrow table (max_fetches slots) are included in
      * capacity_describe's table sizes, not this pool. Permanent latest-set
      * metadata uses its separate fixed budget, never this field. 0 (or an
-     * absent prefix field) means MOQR_BIND_DEF_FETCH_FORWARD_BYTES (1 MiB).
+     * absent prefix field) means the core's fetch_pin_bytes, which holds any
+     * Object its logs can, plus MOQR_BIND_DEF_FETCH_FORWARD_BYTES (1 MiB).
      * Shared across the binding, never per connection; exhaustion rejects a
-     * Joining FETCH before OK or fails only the affected fill stream.
+     * Joining FETCH before OK. A cached Object a fill or standalone FETCH has
+     * reached waits for room, up to that request's deadline; one larger than
+     * the whole pool fails the affected stream only.
      * The count and key limits are separate. Values above UINT32_MAX are
      * rejected at create/describe, not truncated. */
     uint64_t                    fetch_forward_bytes;

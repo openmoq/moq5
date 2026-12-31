@@ -797,11 +797,13 @@ struct moqr_bind {
     /* Pool bytes reserved for the receive windows of private retrieval
      * collectors (b_fwd_t.grant_reserve): not used yet, not free either. */
     uint64_t       fwd_bytes_granted;
+    bool           fwd_room_awaited; /* a cached Object waits for room in it */
     uint64_t       fwd_generation; /* never wraps: refuse instead of aliasing */
     b_retrieve_hold_t *cached_holds; /* n_fwd slots; memory-only teardown */
     uint64_t       cached_generation;
 #ifdef MOQR_BIND_TESTING
     moqr_bind_fwd_debug_t dbg_fwd;
+    uint64_t       dbg_fwd_held; /* moqr_bind_debug_fwd_room                */
 #endif
     b_nsu_t       *nsu;        /* payload sidecar, 1:1 with pending[]        */
     uint32_t       nsu_cap;    /* == pending_cap, by construction            */

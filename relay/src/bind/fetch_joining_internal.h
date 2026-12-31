@@ -16,6 +16,11 @@ fwd_conn(moqr_bind_t *b, uint64_t cookie, moqr_binding_t binding);
 bool
 fwd_bytes_charge(moqr_bind_t *b, uint64_t *charged, uint64_t n);
 
+/* Room came back to the pool: a cached Object waiting for some is read again
+ * on the next pump. */
+void
+bind_fwd_room(moqr_bind_t *b);
+
 bool
 fwd_charge(moqr_bind_t *b, b_fwd_t *t, uint64_t n);
 

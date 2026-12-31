@@ -61,6 +61,16 @@ fwd_bytes_charge(moqr_bind_t *b, uint64_t *charged, uint64_t n)
 }
 
 
+void
+bind_fwd_room(moqr_bind_t *b)
+{
+    if (b->fwd_room_awaited) {
+        b->fwd_room_awaited = false;
+        b->budget_pending = true;
+    }
+}
+
+
 bool
 fwd_charge(moqr_bind_t *b, b_fwd_t *t, uint64_t n)
 {
@@ -73,6 +83,7 @@ fwd_uncharge(moqr_bind_t *b, b_fwd_t *t, uint64_t n)
 {
     b->fwd_bytes_used -= n;
     t->charged -= n;
+    bind_fwd_room(b);
 }
 
 
@@ -142,6 +153,7 @@ fwd_release(moqr_bind_t *b, b_fwd_t *t)
     /* Invariant: every charge was matched by its release. */
     b->fwd_bytes_used -= t->charged;
     b->fwd_bytes_granted -= t->grant_reserve;
+    bind_fwd_room(b);
     memset(t, 0, sizeof(*t));
 #ifdef MOQR_BIND_TESTING
     b->dbg_fwd.live--;

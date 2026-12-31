@@ -54,15 +54,21 @@ moqr_bind_cfg_init_sized(moqr_bind_cfg_t *cfg, size_t cfg_size,
 
 
 /* The aggregate forwarding byte pool: the appended cfg field when the caller's
- * struct reaches it and it is nonzero, else the named default. Values the
- * accounting cannot carry on a 32-bit host are refused, never truncated. */
+ * struct reaches it and it is nonzero, else room for the largest object the
+ * core's logs can hold (its fetch pin budget is at least that) and the named
+ * allowance beside it. Configured values the accounting cannot carry on a
+ * 32-bit host are refused, never truncated. */
 static moqr_result_t
-bind_fwd_bytes_resolve(const moqr_bind_cfg_t *cfg, uint64_t *out)
+bind_fwd_bytes_resolve(const moqr_bind_cfg_t *cfg, const moqr_core_limits_t *lim,
+                       uint64_t *out)
 {
     uint64_t v = BIND_CFG_HAS(cfg, fetch_forward_bytes)
                      ? cfg->fetch_forward_bytes : 0;
     if (v == 0) {
-        v = MOQR_BIND_DEF_FETCH_FORWARD_BYTES;
+        v = moqr_cap_add(lim->fetch_pin_bytes, MOQR_BIND_DEF_FETCH_FORWARD_BYTES);
+        if (v > UINT32_MAX) {
+            v = UINT32_MAX;
+        }
     }
     if (v > UINT32_MAX) {
         *out = 0;
@@ -136,7 +142,7 @@ moqr_bind_cfg_resolve(const moqr_bind_cfg_t *cfg,
     out->n_refusals = (uint32_t)refusals;
     {
         uint64_t fwd_bytes, wait_def_us, wait_max_us;
-        if (bind_fwd_bytes_resolve(cfg, &fwd_bytes) != MOQR_OK ||
+        if (bind_fwd_bytes_resolve(cfg, lim, &fwd_bytes) != MOQR_OK ||
             bind_fill_wait_resolve(cfg, &wait_def_us, &wait_max_us) !=
                 MOQR_OK) {
             memset(out, 0, sizeof(*out));
@@ -277,7 +283,7 @@ bind_cluster_capacity(const moqr_bind_cfg_t *cfg,
         out->structure_bytes, moqr_cap_mul(bl.n_fetches,
             moqr_cap_add(sizeof(b_fwd_t), sizeof(b_retrieve_hold_t))));
     uint64_t fwd_bytes = 0;
-    if (bind_fwd_bytes_resolve(cfg, &fwd_bytes) != MOQR_OK) {
+    if (bind_fwd_bytes_resolve(cfg, lim, &fwd_bytes) != MOQR_OK) {
         memset(out, 0, sizeof(*out));
         return MOQR_ERR_INVAL;
     }
@@ -354,7 +360,7 @@ moqr_bind_create(const moqr_bind_cfg_t *cfg, moqr_bind_t **out)
     b->request_grant_window = bl.request_grant_window;
     b->n_fetches = bl.n_fetches;
     b->n_refusals = bl.n_refusals;
-    if (bind_fwd_bytes_resolve(cfg, &b->fwd_bytes_cap) != MOQR_OK ||
+    if (bind_fwd_bytes_resolve(cfg, &lim, &b->fwd_bytes_cap) != MOQR_OK ||
         bind_fill_wait_resolve(cfg, &b->fill_wait_default_us,
                                &b->fill_wait_max_us) != MOQR_OK) {
         b->alloc.free(b, sizeof(*b), b->alloc.ctx);

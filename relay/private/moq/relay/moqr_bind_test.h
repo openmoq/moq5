@@ -99,6 +99,8 @@ typedef struct moqr_bind_fwd_debug {
     uint64_t bytes_used, bytes_high, bytes_cap;
 } moqr_bind_fwd_debug_t;
 void moqr_bind_debug_fwd_stats(const moqr_bind_t *b, moqr_bind_fwd_debug_t *out);
+/* Take what is free of the byte pool, as other requests would, or give it back. */
+void moqr_bind_debug_fwd_room(moqr_bind_t *b, bool full);
 void moqr_bind_debug_fail_fwd_write(int nth);
 /* Drive the production upstream-termination dispatch directly, for the two
  * cause/state combinations draft-18 makes unreachable over the wire.

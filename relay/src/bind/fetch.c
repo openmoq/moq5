@@ -242,7 +242,10 @@ retrieve_copy_object(moqr_bind_t *b, b_fwd_t *t, b_fwd_item_t *it,
     uint64_t own = bytes < t->grant_reserve ? bytes : t->grant_reserve;
     t->grant_reserve -= own;
     b->fwd_bytes_granted -= own;
-    if (!fwd_charge(b, t, bytes)) return MOQR_ERR_CAPACITY;
+    if (!fwd_charge(b, t, bytes)) {
+        if (own != 0) bind_fwd_room(b);
+        return MOQR_ERR_CAPACITY;
+    }
     it->charged = bytes;
     if ((o->payload != NULL &&
          moq_rcbuf_clone(&b->alloc, o->payload, &it->payload) != MOQ_OK) ||
@@ -270,6 +273,7 @@ static void
 retrieve_fwd_unreserve(moqr_bind_t *b, b_fwd_t *t)
 {
     b->fwd_bytes_granted -= t->grant_reserve;
+    bind_fwd_room(b);
     t->grant_reserve = 0;
     t->grant_items = 0;
     t->grant_bytes = 0;
@@ -637,6 +641,7 @@ retrieve_cached_release(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
             moq_rcbuf_decref(hold->properties);
             b->fwd_bytes_used -= hold->charged;
             memset(hold, 0, sizeof(*hold));
+            bind_fwd_room(b);
         }
     }
     c->cached_slot = 0;
@@ -644,6 +649,8 @@ retrieve_cached_release(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
 }
 
 
+/* WOULD_BLOCK: other requests hold the room, which each gives back once its
+ * Object is written. CAPACITY: it would not fit the empty pool. */
 static moqr_result_t
 retrieve_cached_copy(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
                      moqr_record_view_t *object)
@@ -659,8 +666,12 @@ retrieve_cached_copy(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
             break;
         }
     }
-    if (hold == NULL || b->cached_generation == UINT64_MAX ||
-        !fwd_bytes_charge(b, &hold->charged, bytes)) return MOQR_ERR_CAPACITY;
+    if (bytes > b->fwd_bytes_cap || b->cached_generation == UINT64_MAX) {
+        return MOQR_ERR_CAPACITY;
+    }
+    if (hold == NULL || !fwd_bytes_charge(b, &hold->charged, bytes)) {
+        return MOQR_ERR_WOULD_BLOCK;
+    }
     hold->generation = ++b->cached_generation;
     c->cached_slot = (uint32_t)(hold - b->cached_holds) + 1u;
     c->cached_generation = hold->generation;
@@ -677,18 +688,22 @@ retrieve_cached_copy(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
 }
 
 
-static void
+/* Make the cached Object the pending item; WOULD_BLOCK while it waits for room,
+ * with nothing pending. Any other failure is the pending item. */
+static moqr_result_t
 retrieve_cached_object(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
 {
     moqr_record_view_t object = c->cache_item.rec;
     if (object.payload != NULL || object.properties != NULL) {
         moqr_result_t rc = retrieve_cached_copy(b, c, &object);
+        if (rc == MOQR_ERR_WOULD_BLOCK) return rc;
         if (rc != MOQR_OK) {
             retrieve_error(c, MOQR_RETRIEVE_LOCAL, rc);
-            return;
+            return MOQR_OK;
         }
     }
     retrieve_object(c, &object);
+    return MOQR_OK;
 }
 
 
@@ -702,11 +717,21 @@ retrieve_window(const moqr_retrieve_cursor_t *c)
 }
 
 
+/* Whether the cursor holds a pin in the core's budget from an earlier look: on
+ * an Object it reached behind a run that does not exist. */
+static bool
+retrieve_cache_pinned(const moqr_retrieve_cursor_t *c)
+{
+    return c->cache_peeked && c->cache_item.kind == MOQR_FETCH_ITEM_OBJECT;
+}
+
+
 /* A fill's cache reader is its own core FETCH; a standalone FETCH's is its
  * admission, whose view is only reset (dropping a pin) and never closed. */
 static void
 retrieve_cache_close(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
 {
+    bool pinned = retrieve_cache_pinned(c);
     if (c->request.standalone) {
         if (moqr_fetch_is_valid(c->cache)) {
             moqr_retrieve_location_t w = retrieve_window(c);
@@ -721,6 +746,34 @@ retrieve_cache_close(moqr_bind_t *b, moqr_retrieve_cursor_t *c)
     c->cache_peeked = false;
     c->cache_absent = false;
     memset(&c->cache_item, 0, sizeof(c->cache_item));
+    if (pinned) bind_fwd_room(b);   /* in the core's pin budget */
+}
+
+
+/* A cached Object found no room: other requests hold the core's pin budget or
+ * the byte pool. Nothing stays pending or pinned, so no two waiters hold what
+ * the other needs. True while it may wait: it is read again once a request
+ * gives room back (bind_fwd_room), up to its deadline. After that, false, with
+ * the Object's Location timed out as the pending item.
+ *   had_pin: retrieve_cache_pinned() before this look. Giving that pin back is
+ * room for others. One taken in this same look is not: waking them for it would
+ * have two waiters wake each other for ever. */
+static bool
+retrieve_await_room(moqr_bind_t *b, moqr_retrieve_cursor_t *c, uint64_t now_us,
+                    bool had_pin)
+{
+    bool awaited = b->fwd_room_awaited;
+    if (!had_pin) b->fwd_room_awaited = false;
+    retrieve_cache_close(b, c);
+    if (!had_pin) b->fwd_room_awaited = awaited;
+    c->pending = false;
+    if (now_us < c->request.deadline_us) {
+        b->fwd_room_awaited = true;
+        c->waiting_origin = true;
+        return true;
+    }
+    retrieve_gap(c, c->next, MOQ_FETCH_RANGE_TIMED_OUT);
+    return false;
 }
 
 
@@ -964,16 +1017,21 @@ moqr_bind_retrieve_peek(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
         *out = c->item;
         return MOQR_OK;
     }
+    c->waiting_origin = false;
     if (!c->span_active) {
-        c->waiting_origin = false;
         retrieve_cache_kind_t kind;
         moqr_retrieve_location_t end;
+        bool had_pin = retrieve_cache_pinned(c);
         moqr_result_t rc = retrieve_cache_front(b, c, now_us, &kind, &end);
-        if (rc == MOQR_ERR_WOULD_BLOCK) return rc;
-        if (rc != MOQR_OK) {
+        if (rc == MOQR_OK && kind == RETRIEVE_CACHE_OBJECT) {
+            rc = retrieve_cached_object(b, c);
+        }
+        if (rc == MOQR_ERR_WOULD_BLOCK) {
+            if (retrieve_await_room(b, c, now_us, had_pin)) return rc;
+        } else if (rc != MOQR_OK) {
             retrieve_error(c, MOQR_RETRIEVE_LOCAL, rc);
         } else if (kind == RETRIEVE_CACHE_OBJECT) {
-            retrieve_cached_object(b, c);
+            /* pending: the Object, or why it cannot be served */
         } else if (kind == RETRIEVE_CACHE_ABSENT) {
             retrieve_gap(c, end, MOQ_FETCH_RANGE_NON_EXISTENT);
         } else if (kind == RETRIEVE_CACHE_PENDING) {
@@ -1063,11 +1121,17 @@ moqr_bind_retrieve_peek(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
             retrieve_cache_kind_t kind;
             moqr_retrieve_location_t end;
             moqr_result_t rc = retrieve_cache_front(b, c, now_us, &kind, &end);
-            if (rc == MOQR_ERR_WOULD_BLOCK) return rc;
-            if (rc != MOQR_OK) {
+            if (rc == MOQR_OK && kind == RETRIEVE_CACHE_OBJECT) {
+                rc = retrieve_cached_object(b, c);
+            }
+            if (rc == MOQR_ERR_WOULD_BLOCK) {
+                /* What the collector already holds is served below instead:
+                 * its bytes may be the very room the cached copy lacks. */
+                if (!streaming && retrieve_await_room(b, c, now_us, false)) return rc;
+            } else if (rc != MOQR_OK) {
                 retrieve_error(c, MOQR_RETRIEVE_LOCAL, rc);
             } else if (kind == RETRIEVE_CACHE_OBJECT) {
-                retrieve_cached_object(b, c);
+                /* pending: the Object, or why it cannot be served */
             } else if (kind == RETRIEVE_CACHE_ABSENT) {
                 retrieve_gap(c, retrieve_loc_min(end, c->span_end),
                               MOQ_FETCH_RANGE_NON_EXISTENT);
@@ -1101,16 +1165,19 @@ moqr_bind_retrieve_peek(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
         }
         retrieve_cache_kind_t kind;
         moqr_retrieve_location_t end;
+        bool had_pin = retrieve_cache_pinned(c);
         moqr_result_t rc = retrieve_cache_front(b, c, now_us, &kind, &end);
-        if (rc == MOQR_ERR_WOULD_BLOCK) {
-            c->pending = false;
-            return rc;
+        if (rc == MOQR_OK && kind == RETRIEVE_CACHE_OBJECT) {
+            rc = retrieve_cached_object(b, c);
         }
-        if (rc != MOQR_OK) {
+        if (rc == MOQR_ERR_WOULD_BLOCK) {
+            /* An Object the relay has is never reported as the collector's
+             * gap over it. */
+            if (retrieve_await_room(b, c, now_us, had_pin)) return rc;
+        } else if (rc != MOQR_OK) {
             retrieve_error(c, MOQR_RETRIEVE_LOCAL, rc);
-        } else if (kind == RETRIEVE_CACHE_OBJECT &&
-                   c->item.kind != MOQR_RETRIEVE_OBJECT) {
-            retrieve_cached_object(b, c);
+        } else if (kind == RETRIEVE_CACHE_OBJECT) {
+            /* pending: the Object, or why it cannot be served */
         } else if (c->item.kind == MOQR_RETRIEVE_GAP) {
             moqr_retrieve_location_t clipped = retrieve_loc_min(end, c->item.end);
             retrieve_gap(c, clipped, kind == RETRIEVE_CACHE_ABSENT
@@ -1144,10 +1211,12 @@ retrieve_cache_commit_through(moqr_bind_t *b, moqr_retrieve_cursor_t *c,
         retrieve_cache_close(b, c);
         return MOQR_OK;
     }
+    bool pinned = c->cache_item.kind == MOQR_FETCH_ITEM_OBJECT;
     moqr_result_t rc = moqr_core_fetch_commit(b->core, c->cache);
     if (rc == MOQR_OK) {
         c->cache_peeked = false;
         memset(&c->cache_item, 0, sizeof(c->cache_item));
+        if (pinned) bind_fwd_room(b);
         if (retrieve_loc_cmp(c->cache_end, end) <= 0) retrieve_cache_close(b, c);
     }
     return rc;
@@ -1235,7 +1304,8 @@ uint64_t
 moqr_bind_retrieve_next_deadline(const moqr_retrieve_cursor_t *c)
 {
     /* An admitted collector's timer is bind-owned, including zero-credit
-     * waits. Only the no-origin wait needs a cursor-owned timer here. */
+     * waits. The waits for an origin, for an Object still arriving and for
+     * room need a cursor-owned timer here. */
     return c != NULL && c->live && !c->pending && !c->done && c->waiting_origin
                ? c->request.deadline_us : UINT64_MAX;
 }

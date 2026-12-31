@@ -2263,6 +2263,85 @@ cleanup:
     return rig.failures != 0;
 }
 
+/* An Object reaches the cache while a collector is asking the origin for it and
+ * the byte pool has no room for the cached copy.
+ *   held:    the collector already has the Object too. It is served from there:
+ *            waiting would be for the collector's own bytes.
+ *   refused: the origin ended without it. It waits for room and is served, and
+ *            is never reported as the origin's gap; at the deadline it is
+ *            Timed-Out. */
+static int
+retrieval_collector_no_room(bool held)
+{
+    const char *row = held ? "held" : "refused";
+    ca_t a;
+    relay_bind_test_ca_init(&a);
+    rig_t rig;
+    if (relay_bind_test_rig_create(&rig, &a) != MOQR_OK) {
+        printf("FAIL: retrieval_collector_no_room(%s) rig create\n", row);
+        return 1;
+    }
+    retrieval_push_peer_t peers[4] = {0};
+    moqr_retrieve_cursor_t cursor = {0};
+    moqr_retrieve_item_t item;
+    uint64_t deadline = 0;
+#define RN_REQUIRE(expr)                                                      \
+    do {                                                                     \
+        if (!(expr)) {                                                       \
+            printf("FAIL: retrieval_collector_no_room(%s): %s\n", row, #expr); \
+            rig.failures++;                                                  \
+            goto cleanup;                                                    \
+        }                                                                    \
+    } while (0)
+    peers[0].end_object = 2;
+    RN_REQUIRE(retrieval_push_origin(&rig, peers, 0, 0xa1));
+    RN_REQUIRE(retrieval_frontier_open(&rig, 1, 2, &cursor, &deadline));
+    RN_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) ==
+               MOQR_ERR_WOULD_BLOCK);
+    retrieval_push_pump(&rig, peers, 6);
+    RN_REQUIRE(peers[0].requests == 1 && retrieval_push_accept(&rig, &peers[0]));
+    retrieval_push_pump(&rig, peers, 4);
+    if (held) {
+        RN_REQUIRE(retrieval_frontier_write(&rig, &peers[0], 1, 0xc3, 0x23));
+    } else {
+        RN_REQUIRE(moq_session_end_fetch(peers[0].cn->peer, peers[0].fetch, rig.now) ==
+                   MOQ_OK);
+    }
+    retrieval_push_pump(&rig, peers, 4);
+    RN_REQUIRE(retrieval_push_live(&rig, &peers[0], 0, 1));
+    retrieval_push_pump(&rig, peers, 4);
+    moqr_bind_debug_fwd_room(rig.bind, true);
+    if (held) {
+        RN_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) == MOQR_OK &&
+                   item.kind == MOQR_RETRIEVE_OBJECT && item.object.object_id == 1);
+        RN_REQUIRE(moqr_bind_retrieve_commit(rig.bind, &cursor) == MOQR_OK);
+    } else {
+        for (int i = 0; i < 2; i++) {
+            RN_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) ==
+                       MOQR_ERR_WOULD_BLOCK);
+        }
+        RN_REQUIRE(moqr_bind_retrieve_next_deadline(&cursor) == deadline);
+        moqr_retrieve_cursor_t late = cursor;   /* a look only: nothing is held */
+        RN_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &late, deadline, &item) == MOQR_OK &&
+                   item.kind == MOQR_RETRIEVE_GAP && item.end.object == 1 &&
+                   item.gap_kind == MOQ_FETCH_RANGE_TIMED_OUT);
+        moqr_bind_debug_fwd_room(rig.bind, false);
+        RN_REQUIRE(moqr_bind_pump_budget_pending(rig.bind));
+        RN_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) == MOQR_OK &&
+                   item.kind == MOQR_RETRIEVE_OBJECT && item.object.object_id == 1);
+    }
+cleanup:
+    moqr_bind_debug_fwd_room(rig.bind, false);
+    moqr_bind_retrieve_close(rig.bind, &cursor);
+    moq_rcbuf_decref(peers[0].retained);
+    moq_rcbuf_decref(peers[0].properties);
+    relay_bind_test_rig_destroy(&rig);
+    R_CHECK(&rig, a.live == 0);
+#undef RN_REQUIRE
+    if (rig.failures == 0) printf("PASS: retrieval_collector_no_room(%s)\n", row);
+    return rig.failures;
+}
+
 static int
 retrieval_frontier_suffix(bool gap)
 {
@@ -2763,6 +2842,203 @@ cleanup:
     return rig.failures != 0 ? 2 : failed;
 }
 
+/* Two requests reach a cached Object while the byte pool has room for one: the
+ * second waits, is woken when the first is done, and is served; at its
+ * deadline the Object is reported Timed-Out. One larger than the pool is an
+ * error at once. */
+static int
+retrieval_waits_for_room(void)
+{
+    enum { LEN = 3000 };
+    static uint8_t body[LEN];
+    memset(body, 0x5a, sizeof(body));
+    ca_t a;
+    relay_bind_test_ca_init(&a);
+    rig_t rig;
+    relay_bind_test_fetch_forward_bytes = LEN + 1000;
+    moqr_result_t made = relay_bind_test_rig_create(&rig, &a);
+    relay_bind_test_fetch_forward_bytes = 0;
+    if (made != MOQR_OK) {
+        printf("FAIL: retrieval_waits_for_room rig create\n");
+        return 1;
+    }
+    moqr_retrieve_cursor_t c[3];
+    memset(c, 0, sizeof(c));
+    moqr_binding_t origin = MOQR_BINDING_INVALID, consumer = MOQR_BINDING_INVALID;
+    R_CHECK(&rig, moqr_core_binding_open(rig.core, 801, &origin) == MOQR_OK);
+    R_CHECK(&rig, moqr_core_binding_open(rig.core, 803, &consumer) == MOQR_OK);
+    moq_bytes_t parts[] = { B("held"), B("room") };
+    moqr_ns_t ns = { .parts = parts, .count = 2 };
+    moqr_track_t track = MOQR_TRACK_INVALID;
+    R_CHECK(&rig, moqr_core_publish_open(rig.core, origin, ns, B("v"), 901, &track) ==
+                      MOQR_OK);
+    moqr_intent_t intent;
+    R_CHECK(&rig, moqr_core_poll_intents(rig.core, &intent, 1) == 1);
+    uint64_t generation = intent.track_gen;
+    for (uint64_t o = 0; o < 2; o++) {
+        moq_rcbuf_t *payload = NULL;
+        R_CHECK(&rig, moq_rcbuf_create(&a.vt, body, LEN / (o + 1), &payload) == MOQ_OK);
+        moqr_log_append_desc_t desc;
+        moqr_log_append_desc_init(&desc);
+        desc.object_id = o;
+        desc.payload = payload;
+        desc.now_us = rig.now;
+        R_CHECK(&rig, moqr_core_ingest(rig.core, track, &desc) == MOQR_OK);
+    }
+    moqr_subscribe_req_t sr;
+    moqr_subscribe_req_init(&sr);
+    sr.ns = ns;
+    sr.name = B("v");
+    sr.cookie = 902;
+    sr.group_order = MOQR_GROUP_ORDER_ASCENDING;
+    moqr_sub_t parent = MOQR_SUB_INVALID;
+    R_CHECK(&rig, moqr_core_subscribe(rig.core, consumer, &sr, &parent) == MOQR_OK);
+    (void)moqr_core_poll_intents(rig.core, &intent, 1);
+    moqr_retrieve_request_t request = {0};
+    request.binding = consumer;
+    request.parent = parent;
+    request.track = track;
+    request.track_gen = generation;
+    request.source = 803;
+    request.demand = parent._opaque;
+    request.group_order = MOQR_GROUP_ORDER_ASCENDING;
+    request.end.object = 1;
+    request.deadline_us = rig.now + 100000;
+    for (uint32_t i = 0; i < 3; i++) {
+        request.child = 903 + i;
+        R_CHECK(&rig, moqr_bind_retrieve_init(rig.bind, &c[i], &request) == MOQR_OK);
+    }
+    moqr_retrieve_item_t it;
+    R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[0], rig.now, &it) == MOQR_OK &&
+                      it.kind == MOQR_RETRIEVE_OBJECT);
+    for (uint32_t i = 1; i < 3; i++) {
+        R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[i], rig.now, &it) ==
+                          MOQR_ERR_WOULD_BLOCK);
+        R_CHECK(&rig, moqr_bind_retrieve_next_deadline(&c[i]) == request.deadline_us);
+    }
+    /* Looking again finds no room and gives none back: no wake for it. */
+    R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[1], rig.now, &it) ==
+                      MOQR_ERR_WOULD_BLOCK);
+    R_CHECK(&rig, !moqr_bind_pump_budget_pending(rig.bind));
+    /* c[2] gives up on that Object and goes on to the next. */
+    R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[2], request.deadline_us, &it) ==
+                          MOQR_OK &&
+                      it.kind == MOQR_RETRIEVE_GAP && it.end.object == 0 &&
+                      it.gap_kind == MOQ_FETCH_RANGE_TIMED_OUT);
+    R_CHECK(&rig, moqr_bind_retrieve_commit(rig.bind, &c[0]) == MOQR_OK);
+    R_CHECK(&rig, moqr_bind_pump_budget_pending(rig.bind));
+    R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[1], rig.now, &it) == MOQR_OK &&
+                      it.kind == MOQR_RETRIEVE_OBJECT && it.object.object_id == 0 &&
+                      moq_rcbuf_len(it.object.payload) == LEN);
+    for (uint32_t i = 0; i < 3; i++) {
+        moqr_bind_retrieve_close(rig.bind, &c[i]);
+    }
+    relay_bind_test_rig_destroy(&rig);
+    R_CHECK(&rig, a.live == 0);
+    if (rig.failures == 0) printf("PASS: retrieval_waits_for_room\n");
+    return rig.failures;
+}
+
+/* One request reached an Object behind a run that does not exist, and so holds
+ * a pin in the core's budget from an earlier look; another waits for that
+ * budget. When the first then finds no room in the byte pool it gives the pin
+ * back, and that wakes the other. */
+static int
+retrieval_pin_given_back_wakes(void)
+{
+    enum { LEN = 5u << 20 };                     /* two exceed the pin budget */
+    ca_t a;
+    relay_bind_test_ca_init(&a);
+    rig_t rig;
+    relay_bind_test_log_max_bytes = 8u << 20;
+    moqr_result_t made = relay_bind_test_rig_create(&rig, &a);
+    relay_bind_test_log_max_bytes = 0;
+    if (made != MOQR_OK) {
+        printf("FAIL: retrieval_pin_given_back_wakes rig create\n");
+        return 1;
+    }
+    moqr_retrieve_cursor_t c[2];
+    memset(c, 0, sizeof(c));
+    moqr_binding_t origin = MOQR_BINDING_INVALID, consumer = MOQR_BINDING_INVALID;
+    R_CHECK(&rig, moqr_core_binding_open(rig.core, 801, &origin) == MOQR_OK);
+    R_CHECK(&rig, moqr_core_binding_open(rig.core, 803, &consumer) == MOQR_OK);
+    moq_bytes_t parts[] = { B("held"), B("pin") };
+    moqr_ns_t ns = { .parts = parts, .count = 2 };
+    moqr_track_t track = MOQR_TRACK_INVALID;
+    R_CHECK(&rig, moqr_core_publish_open(rig.core, origin, ns, B("v"), 901, &track) ==
+                      MOQR_OK);
+    moqr_intent_t intent;
+    R_CHECK(&rig, moqr_core_poll_intents(rig.core, &intent, 1) == 1);
+    uint64_t generation = intent.track_gen;
+    uint8_t *body = calloc(1, LEN);
+    R_CHECK(&rig, body != NULL);
+    /* {0,0}, group 0's end at {0,1}, and the large Object {1,0}. */
+    for (uint32_t i = 0; body != NULL && i < 3; i++) {
+        moqr_log_append_desc_t desc;
+        moqr_log_append_desc_init(&desc);
+        desc.group_id = i == 2;
+        desc.object_id = i == 1;
+        desc.now_us = rig.now;
+        if (i == 1) {
+            desc.status = MOQR_OBJ_END_OF_GROUP;
+        } else {
+            R_CHECK(&rig, moq_rcbuf_create(&a.vt, body, i == 2 ? LEN : 8u, &desc.payload) ==
+                              MOQ_OK);
+        }
+        R_CHECK(&rig, moqr_core_ingest(rig.core, track, &desc) == MOQR_OK);
+    }
+    free(body);
+    moqr_subscribe_req_t sr;
+    moqr_subscribe_req_init(&sr);
+    sr.ns = ns;
+    sr.name = B("v");
+    sr.cookie = 902;
+    sr.group_order = MOQR_GROUP_ORDER_ASCENDING;
+    moqr_sub_t parent = MOQR_SUB_INVALID;
+    R_CHECK(&rig, moqr_core_subscribe(rig.core, consumer, &sr, &parent) == MOQR_OK);
+    (void)moqr_core_poll_intents(rig.core, &intent, 1);
+    moqr_retrieve_request_t request = {0};
+    request.binding = consumer;
+    request.parent = parent;
+    request.track = track;
+    request.track_gen = generation;
+    request.source = 803;
+    request.demand = parent._opaque;
+    request.group_order = MOQR_GROUP_ORDER_ASCENDING;
+    request.end.group = 1;
+    request.deadline_us = rig.now + 100000;
+    for (uint32_t i = 0; i < 2; i++) {
+        request.child = 903 + i;
+        request.start.group = i;                 /* {0,1} and {1,0} */
+        request.start.object = i == 0;
+        R_CHECK(&rig, moqr_bind_retrieve_init(rig.bind, &c[i], &request) == MOQR_OK);
+    }
+    moqr_retrieve_item_t it;
+    R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[0], rig.now, &it) == MOQR_OK &&
+                      it.kind == MOQR_RETRIEVE_GAP &&
+                      it.gap_kind == MOQ_FETCH_RANGE_NON_EXISTENT);
+    R_CHECK(&rig, moqr_bind_retrieve_commit(rig.bind, &c[0]) == MOQR_OK);
+    R_CHECK(&rig, c[0].cache_peeked && c[0].cache_item.kind == MOQR_FETCH_ITEM_OBJECT);
+    R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[1], rig.now, &it) ==
+                      MOQR_ERR_WOULD_BLOCK);
+    R_CHECK(&rig, !moqr_bind_pump_budget_pending(rig.bind));
+    moqr_bind_debug_fwd_room(rig.bind, true);
+    R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[0], rig.now, &it) ==
+                      MOQR_ERR_WOULD_BLOCK);
+    R_CHECK(&rig, moqr_bind_pump_budget_pending(rig.bind));
+    moqr_bind_debug_fwd_room(rig.bind, false);
+    R_CHECK(&rig, moqr_bind_retrieve_peek(rig.bind, &c[1], rig.now, &it) == MOQR_OK &&
+                      it.kind == MOQR_RETRIEVE_OBJECT && it.object.group_id == 1 &&
+                      moq_rcbuf_len(it.object.payload) == LEN);
+    for (uint32_t i = 0; i < 2; i++) {
+        moqr_bind_retrieve_close(rig.bind, &c[i]);
+    }
+    relay_bind_test_rig_destroy(&rig);
+    R_CHECK(&rig, a.live == 0);
+    if (rig.failures == 0) printf("PASS: retrieval_pin_given_back_wakes\n");
+    return rig.failures;
+}
+
 static int
 retrieval_cached_borrow_all(void)
 {
@@ -2835,7 +3111,7 @@ retrieval_refusal_watch(retrieval_refusal_alloc_t *a)
 static int
 retrieval_cached_refusal(unsigned mode)
 {
-    static const char *const rows[] = { "payload-oom", "properties-oom", "capacity" };
+    static const char *const rows[] = { "payload-oom", "properties-oom", "no-room" };
     static const uint8_t body[] = { 0x42, 0x00, 0xe7, 0x19, 0x7f, 0xfe, 1, 2, 3, 4, 5 };
     static const uint8_t properties[] = { 0x20, 0x40, 0x40 };
     const char *row = rows[mode];
@@ -2931,12 +3207,19 @@ retrieval_cached_refusal(unsigned mode)
         a.count.fail_size = a.sizes[mode];
     }
     RR_REQUIRE(moqr_bind_retrieve_init(rig.bind, &cursor, &request) == MOQR_OK);
-    RR_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) == MOQR_OK &&
-               item.kind == MOQR_RETRIEVE_ERROR && item.error_kind == MOQR_RETRIEVE_LOCAL &&
-               item.local_result == (mode == 2 ? MOQR_ERR_CAPACITY : MOQR_ERR_NOMEM) &&
-               item.object.payload == NULL && item.object.properties == NULL);
-    RR_REQUIRE(cursor.cache_peeked && cursor.cache_item.kind == MOQR_FETCH_ITEM_OBJECT &&
-               cursor.cached_slot == 0 && cursor.cached_generation == 0);
+    if (mode == 2) {
+        /* The holder has the whole pool: the Object waits, copying nothing
+         * and keeping no pin of the core's. */
+        RR_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) ==
+                       MOQR_ERR_WOULD_BLOCK && !cursor.pending && !cursor.cache_peeked);
+    } else {
+        RR_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now, &item) == MOQR_OK &&
+                   item.kind == MOQR_RETRIEVE_ERROR && item.error_kind == MOQR_RETRIEVE_LOCAL &&
+                   item.local_result == MOQR_ERR_NOMEM &&
+                   item.object.payload == NULL && item.object.properties == NULL);
+        RR_REQUIRE(cursor.cache_peeked && cursor.cache_item.kind == MOQR_FETCH_ITEM_OBJECT);
+    }
+    RR_REQUIRE(cursor.cached_slot == 0 && cursor.cached_generation == 0);
     RR_REQUIRE(a.count.fail_size == 0 && a.attempts[0] == 1 &&
                a.attempts[1] == (mode == 0 ? 0u : 1u));
     RR_REQUIRE(a.releases[0] == (mode == 1 ? 1u : 0u) && a.releases[1] == 0);
@@ -2946,10 +3229,12 @@ retrieval_cached_refusal(unsigned mode)
     RR_REQUIRE(stats.bytes_cap == bytes && stats.bytes_used == (mode == 2 ? bytes : 0) &&
                stats.bytes_high == bytes && stats.live == 0);
     long attempts = a.count.attempts;
-    RR_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now + 1, &again) == MOQR_OK &&
-               again.kind == item.kind && again.error_kind == item.error_kind &&
-               again.local_result == item.local_result && a.count.attempts == attempts);
-    RR_REQUIRE(moqr_bind_retrieve_commit(rig.bind, &cursor) == MOQR_ERR_WRONG_STATE);
+    if (mode != 2) {
+        RR_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &cursor, rig.now + 1, &again) == MOQR_OK &&
+                   again.kind == item.kind && again.error_kind == item.error_kind &&
+                   again.local_result == item.local_result && a.count.attempts == attempts);
+        RR_REQUIRE(moqr_bind_retrieve_commit(rig.bind, &cursor) == MOQR_ERR_WRONG_STATE);
+    }
     moqr_bind_retrieve_close(rig.bind, &cursor);
     if (mode == 2) {
         RR_REQUIRE(moqr_bind_retrieve_peek(rig.bind, &holder, rig.now + 1, &again) == MOQR_OK &&
@@ -3715,5 +4000,9 @@ main(int argc, char **argv)
     failures += draft22_push_track_properties(true, false);
     failures += draft22_push_track_properties(false, true);
     failures += draft22_push_track_properties(true, true);
+    failures += retrieval_waits_for_room();
+    failures += retrieval_pin_given_back_wakes();
+    failures += retrieval_collector_no_room(true);
+    failures += retrieval_collector_no_room(false);
     return failures == 0 ? 0 : 1; /* exit status truncates to 8 bits */
 }
