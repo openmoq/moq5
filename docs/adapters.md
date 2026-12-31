@@ -233,19 +233,21 @@ instant already served leaves the lane waiting instead of spinning.
 `MOQ_TRANSPORT_CAP_COMMIT_REPORT` declares that the adapter reports when every
 byte through a local data stream's FIN has been acknowledged. The bridge retains
 the stream mapping after an accepted FIN so a subgroup timeout can still reset
-it until commitment or reset. Raw MsQuic reports this from native graceful send
-shutdown, not buffer release or generic stream closure. WT/MsQuic enables the
-capability only when
+it until commitment or reset. Patched PicoQUIC and PicoWT declare this
+capability when built with `PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION >= 1`
+(applied by `scripts/setup_picoquic_deps.sh`; see
+[adapters/picoquic/README.md](../adapters/picoquic/README.md#provider-terminal-observation)).
+Raw MsQuic reports this from native graceful send shutdown, not buffer release
+or generic stream closure. WT/MsQuic enables the capability only when
 `wtq_session_send_commit_mode()` returns
 `WTQ_SEND_COMMIT_LOCAL_UNI_ACK_FIN_RESETTABLE`; it opts each local UNI stream
 in with `wtq_stream_enable_send_commit()` before its first send.
 
-Reliable-prefix reset and datagram ops are separate capabilities. PicoQUIC,
-PicoWT, mvfst and Proxygen do not yet report commitment, even though their
-current selectors accept draft-22. That remains a qualification gap, not an
-unsupported-version policy. See
-[conformance status](conformance.md#delivery-timeouts-and-scheduling) for the
-distinction between core/fake-adapter tests and native loopback tests.
+Reliable-prefix reset and datagram ops are separate capabilities. `mvfst`,
+`proxygen`, `wasm_wt`, `wtquic-network`, and unpatched PicoQUIC builds do not
+report commitment; on those adapters the bridge retires a FIN'd stream mapping
+at FIN handoff. See
+[conformance status](conformance.md#delivery-timeouts-and-scheduling).
 
 ## Reliable resets
 

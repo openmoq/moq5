@@ -271,7 +271,6 @@ MOQ_API uint32_t moq_handle_slot(uint64_t h);
 
 /* -- Opaque forward declarations ----------------------------------- */
 
-typedef struct moq_config  moq_config_t;
 typedef struct moq_session moq_session_t;
 
 /* -- Stream identity ----------------------------------------------- */

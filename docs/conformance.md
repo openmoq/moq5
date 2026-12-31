@@ -9,13 +9,56 @@ one profile per draft (`core/src/session/profile_d16.c`, `profile_d18.c`,
 `profile_d22.c`); the session core asks profile capabilities, never a draft
 number ([architecture.md](architecture.md#wire-profiles-and-capabilities)).
 
-**Draft-22 is an integration candidate, not a qualified release.** Its
-API reconciliation, local-capacity behavior, media/service integration and
-adapter/platform qualification remain incomplete. The named tests below are
-an implementation and test inventory, not proof that every path or platform
-has passed on the current candidate. Acceptance requires an actual build and
-test log for the source being reviewed; older snapshot results do not carry
-forward automatically.
+Draft-22 leads the default offer (`{22, 18, 16}`). Its current coverage and
+gaps are:
+
+- **API and core:** Every implemented draft-22 message family (all except Range
+  Filters) is exposed through the public C headers (`<moq/session.h>`,
+  `<moq/location.h>`, `<moq/fill.h>`, `<moq/transport_binding.h>`,
+  `<moq/subscriber.h>`, `<moq/publisher.h>`), ABI-pinned (`abi_layout_d22`,
+  `abi_old_callers_d22`, `abi_event_poll_d22`, `abi_exports_*`), and exercised
+  by spec-derived vectors (`vectors_d22`, `vectors_d22_data`), the 22 `_d22`
+  version-lane scenario suites, and `scenario_update_answer` on Linux and macOS
+  CI (including ASan/UBSan/LSan and hardening).
+- **Local capacity and admission:** Bounded receive/send admission,
+  update/auth/teardown capacity handling, and request-local failure projection
+  (`moq_sub_poll_local_failure`, `MOQ_NAMESPACE_TERMINAL_LOCAL_CAPACITY`) are
+  covered by deterministic core/bridge/facade tests (`teardown_capacity`,
+  `update_capacity`, `coalesced_update_capacity`, `request_auth_capacity`,
+  `session_rx_admission`, `bridge_rx_saturation_*`, `bridge_shared_admission*`,
+  `subscriber_event_admission`, `publisher_admission_v1`, `d22_*_terminal`) and
+  PicoQUIC/PicoWT packet-sim admission tests (`pq_sim_shared_admission`,
+  `pq_sim_parked_fetch`, `pico_wt_shared_admission`, `pico_wt_parked_fetch`).
+  Sustained live-transport pressure qualification across adapters, and `_d22`
+  variants for `scenario_auth`, `scenario_request_credit`, and
+  `scenario_backpressure`, are not done.
+- **Media, service, relay, and bindings:** Service endpoint AUTO,
+  `MOQ_MEDIA_COMPANION_AUTO` (LOC-05 on draft 22; explicit LOC-04 supported),
+  MSF-01/02, CMSF-01, LOCMAF 0.3/0.4, MPEG-2 TS, fills, media player, relay
+  core/runtime, and C++/Rust/Swift/Python bindings have deterministic CI
+  coverage (`service-public-surface`, `sanitizers`, `relay-tests`,
+  `cpp-binding`, `swift-*`, `python.yml`), and Rust `relay-rows` runs drafts 22
+  and 18 over picoquic/PicoWT against `moq5-relay` on Linux CI. Not supported
+  on draft 22: `MOQ_MEDIA_TIME_SHARED_EPOCH` receivers, init-less CMAF tracks
+  on senders, LOC Secure Objects/Private Properties, and GZIP `MSF_COMPRESSION`
+  decompression.
+- **Adapters, platforms, and interoperability:** Draft-22 and draft-18
+  WebTransport runs have been completed against Playa (`openmoq/moq-playa`,
+  an independent TypeScript codebase with the same lead author) in Chrome and
+  Firefox against `moq5-relay`, covering subscribe and publish data paths (see
+  "Interoperability evidence"). FETCH and fills, updates, authorization, Range
+  Filters, datagrams, raw QUIC, and any third implementation have not been run
+  cross-codebase. `proxygen`'s draft-22 binding has not been built or run;
+  `wtquic-network` refuses creation (`MOQ_ERR_UNSUPPORTED`) on every draft;
+  `pico_wt_managed_loopback_22` / `_nego_22_*` are registered in CMake but not
+  in `pico-wt-adapter` CI; live MsQuic, WTQuic-MsQuic, `mvfst`, and
+  `media_relay_native_d22_*` loopbacks run outside GitHub Actions CI; Windows
+  CI builds with `-DMOQ_BUILD_TESTS=OFF`; Python (fake provider),
+  Kotlin/Android (host tests; device playback unqualified), iOS on-device
+  runtime, and browser (`wasm_wt`) live paths are not qualified on draft 22.
+
+The named tests below are an implementation and test inventory; acceptance of a
+specific build requires a test log from that build.
 
 How to read the tables: **Codec** is the wire encoder and decoder,
 **Session API** the public calls and events in `<moq/session.h>`, **Tests**
@@ -38,7 +81,7 @@ draft-18's integer encoding in [draft18-wire-reference.md](draft18-wire-referenc
 
 | | Draft-16 | Draft-18 | Draft-22 |
 | --- | --- | --- | --- |
-| Profile registered (`moq_version_supported`) | yes | yes | yes, candidate |
+| Profile registered (`moq_version_supported`) | yes | yes | yes |
 | ALPN / WebTransport token | `moqt-16` | `moqt-18` | `moqt-22` |
 | Control channel | one bidirectional stream, requests correlated by Request ID | one unidirectional stream per side, one bidirectional stream per request | as draft-18 |
 | Integer encoding | QUIC varint (2^62-1) | vi64 (2^64-1) | vi64 |
@@ -133,25 +176,26 @@ unidirectional control stream per side, and replaces the QUIC varint with vi64.
 
 ### Messages
 
-These rows identify implemented paths and relevant tests. Typed terminal
-events and lossless request observations have public records and focused
-deterministic fixtures. Facade/service projection is implemented;
-request-local capacity and whole-profile qualification remain open. See
-"Known limitations".
+These rows list the implemented draft-22 message families, their public
+session APIs, and the tests that exercise them. Typed terminal events, lossless
+request observations, and facade/service projections are implemented and
+covered by deterministic suites; exclusions (such as Range Filters) and
+remaining live-transport and interoperability gaps are listed at the top of
+this page and under "Known limitations".
 
-| Message | Codec paths | Session API qualification | Named tests | Notes |
+| Message | Codec | Session API | Named tests | Notes |
 | --- | --- | --- | --- | --- |
-| SETUP | Present | In progress | `d22_profile`, `transport_binding`, `vectors_d22` | Options in the wire reference; both sides send SETUP without waiting |
-| GOAWAY (control and request stream) | Present | In progress | `d22_profile`, `scenario_goaway_d22`, `request_goaway_late`, `request_refusal` | See "GOAWAY" below |
-| SUBSCRIBE / SUBSCRIBE_OK | Present | In progress | `d22_filters`, `d22_concurrent_subs`, `scenario_lifecycle_d22`, `scenario_object_d22` | Location Filters; concurrent subscriptions |
-| PUBLISH / PUBLISH_DONE | Present | In progress | `d22_publish_response`, `scenario_publish_initiated_d22`, `session_stream_count` | The subscriber's accept is a REQUEST_OK; its choices follow as a REQUEST_UPDATE |
-| PUBLISH_STATE_NOTIFY | Present | In progress | `d22_state_notify`, `publish_state_snapshot`, `publish_state_permission` | `moq_session_notify_subscription_state()`, `moq_session_notify_publication_state()`; `MOQ_EVENT_PUBLISH_STATE` carries an immutable event-epoch `location` borrow, including explicit None. Notification does not authorize changes to subscriber-controlled Forward or Location Filter. |
-| REQUEST_UPDATE / REQUEST_OK / REQUEST_ERROR | Present | In progress | see "REQUEST_UPDATE" below | |
-| FETCH / FETCH_OK | Present | In progress | `d22_fetch_filter`, `d22_fetch_ok`, `fetch_request_options`, `descending_fetch_fill`, `fetch_request_update`, `scenario_fetch_d22` | Standalone only (draft-22 has no joining FETCH); range as a Location Filter; Ascending and Descending |
-| TRACK_STATUS | Present | In progress | `scenario_track_status_d22`, `d22_track_status_terminal` | Abnormal outstanding-request outcome: `MOQ_EVENT_TRACK_STATUS_TERMINATED` |
-| PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, NAMESPACE, NAMESPACE_DONE | Present | In progress | `scenario_namespace_sub_d22`, `d22_namespace_terminal`, `d22_ns_subscription_terminal` | Distinct announcement and namespace-subscription terminals, including lawful responder-FIN completion; focused coverage is not whole-family qualification |
-| SUBSCRIBE_TRACKS / PUBLISH_SKIPPED | Present | In progress | `d22_tracks_ok_properties`, `d22_redirect`, `d22_namespace_contract`, `relay_namespace_d22` | PUBLISH_SKIPPED surfaces as `MOQ_EVENT_PUBLISH_BLOCKED`; GROUP_ORDER and INCLUDE_PROPERTIES in the request options. The relay binding admits it and offers matching tracks as PUBLISHes |
-| Objects, datagrams, fetch streams | Present | In progress | `vectors_d22_data`, `descending_fetch_fill`, `scenario_object_d22`, `scenario_object_datagram_d22`, `scenario_streaming_object_d22` | Shared draft-18 framing with retained FETCH/fill order; End of Timed-Out Range added |
+| SETUP | Full | Full | `d22_profile`, `transport_binding`, `vectors_d22` | Options in the wire reference; both sides send SETUP without waiting |
+| GOAWAY (control and request stream) | Full | Full | `d22_profile`, `scenario_goaway_d22`, `request_goaway_late`, `request_refusal` | See "GOAWAY" below |
+| SUBSCRIBE / SUBSCRIBE_OK | Full | Full | `d22_filters`, `d22_concurrent_subs`, `scenario_lifecycle_d22`, `scenario_object_d22` | Location Filters; concurrent subscriptions; Range Filters refused (`MAX_FILTER_RANGES = 0`) |
+| PUBLISH / PUBLISH_DONE | Full | Full | `d22_publish_response`, `scenario_publish_initiated_d22`, `session_stream_count` | The subscriber's accept is a REQUEST_OK; its choices follow as a REQUEST_UPDATE |
+| PUBLISH_STATE_NOTIFY | Full | Full | `d22_state_notify`, `publish_state_snapshot`, `publish_state_permission` | `moq_session_notify_subscription_state()`, `moq_session_notify_publication_state()`; `MOQ_EVENT_PUBLISH_STATE` carries an immutable event-epoch `location` borrow, including explicit None. Notification does not authorize changes to subscriber-controlled Forward or Location Filter. |
+| REQUEST_UPDATE / REQUEST_OK / REQUEST_ERROR | Full | Full | see "REQUEST_UPDATE" below | |
+| FETCH / FETCH_OK | Full | Full | `d22_fetch_filter`, `d22_fetch_ok`, `fetch_request_options`, `descending_fetch_fill`, `fetch_request_update`, `scenario_fetch_d22` | Standalone only (draft-22 has no joining FETCH); range as a Location Filter; Ascending and Descending |
+| TRACK_STATUS | Full | Full | `scenario_track_status_d22`, `d22_track_status_terminal` | Abnormal outstanding-request outcome: `MOQ_EVENT_TRACK_STATUS_TERMINATED` |
+| PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, NAMESPACE, NAMESPACE_DONE | Full | Full | `scenario_namespace_sub_d22`, `d22_namespace_terminal`, `d22_ns_subscription_terminal` | Distinct announcement and namespace-subscription terminals, including lawful responder-FIN completion |
+| SUBSCRIBE_TRACKS / PUBLISH_SKIPPED | Full | Full | `d22_tracks_ok_properties`, `d22_redirect`, `d22_namespace_contract`, `relay_namespace_d22` | PUBLISH_SKIPPED surfaces as `MOQ_EVENT_PUBLISH_BLOCKED`; GROUP_ORDER and INCLUDE_PROPERTIES in the request options. The relay binding admits it and offers matching tracks as PUBLISHes |
+| Objects, datagrams, fetch streams | Full | Full | `vectors_d22_data`, `descending_fetch_fill`, `scenario_object_d22`, `scenario_object_datagram_d22`, `scenario_streaming_object_d22` | Shared draft-18 framing with retained FETCH/fill order; End of Timed-Out Range added |
 
 ### Request streams
 
@@ -480,14 +524,16 @@ pointer-only initializer. Tests:
 `delivery_timeout_params`, `subscription_timeout_input`,
 `subscription_admission_options`, `subscription_update_options`.
 The FIN-started timer/commit-report path has focused core/bridge coverage in
-`subgroup_commit_timer`. `msquic_commit` and `wtquic_commit` exercise adapter
-contracts with fake transport inputs; they do not establish native ACK behavior.
-Raw MsQuic and contract-qualified WT/MsQuic report peer ACK through FIN and
-retain reset reachability while FIN is pending. Native `msquic_commit_loopback`
-and `wtquic_commit_loopback` pass on the selected Darwin ARM64 MsQuic 2.5.9 and
-matched WT inputs. The latter has focused static/shared LibMoQ coverage, both
-using the same shared WT provider. These results do not qualify every backend,
-platform, provider build or combined current product. See
+`subgroup_commit_timer`. Patched PicoQUIC and PicoWT (with
+`PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION >= 1` from
+`patches/picoquic/0006-stream-terminal-observation.patch` and
+`0008-classify-terminal-stream-reset-and-stop.patch`, covered in
+`pq_terminal`, `pq_terminal_provider`, `pq_reset_after_fin`,
+`pico_wt_terminal`, and `pico_wt_reset_after_fin`), raw MsQuic, and
+contract-qualified WT/MsQuic all report peer ACK through FIN and retain reset
+reachability while FIN is pending. `msquic_commit` and `wtquic_commit` exercise
+adapter contracts with fake transport inputs; `msquic_commit_loopback` and
+`wtquic_commit_loopback` cover native loopback outside GitHub Actions CI. See
 [stream commitment](adapters.md#stream-commitment); reliable-prefix reset is a
 separate capability.
 
@@ -611,15 +657,16 @@ Each of these is a stated limit or open decision a user can run into.
   one that can never fit ends as a bounded local failure, reported through
   `moq_sub_poll_local_failure`. These are covered by unit tests; whole-profile
   and transport runtime qualification under sustained pressure is not done.
-- **Transport commitment:** Raw MsQuic and contract-qualified WT/MsQuic
-  declare `MOQ_TRANSPORT_CAP_COMMIT_REPORT`, with the native loopback coverage
-  above. PicoQUIC, PicoWT, mvfst and Proxygen do not report commitment; their
-  advertised draft-22 paths are not classified as unsupported. Whole-backend
-  and whole-profile qualification are not complete.
+- **Transport commitment:** Patched PicoQUIC, patched PicoWT
+  (`PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION >= 1`), raw MsQuic, and
+  contract-qualified WT/MsQuic declare `MOQ_TRANSPORT_CAP_COMMIT_REPORT`.
+  `mvfst`, `proxygen`, `wasm_wt`, `wtquic-network`, and unpatched PicoQUIC
+  builds do not report commitment; without it the bridge retires a FIN'd stream
+  mapping at FIN handoff rather than peer ACK.
 - **Request-local projection:** Subscriber status outcomes, publisher
-  namespace terminals and sender-local fatal projection are implemented,
-  including additive C++/Swift views. Whole-profile qualification is not
-  complete; this is not whole-media-service acceptance.
+  namespace terminals and sender-local fatal projection are implemented and
+  covered by deterministic tests (including C++ and Swift views). Sustained
+  live-transport pressure qualification across adapters is not complete.
 - **Publisher progress:** Every draft uses bounded FIFO event pumping with
   fixed per-parent admission owners and one immutable retained-FETCH snapshot
   per session FETCH slot. Each snapshot has an object-count and track byte
@@ -630,23 +677,24 @@ Each of these is a stated limit or open decision a user can run into.
   `WOULD_BLOCK + CONSUMED`; flush never polls and must not be spun to OK before
   another event is handled. Focused fixtures include
   `publisher_retained_fetch_event_credit`, `publisher_subgroup_terminal` and
-  `publisher_response_ownership`. Whole-profile and transport qualification
-  remain incomplete; bounded storage is not an unconditional progress promise.
+  `publisher_response_ownership`. Bounded storage is not an unconditional
+  progress promise under sustained live-transport pressure.
 - **Namespace completion:** A lawful responder FIN on an established
   namespace subscription reports its own completion cause after the remaining
-  GONE observations, natively and in the C++/Swift views. Whole-profile
-  qualification is not complete.
-- **Pico stream outcomes (N28):** Public STOP-code/ACK observation and post-FIN
-  reset lifetime remain unresolved in the selected Pico provider. The reviewed
-  reliable-prefix reset corrections do not close these terminal/commit gaps.
+  GONE observations, natively and in the C++ and Swift views.
 
 **Protocol surface**
 
 - **Range Filters are not supported.** MAX_FILTER_RANGES is advertised as 0;
   a request carrying one is refused with INVALID_FILTER; none is ever sent.
-- **Draft-22 is a candidate.** It leads the endpoint AUTO, relay and simple-relay
-  default offers. See "Versions and the default offer". No release-readiness claim is implied by implemented
-  draft-22 paths.
+- **Draft-22 cross-codebase coverage is partial.** Draft-22 leads the endpoint
+  AUTO, relay, and simple-relay default offers (`{22, 18, 16}`), and negotiates
+  down to 18 or 16 with peers that do not offer `moqt-22`. Cross-codebase
+  testing so far covers WebTransport subscribe and publish against Playa
+  (`openmoq/moq-playa`, an independent codebase with the same lead author);
+  FETCH and fills, updates, authorization, Range Filters, datagrams, raw QUIC,
+  and any third implementation have not been run cross-codebase (see
+  "Interoperability evidence").
 - **Chunk-streamed objects are not held for a pending subscription.** While a
   subscription awaits its answer, whole objects on a shared alias are held
   for it; objects delivered as chunks (`streaming_objects`) are not.
@@ -664,8 +712,11 @@ Each of these is a stated limit or open decision a user can run into.
   options on receipt; waiting for a publisher is the relay's policy, which
   holds the SUBSCRIBE until one deadline from first receipt, clamped to a
   private 10,000 ms ceiling.
-- **Track discovery does not cross relay shards.** A SUBSCRIBE_TRACKS is
-  offered the tracks its own shard knows; shards mirror announcements only.
+- **Track discovery and unannounced PUBLISH do not cross relay shards.** Shards
+  mirror `PUBLISH_NAMESPACE` announcements only: a `SUBSCRIBE_TRACKS` is
+  offered only the tracks its own shard knows, and a track published via
+  `PUBLISH` without `PUBLISH_NAMESPACE` is not found from another shard
+  (including the other listener of a dual-listener `moq5-relay`).
 - **A PUBLISH accept with a non-default group order is refused on 22**,
   because GROUP_ORDER cannot travel on the REQUEST_UPDATE that carries the
   subscriber's choices.
@@ -723,11 +774,22 @@ exhausted on draft-22. Source: `relay/src/core/subscribe.c` and
 `relay/src/bind/subscription_update.c`; `relay_control` includes object-end and full-width
 location controls. This does not establish current-provider relay acceptance.
 
-- Cross-shard retrieval serves draft-22 fills only; a standalone FETCH
-  serves the shard's own retained log.
 - A draft-22 FETCH without FILL_TIMEOUT waits at most the relay's default
   fill wait (1 s) for an Object still arriving or a hole, then marks what is
   missing Timed-Out.
+- Objects of a group's subgroups beyond 256 are not forwarded: the relay log
+  defaults to 256 subgroups per group
+  (`moqr_log_cfg_t.max_subgroups_per_group`; `budgets.log_max_subgroups` in the
+  `moq5-relay` configuration). They count as ingest refusals.
+- Cached Objects served to fills and standalone FETCHes share one per-shard
+  byte pool (`moqr_bind_cfg_t.fetch_forward_bytes`, defaulting to
+  `fetch_pin_bytes + 1 MiB`, 9 MiB with the default 8 MiB log budget). A viewer
+  that stops reading keeps its pending Object charged there until it cancels or
+  disconnects; meanwhile other requests wait up to their deadline and then
+  report a Timed-Out gap.
+- A track published without `PUBLISH_NAMESPACE` is not found from another shard
+  (including the relay's other listener), because shards mirror
+  `PUBLISH_NAMESPACE` announcements only.
 
 ## Interoperability evidence
 
@@ -773,9 +835,27 @@ current-candidate adapter/relay acceptance:
   implementation (openmoq/moq5 PR #35) was prepared as a second peer; no run
   against it is recorded in this repository, so no result is claimed from it.
 
-No cross-implementation draft-22 result is claimed for this candidate.
-The interop client (`tools/moq-interop-client`) accepts `--draft 22`; it has
-not been run against a draft-22 peer.
+**Cross-codebase WebTransport run (2026-12-30, Playa).** Exercised against
+Playa (`openmoq/moq-playa` commit `5994984`, TypeScript with its own codec —
+an independent codebase with the same lead author) using its `MoqtConnection`
+over the browser's WebTransport API in headless Chrome 159.0.8154.113 and
+Firefox 160.0 against `moq5-relay` (wtquic `a494f68b`, `d02_rfc9297_compat`).
+Drafts 18 and 22 each negotiated by subprotocol with no session error on either
+side:
+
+- *Playa subscribes, MOQ5 publishes* (LOC H.264, 180 Objects): from the first
+  Object it received to the last of the broadcast, none missing; every payload
+  and Location matched MOQ5's own player (144 of 144 data Objects in Chrome and
+  130 of 130 in Firefox on draft 22).
+- *Playa publishes, MOQ5 receives* (`PUBLISH_NAMESPACE`, `PUBLISH`, CMAF):
+  catalog and media received with sizes equal to those sent, 41 of 41 media
+  Objects across two tracks (20 video, 21 audio; one group per track, one
+  subgroup per Object; Chrome on drafts 18 and 22, Firefox on draft 22).
+
+Not covered by this run: FETCH and fills, updates, authorization, Range
+Filters, datagrams, raw QUIC, and any third implementation. The interop client
+(`tools/moq-interop-client`) accepts `--draft 22` and has not been run against
+another draft-22 peer.
 
 **Drafts 16 and 18.** The same interop-runner checkout registers libmoq as
 `moq5` with drafts 16 and 18. Its stored results contain no completed moq5

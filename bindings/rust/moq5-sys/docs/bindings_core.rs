@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: f07e78665ed1 (native headers modified in the worktree)
+// libmoq commit: 76322289b428 (native headers modified in the worktree)
 // SDK: libmoq5-core.pc Requires: (none)
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -684,16 +684,10 @@ unsafe extern "C" {
 }
 #[repr(C)]
 #[derive(Debug)]
-pub struct moq_config {
-    _unused: [u8; 0],
-}
-#[doc = " -- Opaque forward declarations -----------------------------------"]
-pub type moq_config_t = moq_config;
-#[repr(C)]
-#[derive(Debug)]
 pub struct moq_session {
     _unused: [u8; 0],
 }
+#[doc = " -- Opaque forward declarations -----------------------------------"]
 pub type moq_session_t = moq_session;
 #[doc = " -- Stream identity -----------------------------------------------"]
 #[repr(C)]

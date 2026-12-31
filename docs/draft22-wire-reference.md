@@ -1,10 +1,11 @@
 # Draft-22 wire reference
 
 In-repo navigation aid for the draft-22 wire format. The transport specification,
-not this implementation summary, is authoritative. Draft-22 is an
-integration candidate, not a qualified release; this document is not a
-conformance claim. The service endpoint AUTO offer is {22, 18, 16}; the media
-companion defaults to AUTO, which follows the negotiated draft (see
+not this implementation summary, is authoritative. This document is not a
+conformance claim; see [conformance.md](conformance.md) for draft-22 test
+coverage, exclusions, [interoperability evidence](conformance.md#interoperability-evidence),
+and remaining platform gaps. The service endpoint AUTO offer is {22, 18, 16};
+the media companion defaults to AUTO, which follows the negotiated draft (see
 [conformance.md](conformance.md#media-companion)).
 Every row names the
 section of the local specification (`draft-ietf-moq-transport-22`, dated
@@ -298,12 +299,13 @@ Where the text leaves room, the code takes these readings.
   through `moq_transport_bridge_on_local_stream_committed()` when it declares
   `MOQ_TRANSPORT_CAP_COMMIT_REPORT`, and the bridge then keeps a FIN'd data
   stream mapped until that report or a RESET, so the subgroup timer's reset
-  can still reach the transport. No in-tree adapter declares the capability;
-  without it the bridge retires the mapping at FIN handoff, so a later
-  session timeout cannot establish that the transport performed the reset.
-  The adapter boundary remains open, alongside the request-specific terminal,
-  capacity and publisher-admission holds in
-  [conformance.md](conformance.md#known-limitations).
+  can still reach the transport. Patched `picoquic` and `pico_wt`
+  (`PICOQUIC_STREAM_TERMINAL_CONTRACT_VERSION >= 1`), raw `msquic`, and
+  contract-qualified `wtquic-msquic` declare this capability; `mvfst`,
+  `proxygen`, `wasm_wt`, `wtquic-network`, and unpatched picoquic builds do
+  not, so on those adapters the bridge retires the mapping at FIN handoff
+  (see [adapters.md](adapters.md#stream-commitment) and
+  [conformance.md](conformance.md#known-limitations)).
 - **Reliable size on resets.** §11.3.2 says RESET_STREAM_AT's reliable_size
   SHOULD include the stream header. Every data-stream reset the session
   originates carries the encoded length of that stream's header as

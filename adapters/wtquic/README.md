@@ -69,13 +69,10 @@ backend); libmoq uses them as is.
 
 ## Building
 
-wtquic must be installed and discoverable as a CMake package. The
-current integration candidate needs the reviewed CONNECT-metadata and
-ACK-through-FIN WT APIs; its private qualified prefix is required until the
-separately owned dependency release updates the setup pin. The
-standard path is the pinned setup script, which clones, builds and
-installs wtquic (at a known-good commit) into `.deps/wtquic-ci/` and
-prints the configure inputs:
+wtquic must be installed and discoverable as a CMake package. The standard path
+is the pinned setup script, which clones, builds, and installs wtquic at a
+known-good commit (carrying the CONNECT-metadata, stream-admission, and
+ACK-through-FIN APIs) into `.deps/wtquic-ci/` and prints the configure inputs:
 
 ```sh
 eval "$(scripts/setup_wtquic_deps.sh)"
