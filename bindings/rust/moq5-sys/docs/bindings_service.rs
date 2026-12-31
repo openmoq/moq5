@@ -3,7 +3,7 @@
 // by scripts/update_snapshot.sh; tests/snapshot.rs holds it equal to a fresh
 // generation on every qualified target.
 //
-// libmoq commit: 6c0bf5a17bfd (native headers modified in the worktree)
+// libmoq commit: 76322289b428 (native headers modified in the worktree)
 // SDK: libmoq5-service.pc Requires: libmoq5
 // generated on: aarch64-apple-darwin with bindgen 0.73.2, libclang from /opt/homebrew/opt/llvm/lib (Homebrew clang version 22.1.4)
 
@@ -723,7 +723,7 @@ pub struct moq_media_sender_cfg {
     pub callbacks: moq_media_sender_callbacks_t,
     #[doc = " false: advertise + answer SUBSCRIBE (pull).\n true: also PUBLISH every track and emit the catalog live so a relay\n caches it without a FETCH (push). Default to false."]
     pub publish_tracks: bool,
-    #[doc = " Media written while its track has no demand: false (default) holds it\n queued until demand appears; true drops it to stay at the live edge.\n After a no-demand drop, the remainder of that group is also discarded,\n even if demand returns. Media resumes at the next sync-anchored group\n (starts_group, or the first object after ends_group), not at a sync\n object within the same group. Other tracks and END_OF_TRACK still drain."]
+    #[doc = " Media written while its track has no demand: false (default) holds it\n queued until demand appears; true drops it to stay at the live edge.\n After a no-demand drop, the remainder of that group is also discarded,\n even if demand returns. Media resumes at the next sync-anchored group\n (starts_group, or the first object after ends_group), not at a sync\n object within the same group. Other tracks and END_OF_TRACK still drain.\n With publish_tracks a track's demand is unknown until the peer answers its\n PUBLISH, which can be after is_ready: media written before that is held,\n within the queue's bounds, and sent or dropped by the answer."]
     pub drop_without_demand: bool,
     #[doc = " OPT-IN interval between automatic independent catalog refreshes, in\n microseconds. Default OFF: MSF-01 §5 says a catalog object SHOULD be\n published only when the availability of tracks changes, or after a\n period of time such that the object might fall out of cache in a\n delivery network. The sender always republishes on a real track\n add/remove/conversion; it does NOT republish on a timer unless asked.\n   0 (or an old-size caller whose struct_size predates this field) or\n      UINT64_MAX: no timed refresh (the default).\n   a finite nonzero value: while the catalog track has demand,\n      republish the current catalog every interval as a new\n      independent group (object 0 = the complete catalog, never a\n      delta). Use this only for the cache-staleness case the draft\n      allows, e.g. a late viewer joining through a relay that resolves\n      Joining FETCHes locally and neither proxies nor caches unresolved\n      ones upstream (there only the FIRST catalog joiner per publisher\n      session obtains the catalog), and pick an interval on the order\n      of the relay's cache lifetime rather than seconds.\n A real mutation generation always takes precedence and resets the\n refresh cadence; no demand means no refresh."]
     pub catalog_refresh_interval_us: u64,

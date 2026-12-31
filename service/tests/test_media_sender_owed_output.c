@@ -52,6 +52,8 @@ typedef struct {
     unsigned            objects[MAX_SUBS], ends[MAX_SUBS], resets[MAX_SUBS];
     unsigned            oks, publishes;
     moq_publication_t   publication;       /* the accepted media PUBLISH */
+    bool                hold_publish;      /* leave the media PUBLISH unanswered */
+    unsigned            pushed;            /* media objects of a publication */
     uint64_t            now_us;
 } fixture_t;
 
@@ -80,6 +82,11 @@ static void collect(fixture_t *f)
             moq_bytes_t n = ev.u.publish_request.track_name;
             bool catalog = n.len == strlen(MOQ_MSF_CATALOG_TRACK_NAME) &&
                 memcmp(n.data, MOQ_MSF_CATALOG_TRACK_NAME, n.len) == 0;
+            if (f->hold_publish && !catalog) {
+                f->publication = ev.u.publish_request.pub;
+                moq_event_cleanup(&ev);
+                continue;
+            }
             moq_accept_publish_cfg_t ac;
             moq_accept_publish_cfg_init(&ac);
             ac.has_forward = true;
@@ -94,6 +101,9 @@ static void collect(fixture_t *f)
             f->oks++;
         } else if (ev.kind == MOQ_EVENT_OBJECT_RECEIVED) {
             int i = sub_index(f, ev.u.object_received.sub);
+            if (i < 0 && ev.u.object_received.status == MOQ_OBJECT_NORMAL &&
+                moq_rcbuf_len(ev.u.object_received.payload) == 3)
+                f->pushed++;
             if (i >= 0) {
                 if (ev.u.object_received.status == MOQ_OBJECT_END_OF_TRACK)
                     f->ends[i]++;
@@ -387,6 +397,46 @@ done:
            version);
 }
 
+/* The sender is ready once its catalog is accepted, while the PUBLISH of a
+ * media track may still be unanswered. Whether that track has demand is not
+ * known yet: media written then waits for the answer, also under
+ * drop_without_demand. Accepted, it goes out from its first object; accepted
+ * at Forward 0, it is dropped as any media without demand. */
+static void run_media_before_publish_ok(moq_version_t version, bool forward)
+{
+    int before = failures;
+    fixture_t f;
+    if (!setup(&f, version, (setup_t){ .publish_tracks = true,
+                                       .accept_forward = forward,
+                                       .drop_without_demand = true })) goto done;
+    f.hold_publish = true;
+    moq_media_track_t *t = add_track(&f, "p");
+    if (!ready(&f)) goto done;
+    write_object(&f, t, 1000, true);
+    drive(&f);
+    write_object(&f, t, 2000, false);
+    drive(&f);
+    MOQ_TEST_CHECK_EQ_U64(queued(&f), 2);
+    MOQ_TEST_CHECK_EQ_INT(f.pushed, 0);
+
+    moq_accept_publish_cfg_t ac;
+    moq_accept_publish_cfg_init_sized(&ac, sizeof(ac));
+    ac.has_forward = !forward;     /* omitted it means 1 */
+    ac.forward = forward;
+    MOQ_TEST_CHECK_EQ_INT(moq_session_accept_publish(moq_simpair_server(f.pair),
+        f.publication, &ac, f.now_us), MOQ_OK);
+    for (int i = 0; i < 4; i++) drive(&f);
+    write_object(&f, t, 3000, false);
+    for (int i = 0; i < 4; i++) drive(&f);
+    MOQ_TEST_CHECK_EQ_U64(queued(&f), 0);
+    MOQ_TEST_CHECK_EQ_INT(f.pushed, forward ? 3 : 0);
+    MOQ_TEST_CHECK(!moq_media_sender_is_fatal(f.sender));
+done:
+    teardown(&f);
+    report(before, forward ? "media_before_publish_ok" : "media_before_publish_ok_forward0",
+           version);
+}
+
 /* A group emitted to a subscriber who then leaves, continued while nobody
  * subscribes under drop_without_demand: the dropped continuation abandons
  * the held group. The pump that drops it arms and normally completes the
@@ -464,6 +514,13 @@ int main(void)
         run_publication_forward(versions[i], true);
         run_abandoned_group_reset(versions[i]);
         run_removed_retry(versions[i]);
+    }
+    const moq_version_t all[] = { MOQ_VERSION_DRAFT_16, MOQ_VERSION_DRAFT_18,
+                                  MOQ_VERSION_DRAFT_22 };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+        run_media_before_publish_ok(all[i], true);
+        if (all[i] != MOQ_VERSION_DRAFT_22)   /* its PUBLISH_OK has no Forward */
+            run_media_before_publish_ok(all[i], false);
     }
     return failures ? 1 : 0;
 }

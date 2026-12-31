@@ -191,7 +191,10 @@ typedef struct moq_media_sender_cfg {
      * After a no-demand drop, the remainder of that group is also discarded,
      * even if demand returns. Media resumes at the next sync-anchored group
      * (starts_group, or the first object after ends_group), not at a sync
-     * object within the same group. Other tracks and END_OF_TRACK still drain. */
+     * object within the same group. Other tracks and END_OF_TRACK still drain.
+     * With publish_tracks a track's demand is unknown until the peer answers its
+     * PUBLISH, which can be after is_ready: media written before that is held,
+     * within the queue's bounds, and sent or dropped by the answer. */
     bool                                 drop_without_demand;
 
     /* OPT-IN interval between automatic independent catalog refreshes, in

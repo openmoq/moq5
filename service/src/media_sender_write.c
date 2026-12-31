@@ -624,9 +624,13 @@ void sender_drain(moq_media_sender_t *s, uint64_t now_us)
 
         /* No demand: drop_without_demand releases this track's media as it is
          * encountered (staying at the live edge) and the pass CONTINUES with
-         * other tracks; the default retains it for its own track only. */
+         * other tracks; the default retains it for its own track only. While
+         * the peer has not answered the track's PUBLISH, demand is unknown,
+         * not absent: the media is retained for the answer. */
         if (!has_sub) {
-            if (s->drop_without_demand || sender_unpublish_drops(s, t)) {
+            bool unanswered = s->publish_tracks && !t->publish_resolved;
+            if ((s->drop_without_demand && !unanswered) ||
+                sender_unpublish_drops(s, t)) {
                 preq_note_dropped(s, t, e);
                 t->skip_group = e->group_seq;
                 t->skip_open = true;
