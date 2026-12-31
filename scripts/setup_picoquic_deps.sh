@@ -110,7 +110,10 @@ build_picotls() {
     mkdir -p "$build_dir" || return $?
     source_dir=$(cd "$source_dir" && pwd) || return $?
     build_dir=$(cd "$build_dir" && pwd) || return $?
+    # Position-independent: a shared libpicoquic-core or libmoq5 links these
+    # archives in.
     local cmake_args=(-S "$source_dir" -B "$build_dir" "-DCMAKE_BUILD_TYPE=$config"
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
         "-DCMAKE_PROJECT_picotls_INCLUDE=$repo_root/cmake/MoqPicotlsBuildPolicy.cmake")
     # Same Apple Clang ABI-probe correction as the LibMoQ root (see
     # docs/cmake-abi-probes.md), registered before picotls enables C/C++.
@@ -193,16 +196,19 @@ CMAKE
 #elif MOQ_ENV_FLAG != 23
 #error picotls_environment_flags_must_be_preserved
 #endif
+#if !defined(_WIN32) && (!defined(__PIC__) || defined(__PIE__))
+#error picotls_must_be_position_independent
+#endif
 int picotls_policy_probe(void) { int value = 1; assert(value); return 0; }
 C
-    CFLAGS='-DMOQ_ENV_FLAG=23 -fPIC' build_picotls "$tmp/source" "$tmp/build" > "$tmp/positive.log" 2>&1 || {
+    CFLAGS='-DMOQ_ENV_FLAG=23' build_picotls "$tmp/source" "$tmp/build" > "$tmp/positive.log" 2>&1 || {
         cat "$tmp/positive.log" >&2; die "self-test: assertion-enabled build failed"
     }
     for target in core openssl minicrypto; do
         test -f "$tmp/build/libpicotls-$target.a" || die "self-test: missing $target archive"
     done
     cmake -S "$tmp/source" -B "$tmp/cached-build" \
-        '-DCMAKE_C_FLAGS=-DMOQ_CACHE_FLAG=17 -fPIC' \
+        '-DCMAKE_C_FLAGS=-DMOQ_CACHE_FLAG=17' \
         '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG -DMOQ_EXPECT_CACHED=1' > "$tmp/cache.log" 2>&1 || {
         cat "$tmp/cache.log" >&2; die "self-test: cache fixture configure failed"
     }

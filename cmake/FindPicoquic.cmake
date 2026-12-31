@@ -696,6 +696,23 @@ function(_moq_pq_openssl_targets)
     find_package(OpenSSL REQUIRED)
 endfunction()
 
+# A shared picoquic-core has the prebuilt picotls archives linked in. Upstream
+# still names them in its interface, which puts a second copy of picotls, with
+# state of its own, into whatever links picoquic, and leaves that copy's OpenSSL
+# references to a linker told nothing about them. Take them out of it.
+function(_moq_pq_shared_core_interface)
+    get_target_property(_type picoquic-core TYPE)
+    if(NOT _type STREQUAL "SHARED_LIBRARY")
+        return()
+    endif()
+    get_target_property(_items picoquic-core INTERFACE_LINK_LIBRARIES)
+    if(NOT _items)
+        return()
+    endif()
+    list(FILTER _items EXCLUDE REGEX "(^|/)(lib)?picotls-[a-z]+[.](a|lib)$")
+    set_property(TARGET picoquic-core PROPERTY INTERFACE_LINK_LIBRARIES "${_items}")
+endfunction()
+
 # In <target>'s LINK_LIBRARIES and INTERFACE_LINK_LIBRARIES, respell each item
 # that is exactly the artifact an OpenSSL imported target resolves to (also
 # inside $<LINK_ONLY:...>) as that target. Only imported targets with a
@@ -883,6 +900,7 @@ if(MOQ_PICOQUIC_SOURCE_DIR)
         # adapters' consumers link (picohttp-core under WebTransport and the
         # service tier). An in-tree picotls-openssl carries raw OpenSSL edges
         # of its own and is left as it is.
+        _moq_pq_shared_core_interface()
         if(_moq_pq_openssl_identity)
             _moq_pq_openssl_respell(picoquic-core)
             if(TARGET picohttp-core)

@@ -638,8 +638,6 @@ jobs:
       # distinct from a raw-adapter/packaging failure.
       - name: Set up pinned picoquic/picotls
         run: scripts/setup_picoquic_deps.sh
-        env:
-          CFLAGS: -fPIC
 
       - name: Set up pinned mbedTLS
         run: scripts/setup_mbedtls_deps.sh

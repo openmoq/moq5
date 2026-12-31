@@ -168,7 +168,7 @@ function(closure out_var platform ssl crypto)
     set(${out_var} "${libs}" PARENT_SCOPE)
 endfunction()
 
-set(archives "-lpicoquic-core -L/pt -lpicotls-openssl -lpicotls-core -lpicotls-minicrypto")
+set(archives "-lpicoquic-core -L/pt -lpicotls-openssl -lpicotls-minicrypto -lpicotls-core")
 set(adapters TARGETS moq-adapter-picoquic-threaded moq-adapter-picoquic)
 
 # MSVC with vcpkg's static OpenSSL: the libraries by their file names, then
@@ -196,7 +196,7 @@ expect("mingw libmoq5" "${l}"
 # Windows without OpenSSL: Winsock and BCrypt only.
 closure(l msvc "" "" ${adapters})
 expect("msvc minicrypto libmoq5" "${l}"
-    "-lpicoquic-core -L/pt -lpicotls-core -lpicotls-minicrypto -lws2_32 -lbcrypt")
+    "-lpicoquic-core -L/pt -lpicotls-minicrypto -lpicotls-core -lws2_32 -lbcrypt")
 
 # Linux and macOS: the flags these files have always carried.
 closure(l linux "/usr/lib/x86_64-linux-gnu/libssl.so" "/usr/lib/x86_64-linux-gnu/libcrypto.so" ${adapters})
@@ -208,4 +208,4 @@ expect("darwin libmoq5-pico-wt" "${l}"
     "-lpicoquic-log ${archives} -L${brew} -lssl -lcrypto -lpthread")
 closure(l linux "" "" ${adapters})
 expect("linux minicrypto libmoq5" "${l}"
-    "-lpicoquic-core -L/pt -lpicotls-core -lpicotls-minicrypto -lpthread")
+    "-lpicoquic-core -L/pt -lpicotls-minicrypto -lpicotls-core -lpthread")

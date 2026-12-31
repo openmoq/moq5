@@ -63,8 +63,9 @@ endif()
 set(library_prefix "libmoq5-")
 # The libraries whose SONAME or install name carries the release.
 set(release_libraries libmoq5-relay-core libmoq5-relay)
-# Upstream PicoQUIC libraries staged beside ours under their own names.
-set(staged_re "^lib(picoquic-core|picohttp-core|picoquic-log)[.]")
+# Upstream PicoQUIC libraries, and the picotls archives they link, staged
+# beside ours under their own names.
+set(staged_re "^lib(picoquic-core|picohttp-core|picoquic-log|picotls-(core|openssl|minicrypto|fusion))[.]")
 
 file(REMOVE_RECURSE "${MOQ_PREFIX}")
 set(config_args "")

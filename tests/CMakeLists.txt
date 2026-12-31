@@ -11,6 +11,18 @@ add_test(NAME cmake_picoquic_pkgconfig_provenance
     COMMAND ${CMAKE_COMMAND} "-DSRC=${PROJECT_SOURCE_DIR}"
         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/picoquic-pkgconfig-provenance"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PicoquicPkgConfigProvenanceTest.cmake")
+if(MOQ_PICOQUIC_SOURCE_DIR AND MOQ_PICOTLS_PREFIX AND MOQ_INSTALL_PICOTLS)
+    get_filename_component(_picotls_dir "${MOQ_PICOTLS_PREFIX}" REALPATH)
+    get_filename_component(_picoquic_dir "${MOQ_PICOQUIC_SOURCE_DIR}" REALPATH)
+    add_test(NAME cmake_installed_pkgconfig_paths
+        COMMAND ${CMAKE_COMMAND} "-DBUILD=${PROJECT_BINARY_DIR}"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/installed-pkgconfig-paths"
+            "-DLIBDIR=${CMAKE_INSTALL_LIBDIR}" "-DCONFIG=$<CONFIG>"
+            "-DOPENSSL=${OPENSSL_ROOT_DIR}" "-DMBEDTLS=${WITH_MBEDTLS}"
+            "-DFORBIDDEN=${PROJECT_SOURCE_DIR}|${PROJECT_BINARY_DIR}|${_picotls_dir}|${_picoquic_dir}|${MOQ_PICOTLS_PREFIX}|${MOQ_PICOQUIC_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstalledPkgConfigPathsTest.cmake")
+endif()
+
 # The Windows builds are modeled on the host; they are not native qualification.
 add_test(NAME cmake_pkgconfig_platforms
     COMMAND ${CMAKE_COMMAND} "-DSRC=${PROJECT_SOURCE_DIR}"

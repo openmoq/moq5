@@ -1,0 +1,31 @@
+# The picoquic libraries installed beside libmoq5, as the targets its own
+# libraries link. They come without their headers, so libmoq5Config uses them
+# only for components whose headers need none of picoquic's.
+set(_moq_staged_libdir "${_LIBMOQ_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@")
+set(_moq_staged_bindir "${_LIBMOQ_PREFIX_DIR}/@CMAKE_INSTALL_BINDIR@")
+
+if(@MOQ_STAGED_OPENSSL@ AND NOT TARGET OpenSSL::Crypto)
+    find_package(OpenSSL REQUIRED)
+endif()
+@MOQ_STAGED_PICOTLS@
+add_library(picoquic::picoquic-core @MOQ_STAGED_KIND@ IMPORTED)
+set_target_properties(picoquic::picoquic-core PROPERTIES
+    MOQ_WITHOUT_HEADERS TRUE
+    INTERFACE_LINK_LIBRARIES "@MOQ_STAGED_CORE_LIBS@")
+if(@MOQ_STAGED_HTTP@)
+    add_library(picoquic::picoquic-log @MOQ_STAGED_KIND@ IMPORTED)
+    set_target_properties(picoquic::picoquic-log PROPERTIES
+        INTERFACE_LINK_LIBRARIES picoquic::picoquic-core)
+    add_library(picoquic::picohttp-core @MOQ_STAGED_KIND@ IMPORTED)
+    set_target_properties(picoquic::picohttp-core PROPERTIES
+        INTERFACE_LINK_LIBRARIES "picoquic::picoquic-log;picoquic::picoquic-core")
+endif()
+
+file(GLOB _moq_staged_places "${CMAKE_CURRENT_LIST_DIR}/libmoq5StagedPicoquic-*.cmake")
+foreach(_moq_staged_place IN LISTS _moq_staged_places)
+    include("${_moq_staged_place}")
+endforeach()
+unset(_moq_staged_places)
+unset(_moq_staged_place)
+unset(_moq_staged_libdir)
+unset(_moq_staged_bindir)

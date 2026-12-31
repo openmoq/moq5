@@ -75,6 +75,11 @@ set(MOQ_PICOQUIC_VERIFY_BACKEND "auto" CACHE STRING
 set_property(CACHE MOQ_PICOQUIC_VERIFY_BACKEND PROPERTY STRINGS
     auto openssl mbedtls)
 option(MOQ_BUILD_INTEROP_CLIENT    "Build interop test client"      OFF)
+# picoquic links picotls, which installs nothing itself. A distribution that
+# packages picotls turns this off: the package then names the archives where
+# they are.
+option(MOQ_INSTALL_PICOTLS
+    "Install the prebuilt picotls archives a source-built picoquic links" ON)
 option(MOQ_BUILD_RELAY "Build relay libraries and command (compatibility option)" OFF)
 option(MOQ_BUILD_RELAY_CORE "Build the transport-independent relay engine" ${MOQ_BUILD_RELAY})
 option(MOQ_BUILD_RELAY_RUNTIME "Build the session binding and shard runtime" ${MOQ_BUILD_RELAY})
@@ -548,6 +553,79 @@ if(MOQ_BUILD_PACKAGE_EXPORTS)
     moq_install_cmake_package()
 endif()
 
+# Describe the installed picoquic libraries to find_package(libmoq5): what they
+# are in cmake/libmoq5StagedPicoquic.cmake.in, and where, per configuration, in
+# files beside it, as install(EXPORT) does for LibMoQ's own.
+function(moq_install_staged_picoquic archives)
+    set(_dir "${CMAKE_CURRENT_BINARY_DIR}/cmake-install")
+    set(_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/libmoq5")
+    get_target_property(_type picoquic-core TYPE)
+    set(MOQ_STAGED_KIND STATIC)
+    set(MOQ_STAGED_CORE_LIBS "")
+    set(MOQ_STAGED_PICOTLS "")
+    set(MOQ_STAGED_OPENSSL OFF)
+    if(_type STREQUAL "SHARED_LIBRARY")
+        set(MOQ_STAGED_KIND SHARED)   # picotls and OpenSSL are linked in
+    else()
+        foreach(_archive IN LISTS archives)
+            get_filename_component(_name "${_archive}" NAME)
+            string(REGEX REPLACE "^(lib)?(picotls-[a-z]+)[.].*$" "\\2" _part "${_name}")
+            if(MOQ_INSTALL_PICOTLS)
+                set(_archive "\${_moq_staged_libdir}/${_name}")
+            endif()
+            # Targets, not paths: a linker that takes libraries in order needs
+            # to be told what each archive uses.
+            set(_uses picoquic::picotls-core)
+            if(_part STREQUAL "picotls-core")
+                set(_uses "")
+            elseif(_part STREQUAL "picotls-openssl")
+                list(APPEND _uses OpenSSL::Crypto)
+                set(MOQ_STAGED_OPENSSL ON)
+            endif()
+            string(APPEND MOQ_STAGED_PICOTLS
+                "add_library(picoquic::${_part} STATIC IMPORTED)\n"
+                "set_target_properties(picoquic::${_part} PROPERTIES\n"
+                "    IMPORTED_LOCATION \"${_archive}\"\n"
+                "    INTERFACE_LINK_LIBRARIES \"${_uses}\")\n")
+            list(APPEND MOQ_STAGED_CORE_LIBS "picoquic::${_part}")
+        endforeach()
+        if(MOQ_STAGED_OPENSSL)
+            list(APPEND MOQ_STAGED_CORE_LIBS OpenSSL::SSL OpenSSL::Crypto)
+        endif()
+        list(APPEND MOQ_STAGED_CORE_LIBS Threads::Threads)
+        if(WIN32)
+            list(APPEND MOQ_STAGED_CORE_LIBS ws2_32 bcrypt)
+        endif()
+    endif()
+    set(MOQ_STAGED_HTTP OFF)
+    if("picohttp-core" IN_LIST _moq_pq_install_targets)
+        set(MOQ_STAGED_HTTP ON)
+    endif()
+    configure_file(cmake/libmoq5StagedPicoquic.cmake.in
+        "${_dir}/libmoq5StagedPicoquic.cmake" @ONLY)
+    install(FILES "${_dir}/libmoq5StagedPicoquic.cmake" DESTINATION "${_package_dir}")
+
+    set(_config "$<IF:$<CONFIG:>,NOCONFIG,$<UPPER_CASE:$<CONFIG>>>")
+    set(_places "")
+    foreach(_target IN LISTS _moq_pq_install_targets)
+        string(APPEND _places
+            "set_property(TARGET picoquic::${_target} APPEND PROPERTY IMPORTED_CONFIGURATIONS ${_config})\n")
+        if(MOQ_STAGED_KIND STREQUAL "SHARED" AND WIN32)
+            string(APPEND _places
+                "set_target_properties(picoquic::${_target} PROPERTIES\n"
+                "    IMPORTED_IMPLIB_${_config} \"\${_moq_staged_libdir}/$<TARGET_LINKER_FILE_NAME:${_target}>\"\n"
+                "    IMPORTED_LOCATION_${_config} \"\${_moq_staged_bindir}/$<TARGET_FILE_NAME:${_target}>\")\n")
+        else()
+            string(APPEND _places
+                "set_target_properties(picoquic::${_target} PROPERTIES\n"
+                "    IMPORTED_LOCATION_${_config} \"\${_moq_staged_libdir}/$<TARGET_FILE_NAME:${_target}>\")\n")
+        endif()
+    endforeach()
+    set(_file "${_dir}/libmoq5StagedPicoquic-${_config}.cmake")
+    file(GENERATE OUTPUT "${_file}" CONTENT "${_places}")
+    install(FILES "${_file}" DESTINATION "${_package_dir}")
+endfunction()
+
 # Stage the reachable upstream picoquic libraries into the prefix. The
 # generated pkg-config files reference them with -L${libdir} (-lpicoquic-core
 # in libmoq5.pc; -lpicohttp-core -lpicoquic-log -lpicoquic-core in the pico WT
@@ -580,6 +658,18 @@ if(MOQ_PICOQUIC_SOURCE_DIR)
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endforeach()
+    moq_picotls_linked_archives(_moq_picotls_archives)
+    if(_moq_pq_install_targets AND _moq_picotls_archives)
+        if(MOQ_INSTALL_PICOTLS)
+            install(FILES ${_moq_picotls_archives}
+                DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        endif()
+        # An mbedTLS picoquic is left to pkg-config: the package does not
+        # look for mbedTLS.
+        if(MOQ_BUILD_PACKAGE_EXPORTS AND NOT WITH_MBEDTLS)
+            moq_install_staged_picoquic("${_moq_picotls_archives}")
+        endif()
+    endif()
 endif()
 
 install(FILES LICENSE.txt

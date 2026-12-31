@@ -9,9 +9,9 @@
 # picoquic-log and picoquic-core), picotls, and the configured TLS provider
 # are embedded directly here. PicoQUIC's archives come from ${libdir} when
 # installed into this prefix with LibMoQ, or from an installed picoquic
-# package's own directory (a fixed path) when that lies outside it; picotls
-# and the TLS provider are not installed here, so their absolute lib dirs
-# are baked at libmoq configure time -- the same relocatability caveat the picoquic CMake
+# package's own directory (a fixed path) when that lies outside it; picotls's
+# do too when picoquic was built with LibMoQ. The TLS provider is not installed
+# here, so its absolute lib dir is baked at libmoq configure time -- the same relocatability caveat the picoquic CMake
 # package and libmoq5.pc already carry. PicoQUIC's headers keep their own
 # install layout: when it differs from LibMoQ's includedir, Cflags names its
 # include root too (see cmake/MoqPicoquicPkgConfig.cmake). Static library:

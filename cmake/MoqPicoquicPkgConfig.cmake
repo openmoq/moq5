@@ -251,6 +251,27 @@ function(_moq_pc_closure_tail out_var has_openssl ssl crypto system_libs)
     set(${out_var} "${_libs}" PARENT_SCOPE)
 endfunction()
 
+# The prebuilt picotls archives that the picoquic built here links, in link
+# order; empty when picoquic is not built here or builds picotls itself
+# (PICOQUIC_FETCH_PTLS).
+function(moq_picotls_linked_archives out_var)
+    set(_archives "")
+    if(MOQ_PICOQUIC_SOURCE_DIR AND TARGET picoquic-core)
+        get_target_property(_links picoquic-core LINK_LIBRARIES)
+        foreach(_part openssl fusion minicrypto core)
+            foreach(_lib IN LISTS _links)
+                get_filename_component(_name "${_lib}" NAME)
+                if(_name MATCHES "^(lib)?picotls-${_part}[.]" AND
+                   IS_ABSOLUTE "${_lib}" AND EXISTS "${_lib}")
+                    list(APPEND _archives "${_lib}")
+                endif()
+            endforeach()
+        endforeach()
+        list(REMOVE_DUPLICATES _archives)
+    endif()
+    set(${out_var} "${_archives}" PARENT_SCOPE)
+endfunction()
+
 # Build the pkg-config link closure for the configured PicoQUIC provider.
 # PicoQUIC does not ship pkg-config metadata, so consumers need its archives,
 # picotls, and the selected TLS provider spelled out here, each before what it
@@ -276,7 +297,9 @@ function(moq_picoquic_pkgconfig_libs out_var)
     endif()
     string(APPEND _libs " -lpicoquic-core")
 
-    if(MOQ_PTLS_LIB_DIR)
+    # Installed beside LibMoQ's own archives, they need no directory of their own.
+    moq_picotls_linked_archives(_picotls_archives)
+    if(MOQ_PTLS_LIB_DIR AND NOT (_picotls_archives AND MOQ_INSTALL_PICOTLS))
         string(APPEND _libs " -L${MOQ_PTLS_LIB_DIR}")
     endif()
 
@@ -288,7 +311,10 @@ function(moq_picoquic_pkgconfig_libs out_var)
     if(_has_openssl)
         string(APPEND _libs " -lpicotls-openssl")
     endif()
-    string(APPEND _libs " -lpicotls-core -lpicotls-minicrypto")
+    if(_picotls_archives MATCHES "picotls-fusion")
+        string(APPEND _libs " -lpicotls-fusion")
+    endif()
+    string(APPEND _libs " -lpicotls-minicrypto -lpicotls-core")
 
     if(DEFINED WITH_MBEDTLS AND WITH_MBEDTLS)
         set(_mbed_dirs "")
@@ -337,8 +363,8 @@ endfunction()
 #     targets declare, written under ${prefix} when they lie inside
 #     CMAKE_INSTALL_PREFIX (installed together) and as they are otherwise
 #     (an external install: a fixed path, which this .pc cannot relocate).
-#   - A picoquic source tree built here: nothing of it is installed with
-#     LibMoQ, and the link closure above expects it installed into the same
+#   - A picoquic source tree built here: its libraries are installed with
+#     LibMoQ, its headers are not. They are expected installed into the same
 #     prefix (its archives come from ${libdir}). Its headers are then where
 #     its own install puts them by default, include/ under ${prefix}.
 # A root equal to LibMoQ's own includedir is not repeated.

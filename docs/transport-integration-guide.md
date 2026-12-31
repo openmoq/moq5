@@ -555,14 +555,21 @@ Implications:
     package's own include and library directories: relative to `${prefix}`
     when it was installed under LibMoQ's prefix, as fixed absolute paths when
     it lives elsewhere (those do not move with the prefix).
-  - Built from a **picoquic source tree** (`MOQ_PICOQUIC_SOURCE_DIR`), nothing
-    of picoquic is installed with LibMoQ: install picoquic (with
-    `BUILD_HTTP=ON` for pico WT) into the **same prefix** with its default
-    layout. Its archives are then found in LibMoQ's `${libdir}`, and its
-    headers in `${prefix}/include`, which the `.pc` names whenever LibMoQ's
-    own `CMAKE_INSTALL_INCLUDEDIR` is something else. A picoquic installed
-    elsewhere, or with a different include directory, is not described by
-    these files.
+  - Built from a **picoquic source tree** (`MOQ_PICOQUIC_SOURCE_DIR`) with a
+    prebuilt picotls, LibMoQ installs the libraries it links from both into
+    its own `${libdir}`, and neither project's headers. Applications of the
+    service need nothing else, through `pkg-config` or
+    `find_package(libmoq5 COMPONENTS service)`, and the source trees may go.
+    The picoquic adapters' headers (`<moq/picoquic.h>`,
+    `<moq/picoquic_threaded.h>`, `<moq/pico_wt.h>`, `<moq/pico_wt_managed.h>`)
+    include picoquic's: for those, install picoquic's headers into
+    `${prefix}/include`, which the `.pc` names whenever LibMoQ's own
+    `CMAKE_INSTALL_INCLUDEDIR` is something else.
+  - A distribution that packages picotls itself configures with
+    `-DMOQ_INSTALL_PICOTLS=OFF`; the installed package then names the picotls
+    archives where they are.
+  - With `PICOQUIC_FETCH_PTLS=ON` picotls is not installed, and the `.pc` files
+    name its build directory: that install does not outlive the build tree.
 - **Windows `pkg-config` files:** on Windows, installed `.pc` files are usable
   as written without rewriting them.
   - Static builds (`BUILD_SHARED_LIBS=OFF`) write `-DMOQ_STATIC` into `Cflags:`
