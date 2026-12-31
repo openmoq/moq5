@@ -4,7 +4,7 @@ All notable changes to MOQ5 are documented in this file. See
 [Versioning and Compatibility](docs/versioning.md) for the `0.Y`
 compatibility-line rules, SONAME conventions, and exclusions.
 
-## [Unreleased]
+## [0.2.0-rc.1] - 2026-12-31
 
 First tagged release of MOQ5 (`0.2.0`): a C11 Media over QUIC library, relay,
 and multi-language binding set.

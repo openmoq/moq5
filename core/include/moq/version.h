@@ -20,7 +20,7 @@ extern "C" {
 #define MOQ_VERSION_NUMBER \
     ((MOQ_VERSION_MAJOR * 10000) + (MOQ_VERSION_MINOR * 100) + MOQ_VERSION_PATCH)
 
-#define MOQ_VERSION_STRING "0.2.0-dev"
+#define MOQ_VERSION_STRING "0.2.0-rc.1"
 
 MOQ_API uint32_t    moq_version_number(void);
 MOQ_API const char *moq_version_string(void);

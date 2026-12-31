@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "moq5-core"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "moq5-sys",
 ]
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "moq5-sys"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 dependencies = [
  "bindgen",
  "pkg-config",
