@@ -465,7 +465,7 @@ core_create_cluster(const moqr_core_relay_cfg_t *cfg,
     {
         uint64_t lists =
             (uint64_t)(c->log_max_subgroups != 0 ? c->log_max_subgroups
-                                                 : 16u) +
+                                                 : MOQR_LOG_DEF_MAX_SUBGROUPS) +
             1u;
         uint64_t groups = (uint64_t)(c->log_budget.max_groups != 0
                                          ? c->log_budget.max_groups
@@ -1213,7 +1213,7 @@ core_cluster_capacity(const moqr_core_relay_cfg_t *cfg,
     uint64_t groups = lc.budget.max_groups != 0 ? lc.budget.max_groups : 8u;
     uint64_t lists =
         (lc.max_subgroups_per_group != 0 ? lc.max_subgroups_per_group
-                                         : 16u) +
+                                         : MOQR_LOG_DEF_MAX_SUBGROUPS) +
         1u;
     /* The per-(sub, group) position-entry stride — shared with the runtime
      * (gpos_stride) so the advertised ceiling can never drift from the

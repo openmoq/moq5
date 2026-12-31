@@ -134,7 +134,9 @@ typedef struct r_sub_baseline {
     uint32_t     *gpos_hash;
     uint32_t      gpos_hash_cap;
     uint64_t      gpos_gc_evicted;
+    uint64_t      gpos_activity;
     uint32_t      begun_count;
+    bool          gpos_rescan;
     bool          pending_skip;
     bool          forward;
     bool          range_end_holds;
@@ -717,7 +719,7 @@ test_index_capacity_delta(void)
      * which now carries track_next/track_prev) plus the per-sub gpos
      * position + hash terms and the bounded exclusion-history bitmap. */
     uint64_t groups = 4;
-    uint64_t lists = 16 + 1;   /* default max_subgroups + datagram list */
+    uint64_t lists = MOQR_LOG_DEF_MAX_SUBGROUPS + 1u;   /* + datagram list */
     uint64_t per_sub = sizeof(r_sub_t) + groups * gpos_stride_for(lists) +
                        gpos_hash_cap_for(groups) * sizeof(uint32_t) +
                        ((uint64_t)MOQR_LOG_DEF_MAX_RECORDS + 7u) / 8u;
@@ -1055,6 +1057,322 @@ test_generation_exhaustion_tracks(void)
     return failures;
 }
 
+/* -- Active lists: the scan that skips them delivers what the full one does -- */
+
+typedef struct twin {
+    ca_t           a;
+    moqr_core_t   *c;
+    moqr_binding_t pub, b[2];
+    moqr_track_t   track;
+    moqr_sub_t     s[2];
+} twin_t;
+
+static moqr_result_t
+twin_subscribe(twin_t *t, unsigned i, uint64_t cookie)
+{
+    moq_bytes_t nsb[2];
+    moqr_subscribe_req_t rq;
+    moqr_subscribe_req_init(&rq);
+    rq.ns = NS2(nsb, "demo", "cam");
+    rq.name = B("v");
+    rq.filter.type = MOQR_FILTER_ABSOLUTE_START;
+    rq.cookie = cookie;
+    moqr_result_t rc = moqr_core_subscribe(t->c, t->b[i], &rq, &t->s[i]);
+    moqr_intent_t its[16];
+    while (moqr_core_poll_intents(t->c, its, 16) != 0) { }
+    return rc;
+}
+
+static bool
+twin_open(twin_t *t)
+{
+    ca_init(&t->a);
+    moqr_core_relay_cfg_t cfg;
+    moqr_core_relay_cfg_init_sized(&cfg, sizeof(cfg), &t->a.vt);
+    cfg.log_budget.max_groups = 3;
+    cfg.log_budget.max_bytes = 1 << 20;
+    cfg.log_max_subgroups = 70;
+    moq_bytes_t nsb[2];
+    moqr_ns_t ns = NS2(nsb, "demo", "cam");
+    return moqr_core_create(&cfg, &t->c) == MOQR_OK &&
+           moqr_core_binding_open(t->c, 1, &t->pub) == MOQR_OK &&
+           moqr_core_binding_open(t->c, 2, &t->b[0]) == MOQR_OK &&
+           moqr_core_binding_open(t->c, 3, &t->b[1]) == MOQR_OK &&
+           moqr_core_announce(t->c, t->pub, ns) == MOQR_OK &&
+           moqr_core_publish_open(t->c, t->pub, ns, B("v"), 5, &t->track) == MOQR_OK &&
+           twin_subscribe(t, 0, 10) == MOQR_OK && twin_subscribe(t, 1, 11) == MOQR_OK;
+}
+
+static moqr_result_t
+twin_put(twin_t *t, uint64_t g, uint64_t sg, uint64_t o, uint8_t prio, bool dg,
+         bool open)
+{
+    moqr_log_append_desc_t d;
+    moqr_log_append_desc_init(&d);
+    d.group_id = g;
+    d.subgroup_id = sg;
+    d.object_id = o;
+    d.publisher_priority = prio;
+    d.datagram_pref = dg;
+    d.now_us = 1;
+    if (open) {
+        d.obj_state = MOQR_OBJ_OPEN;
+        d.declared_len = 12;
+    } else if (moq_rcbuf_create(&t->a.vt, (const uint8_t *)"abcd", 4, &d.payload) != 0) {
+        return MOQR_ERR_NOMEM;
+    }
+    moqr_result_t rc = moqr_core_ingest(t->c, t->track, &d);
+    if (rc != MOQR_OK && d.payload != NULL) moq_rcbuf_decref(d.payload);
+    return rc;
+}
+
+static moqr_result_t
+twin_chunk(twin_t *t, uint64_t g, uint64_t sg, uint64_t o)
+{
+    moq_rcbuf_t *ch = NULL;
+    if (moq_rcbuf_create(&t->a.vt, (const uint8_t *)"abcd", 4, &ch) != 0) {
+        return MOQR_ERR_NOMEM;
+    }
+    moqr_result_t rc = moqr_core_append_chunk(t->c, t->track, g, sg, o, ch);
+    moq_rcbuf_decref(ch);
+    return rc;
+}
+
+static uint32_t
+twin_rand(uint64_t *x)
+{
+    *x ^= *x << 13;
+    *x ^= *x >> 7;
+    *x ^= *x << 17;
+    return (uint32_t)(*x >> 32);
+}
+
+/* One delivery step on both cores: `full` looks at every list each time. */
+static moqr_result_t
+twin_step(twin_t *part, twin_t *full, unsigned i, uint32_t pick, bool *same,
+          uint64_t *delivered)
+{
+    moqr_delivery_t d[2];
+    memset(d, 0, sizeof(d));
+    for (uint32_t k = 0; k < full->c->max_subs; k++) full->c->subs[k].gpos_rescan = true;
+    moqr_result_t r0 = moqr_core_next_delivery(part->c, part->b[i], 1, &d[0]);
+    moqr_result_t r1 = moqr_core_next_delivery(full->c, full->b[i], 1, &d[1]);
+    *same = r0 == r1;
+    if (r0 != MOQR_OK || !*same) return r0;
+    *same = d[0].notice == d[1].notice && d[0].sub_cookie == d[1].sub_cookie &&
+            d[0].evicted_reset == d[1].evicted_reset &&
+            d[0].subgroup_end == d[1].subgroup_end &&
+            d[0].rec.group_id == d[1].rec.group_id &&
+            d[0].rec.subgroup_id == d[1].rec.subgroup_id &&
+            d[0].rec.object_id == d[1].rec.object_id &&
+            d[0].rec.datagram_pref == d[1].rec.datagram_pref &&
+            d[0].rec.obj_state == d[1].rec.obj_state &&
+            d[0].rec.chunk_count == d[1].rec.chunk_count;
+    moqr_delivery_outcome_t out = MOQR_DELIVERY_DELIVERED;
+    if (d[0].notice == MOQR_DELIVERY_NOTICE_NONE) {
+        if (d[0].evicted_reset || d[0].rec.obj_state == MOQR_OBJ_ABANDONED)
+            out = MOQR_DELIVERY_ABANDONED;
+        else if (d[0].rec.obj_state == MOQR_OBJ_OPEN)
+            out = MOQR_DELIVERY_STALLED;
+    }
+    if (pick % 8u == 0) out = MOQR_DELIVERY_WOULD_BLOCK;
+    if (out == MOQR_DELIVERY_DELIVERED && d[0].notice == MOQR_DELIVERY_NOTICE_NONE)
+        (*delivered)++;
+    if (moqr_core_delivery_done(part->c, part->b[i], out, 1) !=
+        moqr_core_delivery_done(full->c, full->b[i], out, 1))
+        *same = false;
+    return MOQR_OK;
+}
+
+static int
+test_active_lists_match_full_scan(void)
+{
+    int failures = 0;
+    uint64_t delivered = 0, wide = 0;
+    for (uint64_t seed = 1; seed <= 40 && failures == 0; seed++) {
+        twin_t t[2];
+        MOQ_TEST_CHECK(twin_open(&t[0]) && twin_open(&t[1]));
+        uint64_t x = seed * 0x9E3779B97F4A7C15ull, base = 1, next_id = 0, cookie = 100;
+        struct { bool used; uint64_t g, sg, o; } op[16] = { { false, 0, 0, 0 } };
+        moqr_reset_desc_t reset;
+        MOQ_TEST_CHECK(moqr_reset_desc_internal(MOQR_RESET_CODE_EVICTED, &reset) == MOQR_OK);
+        for (unsigned n = 0; n < 4000 && failures == 0; n++) {
+            uint32_t k = twin_rand(&x) % 100u, v = twin_rand(&x);
+            /* Now and then nobody reads for longer than the log remembers. */
+            bool idle = n % 1000u >= 400u && n % 1000u < 900u;
+            if (idle) k %= 52u;
+            uint64_t g = base + v % 3u, sg = (v >> 4) % 72u;
+            unsigned oi = (v >> 16) % 16u;
+            moqr_result_t rc[2] = { MOQR_OK, MOQR_OK };
+            bool same = true;
+            if (k < 25) {
+                bool open = (v >> 24) % 3u == 0 && !op[oi].used;
+                uint64_t id = next_id++;
+                for (unsigned i = 0; i < 2; i++)
+                    rc[i] = twin_put(&t[i], g, sg, id, (uint8_t)((v >> 20) % 3u),
+                                     !open && (v >> 28) == 0, open);
+                if (open && rc[0] == MOQR_OK) {
+                    op[oi].used = true;
+                    op[oi].g = g;
+                    op[oi].sg = sg;
+                    op[oi].o = id;
+                }
+            } else if (k < 45 && op[oi].used) {
+                unsigned what = (v >> 24) % 8u;
+                for (unsigned i = 0; i < 2; i++) {
+                    if (what < 5)
+                        rc[i] = twin_chunk(&t[i], op[oi].g, op[oi].sg, op[oi].o);
+                    else if (what < 7)
+                        rc[i] = moqr_core_complete_record(t[i].c, t[i].track, op[oi].g,
+                                                          op[oi].sg, op[oi].o);
+                    else
+                        rc[i] = moqr_core_abandon_record(t[i].c, t[i].track, op[oi].g,
+                                                         op[oi].sg, op[oi].o,
+                                                         reset);
+                }
+                if ((what >= 5 && rc[0] == MOQR_OK) || rc[0] == MOQR_ERR_TOO_OLD)
+                    op[oi].used = false;
+            } else if (k < 52) {
+                for (unsigned i = 0; i < 2; i++)
+                    rc[i] = (v >> 24) % 3u != 0
+                                ? moqr_core_seal_subgroup(t[i].c, t[i].track, g, sg)
+                                : moqr_core_reset_subgroup(t[i].c, t[i].track, g, sg,
+                                                           reset);
+            } else if (k == 52) {
+                base++;
+            } else if (k <= 56) {
+                moqr_filter_t f;
+                memset(&f, 0, sizeof(f));
+                f.type = (v >> 24) % 2u ? MOQR_FILTER_ABSOLUTE_RANGE
+                                        : MOQR_FILTER_ABSOLUTE_START;
+                f.start_group = base;
+                f.end_group_delta = (v >> 26) % 2u;
+                for (unsigned i = 0; i < 2; i++)
+                    rc[i] = moqr_core_sub_set_filter(t[i].c, t[i].s[v % 2u], &f, 1);
+            } else if (k == 57) {
+                for (unsigned i = 0; i < 2; i++)
+                    rc[i] = moqr_core_sub_set_forward(t[i].c, t[i].s[v % 2u],
+                                                      (v >> 24) % 4u != 0, 1);
+            } else {
+                rc[0] = rc[1] = twin_step(&t[0], &t[1], v % 2u, v >> 8, &same, &delivered);
+            }
+            moqr_intent_t its[2][16];
+            for (unsigned i = 0; i < 2; i++)
+                while (moqr_core_poll_intents(t[i].c, its[i], 16) != 0) { }
+            for (unsigned s = 0; s < 2; s++) {
+                if (sub_resolve(t[0].c, t[0].s[s], NULL) != NULL) continue;
+                cookie++;   /* its range was complete: come back */
+                MOQ_TEST_CHECK(twin_subscribe(&t[0], s, cookie) == MOQR_OK);
+                MOQ_TEST_CHECK(twin_subscribe(&t[1], s, cookie) == MOQR_OK);
+            }
+            if (rc[0] != rc[1] || !same) {
+                fprintf(stderr, "seed %" PRIu64 " step %u kind %u: %d %d\n", seed, n, k,
+                        (int)rc[0], (int)rc[1]);
+                failures++;
+            }
+        }
+        /* Nothing may be left behind either. */
+        for (unsigned i = 0; i < 2 && failures == 0; i++) {
+            for (unsigned s = 0; s < 2; s++)
+                (void)moqr_core_sub_set_forward(t[i].c, t[i].s[s], true, 1);
+        }
+        for (unsigned b = 0; b < 2 && failures == 0; b++) {
+            bool same = true;
+            unsigned guard = 0;
+            while (twin_step(&t[0], &t[1], b, 1, &same, &delivered) == MOQR_OK && same &&
+                   ++guard < 100000) { }
+            MOQ_TEST_CHECK(same && guard < 100000);
+        }
+        for (uint32_t s = 0; s < t[0].c->max_subs; s++)
+            if ((t[0].c->subs[s].gen & 1u) && t[0].c->subs[s].gpos_lists > 33u) wide++;
+        for (unsigned i = 0; i < 2; i++) {
+            moqr_core_destroy(t[i].c);
+            MOQ_TEST_CHECK_EQ_INT((int)t[i].a.live, 0);
+        }
+    }
+    MOQ_TEST_CHECK(delivered > 10000);
+    MOQ_TEST_CHECK(wide > 0);   /* position blocks grew on the way */
+    MOQ_TEST_PASS("active_lists_match_full_scan");
+    return failures;
+}
+
+/* An unfinished object the sub has caught up with still holds a window that
+ * is given an end only afterwards: the subscription must not finish first. */
+static int
+test_window_end_waits_for_open_object(void)
+{
+    int failures = 0;
+    twin_t t;
+    memset(&t, 0, sizeof(t));
+    MOQ_TEST_CHECK(twin_open(&t));
+    moqr_delivery_t d;
+    MOQ_TEST_CHECK(twin_put(&t, 1, 0, 0, 0, false, true) == MOQR_OK);
+    MOQ_TEST_CHECK(twin_chunk(&t, 1, 0, 0) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_next_delivery(t.c, t.b[0], 1, &d) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_delivery_done(t.c, t.b[0], MOQR_DELIVERY_STALLED, 1) ==
+                   MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_next_delivery(t.c, t.b[0], 1, &d) == MOQR_DONE);
+    MOQ_TEST_CHECK(twin_put(&t, 3, 0, 1, 0, false, false) == MOQR_OK);
+    moqr_filter_t f;
+    memset(&f, 0, sizeof(f));
+    f.type = MOQR_FILTER_ABSOLUTE_RANGE;
+    f.start_group = 1;
+    MOQ_TEST_CHECK(moqr_core_sub_set_filter(t.c, t.s[0], &f, 1) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_next_delivery(t.c, t.b[0], 1, &d) == MOQR_DONE);
+    MOQ_TEST_CHECK(sub_resolve(t.c, t.s[0], NULL) != NULL);
+    MOQ_TEST_CHECK(twin_chunk(&t, 1, 0, 0) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_next_delivery(t.c, t.b[0], 1, &d) == MOQR_OK);
+    MOQ_TEST_CHECK_EQ_U64(d.rec.group_id, 1);
+    moqr_core_destroy(t.c);
+    MOQ_TEST_CHECK_EQ_INT((int)t.a.live, 0);
+    MOQ_TEST_PASS("window_end_waits_for_open_object");
+    return failures;
+}
+
+/* The default takes a group of 256 subgroups, one object each, to a viewer
+ * that was there first, and refuses the next one. */
+static int
+test_wide_group(void)
+{
+    int failures = 0;
+    twin_t t;
+    memset(&t, 0, sizeof(t));
+    ca_init(&t.a);
+    moqr_core_relay_cfg_t cfg;
+    moqr_core_relay_cfg_init_sized(&cfg, sizeof(cfg), &t.a.vt);
+    moq_bytes_t nsb[2];
+    moqr_ns_t ns = NS2(nsb, "demo", "cam");
+    MOQ_TEST_CHECK(moqr_core_create(&cfg, &t.c) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_binding_open(t.c, 1, &t.pub) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_binding_open(t.c, 2, &t.b[0]) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_announce(t.c, t.pub, ns) == MOQR_OK);
+    MOQ_TEST_CHECK(moqr_core_publish_open(t.c, t.pub, ns, B("v"), 5, &t.track) == MOQR_OK);
+    MOQ_TEST_CHECK(twin_subscribe(&t, 0, 10) == MOQR_OK);
+    uint64_t records = 0, seals = 0;
+    for (uint64_t sg = 0; sg < 256; sg++) {
+        MOQ_TEST_CHECK(twin_put(&t, 1, sg, sg, 0, false, false) == MOQR_OK);
+        MOQ_TEST_CHECK(moqr_core_seal_subgroup(t.c, t.track, 1, sg) == MOQR_OK);
+        moqr_delivery_t d;
+        while (moqr_core_next_delivery(t.c, t.b[0], 1, &d) == MOQR_OK) {
+            if (d.notice == MOQR_DELIVERY_NOTICE_NONE) {
+                MOQ_TEST_CHECK_EQ_U64(d.rec.object_id, records);
+                records++;
+            } else {
+                seals++;
+            }
+            MOQ_TEST_CHECK(moqr_core_delivery_done(t.c, t.b[0], MOQR_DELIVERY_DELIVERED,
+                                                   1) == MOQR_OK);
+        }
+    }
+    MOQ_TEST_CHECK_EQ_U64(records, 256);
+    MOQ_TEST_CHECK_EQ_U64(seals, 256);
+    MOQ_TEST_CHECK(twin_put(&t, 1, 256, 256, 0, false, false) == MOQR_ERR_CAPACITY);
+    moqr_core_destroy(t.c);
+    MOQ_TEST_CHECK_EQ_INT((int)t.a.live, 0);
+    MOQ_TEST_PASS("wide_group");
+    return failures;
+}
+
 int
 main(void)
 {
@@ -1064,6 +1382,9 @@ main(void)
     failures += test_index_capacity_delta();
     failures += test_generation_exhaustion_pools();
     failures += test_generation_exhaustion_tracks();
+    failures += test_active_lists_match_full_scan();
+    failures += test_window_end_waits_for_open_object();
+    failures += test_wide_group();
     if (failures != 0) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

@@ -2101,7 +2101,7 @@ test_full_width_allocation_failure(void)
     int failures = 0;
     /* Fail each activation allocation and the first vector allocation; a
      * refused append must not leave MAX present or publish a group final. */
-    for (unsigned fail = 1; fail <= 3; fail++) {
+    for (unsigned fail = 1; fail <= 2; fail++) {
         count_alloc_t ca;
         ca_init(&ca);
         moqr_log_t *log = mklog(&ca, 4, 1 << 20, NULL);

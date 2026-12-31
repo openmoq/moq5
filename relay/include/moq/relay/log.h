@@ -102,7 +102,8 @@ typedef struct moqr_log_cfg {
     uint32_t           struct_size;
     const moq_alloc_t *alloc;        /* required; the shard allocator      */
     moqr_log_budget_t  budget;       /* groups / bytes / age (0 = default) */
-    uint32_t           max_subgroups_per_group;  /* 0 = default 16         */
+    uint32_t           max_subgroups_per_group;  /* 0 = default 256; memory
+                                                  * grows with use          */
     uint32_t           max_objects_per_group;    /* subgroup records +
                                                   * datagrams; 0 = def 4096 */
     uint32_t           max_cursors;              /* 0 = default 64         */

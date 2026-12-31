@@ -288,19 +288,24 @@ typedef uint32_t r_sub_state_t;
 #define R_GPOS_NIL UINT32_MAX
 
 
-/* Per-(sub, group) scheduling positions: one read index per subgroup list
- * plus one for the datagram list (the last slot). Entries live in a
+/* Per-(sub, group) scheduling positions: one read index for the datagram
+ * list (slot 0) and one per subgroup list (list k at slot k + 1), so a block
+ * grown for a group with more subgroups moves no position. Entries live in a
  * per-sub block of max_groups strides; every uint64_t group_id is valid. */
+#define R_GPOS_DATAGRAM      0u
+#define R_GPOS_LIST(k)       ((k) + 1u)
+#define R_GPOS_INITIAL_LISTS 5u
 typedef struct r_gpos {
     bool occupied;
     uint64_t group_id;
     /* Two parallel per-list arrays packed back-to-back: idx[0..gpos_lists-1]
-     * (the next record index per subgroup list + datagram list), then
+     * (the next record index of the datagram list and each subgroup list), then
      * emitted[0..gpos_lists-1] (the live-edge chunk watermark — how many chunks
      * of the current OPEN head this sub has already scheduled downstream, so the
      * scheduler re-selects the head only when it grows past it or flips
      * COMPLETE/ABANDONED). emitted resets to 0 when idx advances to a new
-     * record. Access emitted via gpos_emit(). */
+     * record. Access emitted via gpos_emit(). Bit words and the owed-cause
+     * array follow; see delivery.c. */
     uint32_t idx[];
 } r_gpos_t;
 
@@ -327,18 +332,21 @@ typedef struct r_sub {
     uint32_t      track_prev;
     uint8_t      *gpos;           /* positions block; see r_gpos_t         */
     uint32_t      gpos_groups;    /* entries                               */
-    uint32_t      gpos_lists;     /* idx[] length = subgroup lists + 1     */
+    uint32_t      gpos_lists;     /* idx[] length: subgroup lists covered
+                                   * + 1; grown by gpos_cover              */
     /* O(1) group_id -> gpos-array-slot index: open-addressing,
      * R_GPOS_NIL = empty. gpos_gc_evicted gates the eviction-reclaim scan on
      * the log's monotonic evicted_groups_total. */
     uint32_t     *gpos_hash;
     uint32_t      gpos_hash_cap;  /* power of two                          */
     uint64_t      gpos_gc_evicted;
+    uint64_t      gpos_activity;  /* log changes the active bits reflect   */
     uint32_t      begun_count;    /* # of (group,list) positions with a begun
                                    * live-edge object (emitted > 0). Gates the
                                    * evict-reset sweep: a begun-evicted group
                                    * requires emitted>0, so a sub with
                                    * begun_count==0 can never need a reset.     */
+    bool          gpos_rescan;    /* the window changed: look at every list */
     bool          pending_skip;   /* eviction jumped positions; report on
                                    * the next delivery                     */
     bool          forward;        /* downstream Forward state (§10.2.12):

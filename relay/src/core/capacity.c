@@ -94,7 +94,8 @@ moqr_log_capacity_check(const moqr_log_t *log, const char **out_reason)
         if (g->record_count > log->max_objects_per_group) {
             CHECK_FAIL("group exceeds per-group object cap");
         }
-        if (g->sg_count > log->max_subgroups) {
+        if (g->sg_count > log->max_subgroups || g->sg_count > g->sg_cap ||
+            g->sg_cap > log->max_subgroups || g->sg_count > log->sg_high) {
             CHECK_FAIL("group exceeds subgroup cap");
         }
         uint64_t gbytes = 0, grecs = 0;
@@ -158,7 +159,7 @@ moqr_log_capacity_check(const moqr_log_t *log, const char **out_reason)
         actual += (uint64_t)log->max_chunk_nodes * sizeof(moqr_chunk_node_t);
         for (uint32_t i = 0; i < log->group_count; i++) {
             const moqr_group_t *g = &log->groups[i];
-            actual += (uint64_t)log->max_subgroups * sizeof(moqr_subgroup_t);
+            actual += (uint64_t)g->sg_cap * sizeof(moqr_subgroup_t);
             actual += (uint64_t)log->id_set_cap * sizeof(uint64_t);
             for (uint32_t sgi = 0; sgi < g->sg_count; sgi++) {
                 actual += (uint64_t)g->sgs[sgi].v.cap * sizeof(moqr_rec_t);

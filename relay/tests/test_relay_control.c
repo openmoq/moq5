@@ -4633,7 +4633,7 @@ test_capacity_gpos_oracle(void)
         uint64_t group_id;
     } gpos_header_doc_t;
 #define STRIDE_DOC(L) \
-    ((sizeof(gpos_header_doc_t) + 12u * (L) + 3u * 4u * (((L) + 31u) / 32u) + 7u) & ~(uint64_t)7u)
+    ((sizeof(gpos_header_doc_t) + 12u * (L) + 4u * 4u * (((L) + 31u) / 32u) + 7u) & ~(uint64_t)7u)
     uint64_t sub_delta[2] = { 0, 0 };
     uint64_t cap_struct[2] = { 0, 0 };
     for (int k = 0; k < 2; k++) {
@@ -4654,7 +4654,12 @@ test_capacity_gpos_oracle(void)
         MOQ_TEST_CHECK(moqr_core_binding_open(c, 100, &pub) == MOQR_OK);
         MOQ_TEST_CHECK(moqr_core_binding_open(c, 200, &s1) == MOQR_OK);
         moqr_sub_t subA;
-        (void)chunked_sub_setup(c, pub, s1, &subA);
+        moqr_track_t track = chunked_sub_setup(c, pub, s1, &subA);
+        /* A block covers the subgroups the track's groups have had, so fill
+         * one group to the cap. */
+        for (uint32_t sg = 0; sg < max_sg; sg++) {
+            MOQ_TEST_CHECK(ing(c, &a, track, 5, sg, sg, 8) == MOQR_OK);
+        }
         /* A SECOND subscriber on the existing track allocates exactly its
          * positions block + hash index. */
         long before = a.live;

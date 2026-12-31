@@ -203,9 +203,10 @@ sub_backlog(const moqr_core_t *c, const r_sub_t *s, const moqr_log_t *log,
         bool owed = false;
         for (uint32_t slot = 0; slot <= lists && !owed; slot++) {
             bool dg = slot == lists;
-            uint32_t pos_slot = dg ? s->gpos_lists - 1 : slot;
+            uint32_t pos_slot = dg ? R_GPOS_DATAGRAM : R_GPOS_LIST(slot);
             uint32_t list_ref = dg ? MOQR_LOG_LIST_DATAGRAM : slot;
-            uint32_t pos = e != NULL ? e->idx[pos_slot] : 0;
+            /* A list the sub's block does not cover yet is untouched. */
+            uint32_t pos = e != NULL && pos_slot < s->gpos_lists ? e->idx[pos_slot] : 0;
             for (;;) {
                 moqr_record_view_t v;
                 if (moqr_log_read_rec(log, g, list_ref, pos, &v) != MOQR_OK) {

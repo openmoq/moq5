@@ -135,12 +135,15 @@ moqr_log_structure_ceiling(const moqr_log_cfg_resolved_t *r)
     s = moqr_cap_add(s, moqr_cap_mul(r->max_chunk_nodes,
                                      sizeof(moqr_chunk_node_t)));
     /* Record vectors: live records with doubling slack (<= 2x) plus one
-     * initial vector per possible list. A ceiling, not an estimate. */
+     * initial vector per list that starts with one (the first subgroups' and
+     * the datagrams'). A ceiling, not an estimate. */
     s = moqr_cap_add(s, moqr_cap_mul(moqr_cap_mul(2u, live_cap),
                                      sizeof(moqr_rec_t)));
     s = moqr_cap_add(s,
                      moqr_cap_mul(moqr_cap_mul(r->budget.max_groups,
-                                               (uint64_t)r->max_subgroups + 1u),
+                                               (r->max_subgroups < MOQR_SUBGROUPS_INITIAL
+                                                    ? (uint64_t)r->max_subgroups
+                                                    : MOQR_SUBGROUPS_INITIAL) + 1u),
                                   (uint64_t)MOQR_REC_VEC_INITIAL *
                                       sizeof(moqr_rec_t)));
     return s;
@@ -357,10 +360,10 @@ group_release(moqr_log_t *log, moqr_group_t *g)
     }
     vec_free(log, &g->dg);
     if (g->sgs != NULL) {
-        log->alloc.free(g->sgs,
-                        (size_t)log->max_subgroups * sizeof(*g->sgs),
+        log->alloc.free(g->sgs, (size_t)g->sg_cap * sizeof(*g->sgs),
                         log->alloc.ctx);
         g->sgs = NULL;
+        g->sg_cap = 0;
     }
     if (g->id_set != NULL) {
         log->alloc.free(g->id_set,
@@ -638,11 +641,11 @@ moqr_log_tick(moqr_log_t *log, uint64_t now_us)
 /* -- append --------------------------------------------------------------- */
 
 static moqr_result_t
-vec_push(moqr_log_t *log, moqr_rec_vec_t *v, const moqr_rec_t *rec,
-         uint32_t *out_index)
+vec_push(moqr_log_t *log, moqr_rec_vec_t *v, uint32_t initial,
+         const moqr_rec_t *rec, uint32_t *out_index)
 {
     if (v->count == v->cap) {
-        uint32_t newcap = v->cap == 0 ? MOQR_REC_VEC_INITIAL : v->cap * 2;
+        uint32_t newcap = v->cap == 0 ? initial : v->cap * 2;
         moqr_rec_t *n =
             log->alloc.alloc((size_t)newcap * sizeof(*n), log->alloc.ctx);
         if (n == NULL) {
@@ -663,6 +666,42 @@ vec_push(moqr_log_t *log, moqr_rec_vec_t *v, const moqr_rec_t *rec,
     }
     *out_index = v->count;
     v->recs[v->count++] = *rec;
+    return MOQR_OK;
+}
+
+static void
+log_touch(moqr_log_t *log, uint64_t group_id, uint32_t list)
+{
+    uint64_t at = log->activity_seq++ % MOQR_LOG_ACTIVITY;
+    log->activity[at].group_id = group_id;
+    log->activity[at].list = list;
+}
+
+/* Room for one more subgroup in `g`, which is below max_subgroups. */
+static moqr_result_t
+group_reserve_subgroup(moqr_log_t *log, moqr_group_t *g)
+{
+    if (g->sg_count < g->sg_cap) {
+        return MOQR_OK;
+    }
+    uint64_t cap = g->sg_cap == 0 ? MOQR_SUBGROUPS_INITIAL
+                                  : 2u * (uint64_t)g->sg_cap;
+    if (cap > log->max_subgroups) {
+        cap = log->max_subgroups;
+    }
+    moqr_subgroup_t *n =
+        log->alloc.alloc((size_t)cap * sizeof(*n), log->alloc.ctx);
+    if (n == NULL) {
+        return MOQR_ERR_NOMEM;
+    }
+    if (g->sgs != NULL) {
+        memcpy(n, g->sgs, (size_t)g->sg_count * sizeof(*n));
+        log->alloc.free(g->sgs, (size_t)g->sg_cap * sizeof(*n),
+                        log->alloc.ctx);
+    }
+    memset(n + g->sg_count, 0, (size_t)(cap - g->sg_count) * sizeof(*n));
+    g->sgs = n;
+    g->sg_cap = (uint32_t)cap;
     return MOQR_OK;
 }
 
@@ -698,27 +737,14 @@ group_activate(moqr_log_t *log, uint64_t group_id, uint64_t now_us,
     g->final_object_id = MOQR_FINAL_UNKNOWN;
     g->first_arrival_us = now_us;
     g->last_arrival_us = now_us;
-    g->sgs = log->alloc.alloc(
-        (size_t)log->max_subgroups * sizeof(*g->sgs), log->alloc.ctx);
     g->id_set = log->alloc.alloc(
         (size_t)log->id_set_cap * sizeof(*g->id_set), log->alloc.ctx);
-    if (g->sgs == NULL || g->id_set == NULL) {
-        if (g->sgs != NULL) {
-            log->alloc.free(g->sgs,
-                            (size_t)log->max_subgroups * sizeof(*g->sgs),
-                            log->alloc.ctx);
-        }
-        if (g->id_set != NULL) {
-            log->alloc.free(g->id_set,
-                            (size_t)log->id_set_cap * sizeof(*g->id_set),
-                            log->alloc.ctx);
-        }
+    if (g->id_set == NULL) {
         memmove(&log->groups[idx], &log->groups[idx + 1],
                 (size_t)(log->group_count - idx) * sizeof(*log->groups));
         *rc = MOQR_ERR_NOMEM;
         return NULL;
     }
-    memset(g->sgs, 0, (size_t)log->max_subgroups * sizeof(*g->sgs));
     memset(g->id_set, 0xFF, (size_t)log->id_set_cap * sizeof(*g->id_set));
     log->group_count++;
     return g;
@@ -1084,29 +1110,21 @@ moqr_log_append(moqr_log_t *log, const moqr_log_append_desc_t *desc)
             if (g->sg_count == log->max_subgroups) {
                 return MOQR_ERR_CAPACITY;
             }
-            sg = &g->sgs[g->sg_count];
-            sg->subgroup_id = desc->subgroup_id;
-            sg->has_records = false;
-            sg->sealed = false;
-            sg->sealed_reset = false;
-            sg->reset = moqr_reset_desc_none();
-            sg->end_of_group = false;
-            sg->gap_pending = false;
-            sg->incomplete = log_hole_has(log, desc->group_id, desc->subgroup_id);
-            jslot_index = g->sg_count;
+            jslot_index = g->sg_count;   /* a new one, made below */
         } else {
             jslot_index = (uint32_t)(sg - g->sgs);
         }
         /* Within a subgroup, Object IDs ascend strictly
          * (-18 :848; -16 :641). */
-        if (sg->has_records && desc->object_id <= sg->last_object_id) {
+        if (sg != NULL && sg->has_records &&
+            desc->object_id <= sg->last_object_id) {
             return MOQR_ERR_INVAL;
         }
         /* One open object per subgroup: a subgroup stream delivers its objects
          * sequentially, so no later object may be appended while the last
          * record is still OPEN (it would overtake the unfinished object).
          * Complete or abandon it first. */
-        if (sg->has_records && sg->v.count > 0 &&
+        if (sg != NULL && sg->has_records && sg->v.count > 0 &&
             sg->v.recs[sg->v.count - 1].obj_state == MOQR_OBJ_OPEN) {
             return MOQR_ERR_WRONG_STATE;
         }
@@ -1118,32 +1136,11 @@ moqr_log_append(moqr_log_t *log, const moqr_log_append_desc_t *desc)
             return MOQR_ERR_CAPACITY;
         }
         evict_group_at(log, 0, /*reason=*/0);
-        /* g may have moved during memmove — re-find it. */
+        /* g may have moved during memmove — re-find it. Its subgroup array,
+         * and so sg, did not. */
         g = group_find(log, desc->group_id, NULL);
         if (g == NULL) {
             return MOQR_ERR_INTERNAL;   /* target must survive eviction */
-        }
-        if (!desc->datagram_pref) {
-            sg = NULL;
-            for (uint32_t s = 0; s < g->sg_count; s++) {
-                if (g->sgs[s].subgroup_id == desc->subgroup_id) {
-                    sg = &g->sgs[s];
-                    jslot_index = s;
-                    break;
-                }
-            }
-            if (sg == NULL) {
-                sg = &g->sgs[g->sg_count];
-                sg->subgroup_id = desc->subgroup_id;
-                sg->has_records = false;
-                sg->sealed = false;
-                sg->sealed_reset = false;
-                sg->reset = moqr_reset_desc_none();
-                sg->end_of_group = false;
-                sg->gap_pending = false;
-                sg->incomplete = log_hole_has(log, desc->group_id, desc->subgroup_id);
-                jslot_index = g->sg_count;
-            }
         }
     }
 
@@ -1161,28 +1158,19 @@ moqr_log_append(moqr_log_t *log, const moqr_log_append_desc_t *desc)
         if (g == NULL) {
             return MOQR_ERR_INTERNAL;
         }
-        if (!desc->datagram_pref) {
-            sg = NULL;
-            for (uint32_t s = 0; s < g->sg_count; s++) {
-                if (g->sgs[s].subgroup_id == desc->subgroup_id) {
-                    sg = &g->sgs[s];
-                    jslot_index = s;
-                    break;
-                }
-            }
-            if (sg == NULL) {
-                sg = &g->sgs[g->sg_count];
-                sg->subgroup_id = desc->subgroup_id;
-                sg->has_records = false;
-                sg->sealed = false;
-                sg->sealed_reset = false;
-                sg->reset = moqr_reset_desc_none();
-                sg->end_of_group = false;
-                sg->gap_pending = false;
-                sg->incomplete = log_hole_has(log, desc->group_id, desc->subgroup_id);
-                jslot_index = g->sg_count;
-            }
+    }
+
+    bool new_list = !desc->datagram_pref && sg == NULL;
+    if (new_list) {
+        moqr_result_t grc = group_reserve_subgroup(log, g);
+        if (grc != MOQR_OK) {
+            return grc;
         }
+        sg = &g->sgs[jslot_index];
+        memset(sg, 0, sizeof(*sg));
+        sg->subgroup_id = desc->subgroup_id;
+        sg->reset = moqr_reset_desc_none();
+        sg->incomplete = log_hole_has(log, desc->group_id, desc->subgroup_id);
     }
 
     /* Commit point: build the record, push, take ownership. Everything
@@ -1229,14 +1217,20 @@ moqr_log_append(moqr_log_t *log, const moqr_log_append_desc_t *desc)
 
     uint32_t rec_index = 0;
     moqr_rec_vec_t *dst = desc->datagram_pref ? &g->dg : &sg->v;
-    moqr_result_t prc = vec_push(log, dst, &rec, &rec_index);
+    uint32_t initial = desc->datagram_pref || jslot_index < MOQR_SUBGROUPS_INITIAL
+                           ? MOQR_REC_VEC_INITIAL
+                           : 1u;
+    moqr_result_t prc = vec_push(log, dst, initial, &rec, &rec_index);
     if (prc != MOQR_OK) {
         return prc;   /* caller keeps its refs */
     }
 
     if (!desc->datagram_pref) {
-        if (jslot_index == g->sg_count) {
+        if (new_list) {
             g->sg_count++;   /* the subgroup slot is now committed */
+            if (g->sg_count > log->sg_high) {
+                log->sg_high = g->sg_count;
+            }
             log_hole_clear(log, desc->group_id, desc->subgroup_id);
         }
         sg->last_object_id = desc->object_id;
@@ -1261,6 +1255,8 @@ moqr_log_append(moqr_log_t *log, const moqr_log_append_desc_t *desc)
         .rec_index = rec_index,
     };
     log->next_seq++;
+    log_touch(log, desc->group_id,
+              desc->datagram_pref ? MOQR_LOG_LIST_DATAGRAM : jslot_index);
     log->live_records++;
     log->retained_bytes += bytes;
     log->appended_total++;
@@ -1449,6 +1445,7 @@ moqr_log_append_chunk(moqr_log_t *log, uint64_t group_id, uint64_t subgroup_id,
     rec->bytes += len;
     log->retained_bytes += len;
     g->bytes += len;
+    log_touch(log, group_id, (uint32_t)(sg - g->sgs));
     tr(log, MOQR_TRACE_APPEND, 2u /* chunk */, group_id, subgroup_id,
        object_id, len);
     return MOQR_OK;
@@ -1523,9 +1520,11 @@ moqr_log_complete_record(moqr_log_t *log, uint64_t group_id,
     if (log == NULL) {
         return MOQR_ERR_INVAL;
     }
+    moqr_group_t *g = NULL;
+    moqr_subgroup_t *sg = NULL;
     moqr_rec_t *rec = NULL;
     moqr_result_t rc =
-        resolve_open_rec(log, group_id, subgroup_id, object_id, NULL, NULL, &rec);
+        resolve_open_rec(log, group_id, subgroup_id, object_id, &g, &sg, &rec);
     if (rc != MOQR_OK) {
         return rc;
     }
@@ -1534,6 +1533,7 @@ moqr_log_complete_record(moqr_log_t *log, uint64_t group_id,
         return MOQR_ERR_INVAL;   /* not fully received; stays OPEN */
     }
     rec->obj_state = MOQR_OBJ_COMPLETE;
+    log_touch(log, group_id, (uint32_t)(sg - g->sgs));
     return MOQR_OK;
 }
 
@@ -1546,9 +1546,10 @@ moqr_log_abandon_record(moqr_log_t *log, uint64_t group_id,
         return MOQR_ERR_INVAL;
     }
     moqr_group_t *g = NULL;
+    moqr_subgroup_t *sg = NULL;
     moqr_rec_t *rec = NULL;
     moqr_result_t rc =
-        resolve_open_rec(log, group_id, subgroup_id, object_id, &g, NULL, &rec);
+        resolve_open_rec(log, group_id, subgroup_id, object_id, &g, &sg, &rec);
     if (rc != MOQR_OK) {
         return rc;
     }
@@ -1563,6 +1564,7 @@ moqr_log_abandon_record(moqr_log_t *log, uint64_t group_id,
     rec->bytes = props;
     rec->obj_state = MOQR_OBJ_ABANDONED;
     rec->reset = reset;
+    log_touch(log, group_id, (uint32_t)(sg - g->sgs));
     return MOQR_OK;
 }
 
@@ -1915,19 +1917,9 @@ moqr_log_group_list_count(const moqr_log_t *log, uint64_t group_id)
 }
 
 moqr_result_t
-moqr_log_read_rec(const moqr_log_t *log, uint64_t group_id,
-                  uint32_t list_slot, uint32_t rec_idx,
-                  moqr_record_view_t *out)
+moqr_log_internal_read_rec(const moqr_group_t *g, uint32_t list_slot,
+                           uint32_t rec_idx, moqr_record_view_t *out)
 {
-    if (log == NULL || out == NULL) {
-        return MOQR_ERR_INVAL;
-    }
-    const moqr_group_t *g = group_find(log, group_id, NULL);
-    if (g == NULL) {
-        return log->any_evicted && group_id <= log->max_evicted_group_id
-                   ? MOQR_ERR_TOO_OLD
-                   : MOQR_DONE;
-    }
     const moqr_rec_vec_t *v;
     if (list_slot == MOQR_LOG_LIST_DATAGRAM) {
         v = &g->dg;
@@ -1944,6 +1936,23 @@ moqr_log_read_rec(const moqr_log_t *log, uint64_t group_id,
 }
 
 moqr_result_t
+moqr_log_read_rec(const moqr_log_t *log, uint64_t group_id,
+                  uint32_t list_slot, uint32_t rec_idx,
+                  moqr_record_view_t *out)
+{
+    if (log == NULL || out == NULL) {
+        return MOQR_ERR_INVAL;
+    }
+    const moqr_group_t *g = group_find(log, group_id, NULL);
+    if (g == NULL) {
+        return log->any_evicted && group_id <= log->max_evicted_group_id
+                   ? MOQR_ERR_TOO_OLD
+                   : MOQR_DONE;
+    }
+    return moqr_log_internal_read_rec(g, list_slot, rec_idx, out);
+}
+
+moqr_result_t
 moqr_log_seal_subgroup(moqr_log_t *log, uint64_t group_id, uint64_t subgroup_id)
 {
     if (log == NULL) {
@@ -1957,6 +1966,7 @@ moqr_log_seal_subgroup(moqr_log_t *log, uint64_t group_id, uint64_t subgroup_id)
     }
     for (uint32_t s = 0; s < g->sg_count; s++) {
         if (g->sgs[s].subgroup_id == subgroup_id) {
+            log_touch(log, group_id, s);
             if (g->sgs[s].incomplete) {
                 /* An object of this subgroup was refused: the upstream FIN
                  * cannot be passed on, since a downstream FIN would claim
@@ -2021,6 +2031,7 @@ moqr_log_reset_subgroup(moqr_log_t *log, uint64_t group_id,
              * a list already sealed (either flavor) keeps its flavor and
              * code, so replays cannot rewrite the recorded cause. */
             if (!g->sgs[s].sealed) {
+                log_touch(log, group_id, s);
                 g->sgs[s].sealed = true;
                 g->sgs[s].sealed_reset = true;
                 g->sgs[s].reset = reset;

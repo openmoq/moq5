@@ -14,7 +14,7 @@
 /* Resolved defaults (0-valued cfg fields become these). */
 #define MOQR_LOG_DEF_MAX_GROUPS       8u
 #define MOQR_LOG_DEF_MAX_BYTES        (8u * 1024u * 1024u)
-#define MOQR_LOG_DEF_MAX_SUBGROUPS    16u
+#define MOQR_LOG_DEF_MAX_SUBGROUPS    256u
 #define MOQR_LOG_DEF_MAX_OBJECTS      4096u
 #define MOQR_LOG_DEF_MAX_RECORDS      4096u
 #define MOQR_LOG_DEF_MAX_CURSORS      64u
@@ -32,6 +32,15 @@
 /* Record-vector growth starts here and doubles (alloc+copy+free — no
  * realloc dependency, so exact-size pool allocators recycle cleanly). */
 #define MOQR_REC_VEC_INITIAL          8u
+
+/* Latest list changes a log remembers. A subscription further behind than
+ * this looks at every list once instead. A power of two. */
+#define MOQR_LOG_ACTIVITY             256u
+
+/* A group's subgroup array starts here and doubles up to max_subgroups. The
+ * lists of a group's later subgroups start with one record: a group with many
+ * subgroups usually carries one object in each. */
+#define MOQR_SUBGROUPS_INITIAL        4u
 
 /* Journal slot value marking the datagram list (vs a subgroup index). */
 #define MOQR_JSLOT_DATAGRAM           UINT32_MAX
@@ -130,7 +139,8 @@ typedef struct moqr_group {
     uint32_t         sg_count;
     bool             has_final;
     bool             has_max_object;   /* UINT64_MAX identity, outside set */
-    moqr_subgroup_t *sgs;              /* fixed array [max_subgroups]      */
+    uint32_t         sg_cap;           /* allocated, at most max_subgroups */
+    moqr_subgroup_t *sgs;              /* array [sg_cap]; NULL while none  */
     moqr_rec_vec_t   dg;               /* datagram-preference records      */
     uint64_t        *id_set;           /* open-addressing set over Object
                                         * IDs: an object is uniquely
@@ -213,12 +223,30 @@ struct moqr_log {
     } holes[MOQR_LOG_HOLES];
     uint32_t holes_next;
 
+    /* The lists that changed, newest last: activity[n % MOQR_LOG_ACTIVITY] is
+     * change n, for the latest of activity_seq changes. A change is anything
+     * that can make a list a subscription had finished with worth a look: a
+     * record appended, extended, completed or abandoned, or a terminal. */
+    struct {
+        uint64_t group_id;
+        uint32_t list;                 /* or MOQR_LOG_LIST_DATAGRAM        */
+    } activity[MOQR_LOG_ACTIVITY];
+    uint64_t activity_seq;
+
+    /* Most subgroups any group of this log has held; never falls. */
+    uint32_t sg_high;
+
     /* Aggregates. */
     uint64_t retained_bytes;
     uint64_t appended_total;
     uint64_t evicted_groups_total;
     uint64_t evicted_records_total;
 };
+
+/* moqr_log_read_rec for a group already in hand. Defined in log.c. */
+moqr_result_t moqr_log_internal_read_rec(const moqr_group_t *g,
+                                         uint32_t list_slot, uint32_t rec_idx,
+                                         moqr_record_view_t *out);
 
 /* The per-record marks a delivery needs but the public record view does not
  * carry: the upstream subgroup's PROPERTIES form, whether the record is not

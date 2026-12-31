@@ -39,7 +39,7 @@ gpos_acked_words(const r_sub_t *s)
 
 /* Per-(sub, group) position-entry stride for `lists` position lists:
  * entry header + idx[] + emitted[] + seal-acked, gap and lifetime bit
- * words + the owed-cause record index per list, rounded up to
+ * words + the owed-cause record index per list + active bit words, rounded up to
  * uint64_t alignment so entries beyond the first keep group_id naturally
  * aligned. Shared by the runtime and moqr_core_capacity_describe — the
  * advertised ceiling must never drift from the allocation. */
@@ -49,7 +49,7 @@ gpos_stride_for(uint64_t lists)
     /* Computed WIDE; callers reject a stride the runtime's 32-bit layout
      * cannot represent (create and describe share this single formula). */
     uint64_t raw = (uint64_t)sizeof(r_gpos_t) + 12u * lists +
-                   3u * 4u * ((lists + 31u) / 32u);
+                   4u * 4u * ((lists + 31u) / 32u);
     return (raw + 7u) & ~(uint64_t)7u;   /* 64-bit mask: ~7u would truncate */
 }
 
@@ -196,6 +196,29 @@ gpos_owed(const r_sub_t *s, r_gpos_t *e)
 }
 
 
+/* The active bit words come last. A clear bit = this sub has nothing to do
+ * for the list until the log changes it (moqr_log_t.activity) or the sub's
+ * window changes (gpos_rescan): it has consumed every record, or all there is
+ * of an unfinished one, and owes no terminal. A set bit promises nothing. */
+static uint32_t *
+gpos_active(const r_sub_t *s, r_gpos_t *e)
+{
+    return &gpos_owed(s, e)[s->gpos_lists];
+}
+
+
+static void
+gpos_active_set(const r_sub_t *s, r_gpos_t *e, uint32_t slot, bool on)
+{
+    uint32_t bit = 1u << (slot % 32u);
+    if (on) {
+        gpos_active(s, e)[slot / 32u] |= bit;
+    } else {
+        gpos_active(s, e)[slot / 32u] &= ~bit;
+    }
+}
+
+
 /* This sub passes over the list's record at its cursor without beginning
  * it (outside its window, expired, or abandoned before it began): when the
  * record opens a new upstream lifetime and none has been passed over since
@@ -238,7 +261,46 @@ static void
 gpos_body_clear(const r_sub_t *s, r_gpos_t *e)
 {
     memset(e->idx, 0, 12u * (size_t)s->gpos_lists +
-                          3u * 4u * (size_t)gpos_acked_words(s));
+                          4u * 4u * (size_t)gpos_acked_words(s));
+}
+
+
+uint32_t gpos_hash_find(const r_sub_t *s, uint64_t group_id);
+
+/* Every list of the entry is worth a look. */
+static void
+gpos_activate_all(const r_sub_t *s, r_gpos_t *e)
+{
+    memset(gpos_active(s, e), 0xFF, (size_t)gpos_acked_words(s) * sizeof(uint32_t));
+}
+
+
+/* Bring the active bits up to date with the log. */
+static void
+gpos_catch_up(r_sub_t *s, const moqr_log_t *log)
+{
+    uint64_t behind = log->activity_seq - s->gpos_activity;
+    if (s->gpos_rescan || behind > MOQR_LOG_ACTIVITY) {
+        for (uint32_t i = 0; i < s->gpos_groups; i++) {
+            if (gpos_at(s, i)->occupied) {
+                gpos_activate_all(s, gpos_at(s, i));
+            }
+        }
+    } else {
+        for (uint64_t n = s->gpos_activity; n != log->activity_seq; n++) {
+            uint64_t at = n % MOQR_LOG_ACTIVITY;
+            uint32_t i = gpos_hash_find(s, log->activity[at].group_id);
+            if (i == R_GPOS_NIL) {
+                continue;   /* no entry yet: it starts with every bit set */
+            }
+            uint32_t list = log->activity[at].list;
+            uint32_t slot = list == MOQR_LOG_LIST_DATAGRAM ? R_GPOS_DATAGRAM
+                                                           : R_GPOS_LIST(list);
+            gpos_active_set(s, gpos_at(s, i), slot, true);
+        }
+    }
+    s->gpos_activity = log->activity_seq;
+    s->gpos_rescan = false;
 }
 
 
@@ -426,11 +488,66 @@ gpos_gc(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log)
 }
 
 
+/* Lists a position block needs to cover every group of the log: at least
+ * `want`, within the log's cap. */
+static uint32_t
+gpos_lists_for(const moqr_log_t *log, uint64_t want)
+{
+    uint64_t most = (uint64_t)log->max_subgroups + 1u;   /* + datagram list */
+    uint64_t need = (uint64_t)log->sg_high + 1u;
+    if (want > most) {
+        want = most;
+    }
+    return (uint32_t)(want > need ? want : need);
+}
+
+
+/* Grow the sub's position block to cover every list the log's groups have.
+ * Called only where no delivery is outstanding and no r_gpos_t is held.
+ * Nothing changes on failure. */
+static moqr_result_t
+gpos_cover(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log)
+{
+    if (s->gpos == NULL || log->sg_high < s->gpos_lists) {
+        return MOQR_OK;
+    }
+    r_sub_t n = *s;
+    n.gpos_lists = gpos_lists_for(log, 2u * (uint64_t)s->gpos_lists);
+    size_t bytes = (size_t)n.gpos_groups * gpos_stride(&n);
+    n.gpos = r_alloc(c, bytes);
+    if (n.gpos == NULL) {
+        return MOQR_ERR_NOMEM;
+    }
+    memset(n.gpos, 0, bytes);
+    size_t arr = (size_t)s->gpos_lists * sizeof(uint32_t);
+    size_t bits = (size_t)gpos_acked_words(s) * sizeof(uint32_t);
+    for (uint32_t i = 0; i < s->gpos_groups; i++) {
+        r_gpos_t *from = gpos_at(s, i), *to = gpos_at(&n, i);
+        if (!from->occupied) {
+            continue;
+        }
+        to->occupied = true;
+        to->group_id = from->group_id;
+        memcpy(to->idx, from->idx, arr);
+        memcpy(gpos_emit(&n, to), gpos_emit(s, from), arr);
+        memcpy(gpos_acked(&n, to), gpos_acked(s, from), bits);
+        memcpy(gpos_gap(&n, to), gpos_gap(s, from), bits);
+        memcpy(gpos_renew(&n, to), gpos_renew(s, from), bits);
+        memcpy(gpos_owed(&n, to), gpos_owed(s, from), arr);
+        memcpy(gpos_active(&n, to), gpos_active(s, from), bits);
+    }
+    r_free(c, s->gpos, (size_t)s->gpos_groups * gpos_stride(s));
+    s->gpos = n.gpos;
+    s->gpos_lists = n.gpos_lists;
+    return MOQR_OK;
+}
+
+
 moqr_result_t
 gpos_alloc(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log)
 {
     s->gpos_groups = moqr_log_max_groups(log);
-    s->gpos_lists = moqr_log_max_subgroups(log) + 1u;   /* + datagram list */
+    s->gpos_lists = gpos_lists_for(log, R_GPOS_INITIAL_LISTS);
     size_t bytes = (size_t)s->gpos_groups * gpos_stride(s);
     s->gpos = r_alloc(c, bytes);
     if (s->gpos == NULL) {
@@ -464,6 +581,8 @@ gpos_alloc(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log)
     /* Start even with the log's eviction watermark: this sub has no entries yet,
      * so there is nothing to reclaim for past evictions. */
     s->gpos_gc_evicted = moqr_log_evicted_groups_total(log);
+    s->gpos_activity = log->activity_seq;
+    s->gpos_rescan = false;
     return MOQR_OK;
 }
 
@@ -509,6 +628,7 @@ gpos_entry(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log,
             e->occupied = true;
             e->group_id = group_id;
             gpos_body_clear(s, e);
+            gpos_activate_all(s, e);
             gpos_hash_insert(s, group_id, i);
             return e;
         }
@@ -552,6 +672,7 @@ sub_resolve_filter(r_sub_t *s, const moqr_filter_t *f, bool has_largest,
 {
     s->filter_type = f->type;
     s->has_end = false;
+    s->gpos_rescan = true;
     s->end_object = UINT64_MAX;
     s->location_empty = false;
     switch (f->type) {
@@ -660,6 +781,7 @@ sub_resolve_location(r_sub_t *s, bool has, uint64_t lg, uint64_t lo)
     s->start_group = s->start_object = 0;
     s->end_group = s->end_object = UINT64_MAX;
     s->has_end = s->location_empty = false;
+    s->gpos_rescan = true;
     switch (loc->kind) {
     case MOQ_LOCATION_FILTER_NONE:
         break;
@@ -906,6 +1028,35 @@ track_rec_expired(const r_track_t *t, const moqr_record_view_t *v,
 }
 
 
+/* The first active list slot at or after `from`; gpos_lists or more when
+ * there is none. */
+static uint32_t
+gpos_next_active(const r_sub_t *s, r_gpos_t *e, uint32_t from)
+{
+    const uint32_t *words = gpos_active(s, e);
+    uint32_t n = gpos_acked_words(s);
+    for (uint32_t w = from / 32u; w < n; w++) {
+        uint32_t bits = words[w];
+        if (w == from / 32u) {
+            bits &= UINT32_MAX << (from % 32u);
+        }
+        if (bits != 0) {
+            uint32_t slot = w * 32u;
+            while ((bits & 0xFFu) == 0) {
+                bits >>= 8;
+                slot += 8u;
+            }
+            while ((bits & 1u) == 0) {
+                bits >>= 1;
+                slot++;
+            }
+            return slot;
+        }
+    }
+    return UINT32_MAX;
+}
+
+
 static bool
 sub_best_candidate(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log,
                    r_cand_t *out, bool *out_range_done,
@@ -923,6 +1074,7 @@ sub_best_candidate(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log,
     /* Reclaim this sub's entries for groups evicted since last time (gated on the
      * log's eviction watermark), so gpos_entry below is pure O(1) find-or-add. */
     gpos_gc(c, s, log);
+    gpos_catch_up(s, log);
 
     for (uint32_t gi = 0; gi < gn; gi++) {
         uint64_t g = moqr_log_group_id_at(log, gi);
@@ -938,16 +1090,21 @@ sub_best_candidate(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log,
         if (e == NULL) {
             continue;
         }
-        uint32_t lists = moqr_log_group_list_count(log, g);
-        for (uint32_t slot = 0; slot <= lists; slot++) {
-            bool dg = slot == lists;   /* last position slot = datagrams */
-            uint32_t pos_slot = dg ? s->gpos_lists - 1 : slot;
+        const moqr_group_t *lg = &log->groups[gi];
+        for (uint32_t pos_slot = gpos_next_active(s, e, 0);
+             pos_slot < s->gpos_lists;
+             pos_slot = gpos_next_active(s, e, pos_slot + 1u)) {
+            bool dg = pos_slot == R_GPOS_DATAGRAM;
+            uint32_t slot = dg ? 0 : pos_slot - 1u;
             uint32_t list_ref = dg ? MOQR_LOG_LIST_DATAGRAM : slot;
+            bool idle = false;   /* nothing to do until the list changes */
             for (;;) {
                 moqr_record_view_t v;
-                moqr_result_t rc = moqr_log_read_rec(log, g, list_ref,
-                                                     e->idx[pos_slot], &v);
+                moqr_result_t rc = moqr_log_internal_read_rec(
+                    lg, list_ref, e->idx[pos_slot], &v);
                 if (rc != MOQR_OK) {
+                    idle = dg || slot >= lg->sg_count || !lg->sgs[slot].sealed ||
+                           gpos_seal_acked(s, e, pos_slot);
                     /* MOQR_DONE: this sub has consumed every retained record
                      * of the list. A SEALED list reached this way owes the
                      * sub a late-FIN notification — the seal landed after
@@ -1037,6 +1194,7 @@ sub_best_candidate(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log,
                      * completion — a bounded sub must not retire while an in-range
                      * object is unfinished (possibly begun downstream). */
                     blocked_open = true;
+                    idle = !s->has_end;   /* range completion must see it */
                     break;
                 }
                 /* An ABANDONED head this sub NEVER began downstream is skipped
@@ -1110,6 +1268,9 @@ sub_best_candidate(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log,
                     best = cand;
                 }
                 break;
+            }
+            if (idle) {
+                gpos_active_set(s, e, pos_slot, false);
             }
         }
     }
@@ -1216,8 +1377,11 @@ sub_eot_complete(moqr_core_t *c, r_sub_t *s, const moqr_log_t *log)
         uint32_t lists = moqr_log_group_list_count(log, g);
         for (uint32_t li = 0; li <= lists; li++) {
             bool dg = li == lists;
-            uint32_t pos_slot = dg ? s->gpos_lists - 1u : li;
+            uint32_t pos_slot = dg ? R_GPOS_DATAGRAM : R_GPOS_LIST(li);
             uint32_t list_ref = dg ? MOQR_LOG_LIST_DATAGRAM : li;
+            if (pos_slot >= s->gpos_lists) {
+                return false;   /* a list the sub has not reached */
+            }
             moqr_record_view_t v;
             if (moqr_log_read_rec(log, g, list_ref, e->idx[pos_slot], &v) ==
                 MOQR_OK) {
@@ -1422,6 +1586,9 @@ core_next_delivery(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us,
             }
             i = next;
             continue;   /* records blocked until the watermark is acked */
+        }
+        if (gpos_cover(c, s, t->log) != MOQR_OK) {
+            return MOQR_ERR_NOMEM;
         }
         r_cand_t cand;
         bool range_done = false;
@@ -1696,7 +1863,7 @@ core_next_delivery(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us,
      * here has no pending jump by construction. */
     out->oldest_group = UINT64_MAX;
     /* Flag the last record of a SEALED subgroup (datagrams have no subgroup:
-     * best.list is a datagram pos-slot there, not a subgroup slot, so guard
+     * best.list is the datagram pos-slot there, not a subgroup slot, so guard
      * on it). ADVISORY on records: the downstream close rides the SEAL
      * notice that becomes eligible once this record's DELIVERED ack advances
      * the cursor past it — one durable, retryable close path, so a close
@@ -1705,7 +1872,7 @@ core_next_delivery(moqr_core_t *c, moqr_binding_t bh, uint64_t now_us,
     out->subgroup_end =
         !best.view.datagram_pref &&
         moqr_log_subgroup_is_final(c->tracks[ws->track].log,
-                                   best.view.group_id, best.list,
+                                   best.view.group_id, best.list - 1u,
                                    best.view.object_id);
     /* Held batches replay this view; all record shapes retain their scalar
      * identity here for intentional-discard tracing at confirmation. */
@@ -1756,7 +1923,8 @@ moqr_core_internal_delivery_flags(const moqr_core_t *c, moqr_binding_t bh,
     *subgroup_properties = b->out_subgroup_properties;
     *follows_gap = b->out_follows_gap;
     *gap_reset = b->out_gap_reset;
-    *list = b->out_list;
+    *list = b->out_list == R_GPOS_DATAGRAM ? MOQR_LOG_LIST_DATAGRAM
+                                           : b->out_list - 1u;
     return MOQR_OK;
 }
 
@@ -1886,7 +2054,7 @@ moqr_core_delivery_done(moqr_core_t *c, moqr_binding_t bh,
              * downstream stream, which owes its own terminal: a seal this sub
              * acknowledged belonged to the stream before it. */
             if ((b->out_follows_gap || outcome == MOQR_DELIVERY_DISCARDED) &&
-                b->out_list < s->gpos_lists - 1) {
+                b->out_list != R_GPOS_DATAGRAM) {
                 gpos_acked(s, pe)[b->out_list / 32u] &= ~(1u << (b->out_list % 32u));
             }
         }
@@ -1980,6 +2148,7 @@ moqr_core_internal_discard_subgroup(moqr_core_t *c, moqr_binding_t bh,
     }
     if (s->binding != bslot || s->binding_gen != b->gen || s->gpos_lists == 0 ||
         list >= s->gpos_lists - 1u) return MOQR_ERR_INVAL;
+    uint32_t at = R_GPOS_LIST(list);
     r_track_t *t = &c->tracks[s->track];
     if ((t->gen & 1u) == 0 || t->gen != s->track_gen_slot) {
         return MOQR_ERR_STALE_HANDLE;
@@ -2006,7 +2175,7 @@ moqr_core_internal_discard_subgroup(moqr_core_t *c, moqr_binding_t bh,
     bool changed = false;
     if (b->out_active && b->out_sub == sslot &&
         b->out_notice == MOQR_DELIVERY_NOTICE_NONE && !b->out_evict_reset &&
-        b->out_group == group && b->out_list == list) {
+        b->out_group == group && b->out_list == at) {
         moqr_result_t rc = moqr_core_delivery_done(c, bh,
                                                    MOQR_DELIVERY_DISCARDED,
                                                    now_us);
@@ -2019,26 +2188,27 @@ moqr_core_internal_discard_subgroup(moqr_core_t *c, moqr_binding_t bh,
     if (pe == NULL && !*retired) pe = gpos_entry(c, s, log, group);
     if (pe == NULL && !*retired) return MOQR_ERR_CAPACITY;
     if (pe != NULL) {
-        if (gpos_emit(s, pe)[list] != 0) {
+        if (gpos_emit(s, pe)[at] != 0) {
             sub_begun_sub(c, s);
             changed = true;
         }
-        gpos_emit(s, pe)[list] = 0;
-        gpos_gap_set(s, pe, list, false);
-        gpos_renew_set(s, pe, list, false);
-        gpos_owed(s, pe)[list] = 0;
+        gpos_emit(s, pe)[at] = 0;
+        gpos_gap_set(s, pe, at, false);
+        gpos_renew_set(s, pe, at, false);
+        gpos_owed(s, pe)[at] = 0;
+        gpos_active_set(s, pe, at, true);
         if (!*retired) {
             while (used < budget &&
-                   moqr_log_read_rec(log, group, list, pe->idx[list],
+                   moqr_log_read_rec(log, group, list, pe->idx[at],
                                       &probe) == MOQR_OK) {
-                pe->idx[list]++;
-                gpos_acked(s, pe)[list / 32u] &= ~(1u << (list % 32u));
+                pe->idx[at]++;
+                gpos_acked(s, pe)[at / 32u] &= ~(1u << (at % 32u));
                 r_trace(c, MOQR_TRACE_CURSOR_SKIP, 2, bslot, sslot,
                         group, probe.object_id);
                 used++;
                 changed = true;
             }
-            *more = moqr_log_read_rec(log, group, list, pe->idx[list],
+            *more = moqr_log_read_rec(log, group, list, pe->idx[at],
                                        &probe) == MOQR_OK;
         }
         /* A held synthetic reset can lose its last begun position here.

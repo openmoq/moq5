@@ -278,7 +278,8 @@ A nonzero value below the floor is refused at config load.
 Bytes reserved for interned namespaces and track names. Default 65536.
 .TP
 .B log_max_subgroups
-Subgroups represented per retained group. Default 16.
+Subgroups represented per retained group. Default 256. Objects of further
+subgroups are not forwarded, and count as ingest refusals.
 .TP
 .B log_max_objects
 Objects represented per retained group. Default 4096.
